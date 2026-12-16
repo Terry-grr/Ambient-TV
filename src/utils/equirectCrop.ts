@@ -127,12 +127,68 @@ export async function probeRemoteJpegDimensionsRange(
   }
 }
 
+let maxConcurrentEquirectCrops = 1;
+let activeEquirectCrops = 0;
+const equirectWaitQueue: Array<() => void> = [];
+
+export function setMaxConcurrentEquirectCrops(limit: number): void {
+  maxConcurrentEquirectCrops = Math.max(1, Math.min(4, Math.floor(limit)));
+}
+
+function acquireEquirectSlot(signal?: AbortSignal): Promise<() => void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  if (activeEquirectCrops < maxConcurrentEquirectCrops) {
+    activeEquirectCrops += 1;
+    let released = false;
+    return Promise.resolve(() => {
+      if (released) return;
+      released = true;
+      activeEquirectCrops = Math.max(0, activeEquirectCrops - 1);
+      const next = equirectWaitQueue.shift();
+      if (next) next();
+    });
+  }
+  return new Promise<() => void>((resolve, reject) => {
+    const start = () => {
+      signal?.removeEventListener('abort', onAbort);
+      activeEquirectCrops += 1;
+      let released = false;
+      resolve(() => {
+        if (released) return;
+        released = true;
+        activeEquirectCrops = Math.max(0, activeEquirectCrops - 1);
+        const next = equirectWaitQueue.shift();
+        if (next) next();
+      });
+    };
+    const onAbort = () => {
+      const idx = equirectWaitQueue.indexOf(start);
+      if (idx >= 0) equirectWaitQueue.splice(idx, 1);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    equirectWaitQueue.push(start);
+  });
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
 async function decodeEquirectSource(
   url: string,
-  timeoutMs = 22000
+  timeoutMs = 22000,
+  signal?: AbortSignal
 ): Promise<{ source: ImageBitmap | HTMLImageElement; width: number; height: number; close: () => void }> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
   if (typeof createImageBitmap === 'function') {
     const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    signal?.addEventListener('abort', onParentAbort, { once: true });
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, { signal: controller.signal });
@@ -140,6 +196,9 @@ async function decodeEquirectSource(
         throw new Error(`HTTP ${res.status}`);
       }
       const blob = await res.blob();
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       const bitmap = await createImageBitmap(blob);
       return {
         source: bitmap,
@@ -149,6 +208,7 @@ async function decodeEquirectSource(
       };
     } finally {
       window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
     }
   }
 
@@ -156,17 +216,29 @@ async function decodeEquirectSource(
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      img.removeAttribute('src');
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
       reject(new Error('Image load timeout'));
     }, timeoutMs);
     img.onload = () => {
       window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         resolve({
           source: img,
           width: img.naturalWidth,
           height: img.naturalHeight,
-          close: () => undefined,
+          close: () => {
+            img.removeAttribute('src');
+          },
         });
       } else {
         reject(new Error('Zero image dimensions'));
@@ -174,6 +246,7 @@ async function decodeEquirectSource(
     };
     img.onerror = () => {
       window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       reject(new Error('Image load failed'));
     };
     img.src = url;
@@ -193,6 +266,8 @@ function selectOptimalHorizonFraming(
 
   ctx.drawImage(source, 0, 0, W, H);
   const { data } = ctx.getImageData(0, 0, W, H);
+  canvas.width = 1;
+  canvas.height = 1;
 
   // Horizon band (-26deg to +34deg -> y from ~31% down to ~64% down)
   const yTop = Math.floor(H * 0.28);
@@ -292,10 +367,15 @@ export interface EquirectCropOutput {
   height: number;
 }
 
-export async function cropEquirectangularTo1080p(url: string): Promise<EquirectCropOutput | null> {
+export async function cropEquirectangularTo1080p(
+  url: string,
+  signal?: AbortSignal
+): Promise<EquirectCropOutput | null> {
+  let releaseSlot: (() => void) | null = null;
   let decoded: Awaited<ReturnType<typeof decodeEquirectSource>> | null = null;
   try {
-    decoded = await decodeEquirectSource(url);
+    releaseSlot = await acquireEquirectSlot(signal);
+    decoded = await decodeEquirectSource(url, 22000, signal);
     const srcW = decoded.width;
     const srcH = decoded.height;
     if (!isValidEquirectangularSize(srcW, srcH)) {
@@ -304,10 +384,29 @@ export async function cropEquirectangularTo1080p(url: string): Promise<EquirectC
 
     const { yawRad, pitchRad } = selectOptimalHorizonFraming(decoded.source);
 
-    // Extract only the horizon strip (+/- ~45 deg around equator) to halve peak memory on 8K inputs
-    const stripY = Math.max(0, Math.floor(srcH * 0.18));
-    const stripEnd = Math.min(srcH, Math.ceil(srcH * 0.74));
-    const stripH = stripEnd - stripY;
+    // 92 degree horizontal FOV rectilinear pinhole camera
+    const outW = OUTPUT_CROP_WIDTH;
+    const outH = OUTPUT_CROP_HEIGHT;
+    const tanHalfH = Math.tan((46 * Math.PI) / 180);
+    const tanHalfV = tanHalfH * (outH / outW);
+    const cosP = Math.cos(pitchRad);
+    const sinP = Math.sin(pitchRad);
+
+    // Compute exact vertical equirectangular band needed by the camera rays (+2% margin)
+    const cornerTopLat = Math.atan2(tanHalfV * cosP + sinP, cosP - tanHalfV * sinP);
+    const topCenterLat = Math.atan2(tanHalfV * cosP + sinP, cosP - tanHalfV * sinP);
+    const minLatEdge = Math.atan2(
+      -tanHalfV * cosP + sinP,
+      Math.sqrt(tanHalfH * tanHalfH + (cosP + tanHalfV * sinP) * (cosP + tanHalfV * sinP))
+    );
+    const maxLatCenter = Math.atan2(tanHalfV * cosP + sinP, cosP - tanHalfV * sinP);
+    const minLatCenter = Math.atan2(-tanHalfV * cosP + sinP, cosP + tanHalfV * sinP);
+    const maxLat = Math.min(Math.PI * 0.49, Math.max(cornerTopLat, topCenterLat, maxLatCenter) + 0.03);
+    const minLat = Math.max(-Math.PI * 0.49, Math.min(minLatEdge, minLatCenter) - 0.03);
+    const invPi = 1 / Math.PI;
+    const stripY = Math.max(0, Math.floor((0.5 - maxLat * invPi) * (srcH - 1)) - 2);
+    const stripEnd = Math.min(srcH, Math.ceil((0.5 - minLat * invPi) * (srcH - 1)) + 3);
+    const stripH = Math.max(16, stripEnd - stripY);
 
     const stripCanvas = document.createElement('canvas');
     stripCanvas.width = srcW;
@@ -319,37 +418,36 @@ export async function cropEquirectangularTo1080p(url: string): Promise<EquirectC
     decoded.close();
     decoded = null;
 
-    const srcData = stripCtx.getImageData(0, 0, srcW, stripH).data;
+    if (signal?.aborted) return null;
+
+    let srcData: Uint8ClampedArray | null = stripCtx.getImageData(0, 0, srcW, stripH).data;
     // Free strip canvas bitmap right after copying pixel buffer
     stripCanvas.width = 1;
     stripCanvas.height = 1;
 
-    const outW = OUTPUT_CROP_WIDTH;
-    const outH = OUTPUT_CROP_HEIGHT;
     const outCanvas = document.createElement('canvas');
     outCanvas.width = outW;
     outCanvas.height = outH;
     const outCtx = outCanvas.getContext('2d');
-    if (!outCtx) return null;
+    if (!outCtx) {
+      srcData = null;
+      return null;
+    }
 
     const outImg = outCtx.createImageData(outW, outH);
     const dst = outImg.data;
 
-    // 92 degree horizontal FOV rectilinear pinhole camera
-    const tanHalfH = Math.tan((46 * Math.PI) / 180);
-    const tanHalfV = tanHalfH * (outH / outW);
-    const cosP = Math.cos(pitchRad);
-    const sinP = Math.sin(pitchRad);
-
-    const nxArr = new Float64Array(outW);
+    const nxArr = new Float32Array(outW);
     for (let x = 0; x < outW; x += 1) {
       nxArr[x] = (((2 * x + 1) / outW) - 1) * tanHalfH;
     }
 
     const invTwoPi = 1 / (2 * Math.PI);
-    const invPi = 1 / Math.PI;
     const maxSrcRow = stripH - 1;
     const srcHm1 = srcH - 1;
+    const pixels = srcData;
+
+    let sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     for (let y = 0; y < outH; y += 1) {
       const ny = (1 - (2 * y + 1) / outH) * tanHalfV;
@@ -378,7 +476,7 @@ export async function cropEquirectangularTo1080p(url: string): Promise<EquirectC
         const v0 = Math.floor(v);
         const v1 = v0 + 1 < stripH ? v0 + 1 : v0;
 
-        const fu = u - Math.floor(u);
+        const fu = u - u0;
         const fv = v - v0;
         const ifu = 1 - fu;
         const ifv = 1 - fv;
@@ -396,12 +494,30 @@ export async function cropEquirectangularTo1080p(url: string): Promise<EquirectC
         const i11 = (row1 + u1) * 4;
 
         const outIdx = dstRowBase + x * 4;
-        dst[outIdx] = (srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11) | 0;
-        dst[outIdx + 1] = (srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11) | 0;
-        dst[outIdx + 2] = (srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11) | 0;
+        dst[outIdx] = (pixels[i00] * w00 + pixels[i10] * w10 + pixels[i01] * w01 + pixels[i11] * w11) | 0;
+        dst[outIdx + 1] = (pixels[i00 + 1] * w00 + pixels[i10 + 1] * w10 + pixels[i01 + 1] * w01 + pixels[i11 + 1] * w11) | 0;
+        dst[outIdx + 2] = (pixels[i00 + 2] * w00 + pixels[i10 + 2] * w10 + pixels[i01 + 2] * w01 + pixels[i11 + 2] * w11) | 0;
         dst[outIdx + 3] = 255;
       }
+
+      // Yield every ~10ms so TV D-pad & UI rendering stay responsive with zero frame stalls
+      if ((y & 7) === 7) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now - sliceStart >= 10) {
+          await yieldToEventLoop();
+          if (signal?.aborted) {
+            srcData = null;
+            outCanvas.width = 1;
+            outCanvas.height = 1;
+            return null;
+          }
+          sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        }
+      }
     }
+
+    // Release 8K source strip buffer immediately before encoding JPEG outputs
+    srcData = null;
 
     outCtx.putImageData(outImg, 0, 0);
 
@@ -414,15 +530,23 @@ export async function cropEquirectangularTo1080p(url: string): Promise<EquirectC
       pCtx.drawImage(outCanvas, 0, 0, 640, 360);
       previewDataUrl = previewCanvas.toDataURL('image/jpeg', 0.82);
     }
+    previewCanvas.width = 1;
+    previewCanvas.height = 1;
 
     const blob = await new Promise<Blob | null>((resolve) =>
       outCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9)
     );
-    if (!blob) return null;
+    if (!blob) {
+      outCanvas.width = 1;
+      outCanvas.height = 1;
+      return null;
+    }
 
     if (!previewDataUrl) {
       previewDataUrl = outCanvas.toDataURL('image/jpeg', 0.72);
     }
+    outCanvas.width = 1;
+    outCanvas.height = 1;
 
     return {
       blob,
@@ -435,6 +559,9 @@ export async function cropEquirectangularTo1080p(url: string): Promise<EquirectC
   } finally {
     if (decoded) {
       decoded.close();
+    }
+    if (releaseSlot) {
+      releaseSlot();
     }
   }
 }

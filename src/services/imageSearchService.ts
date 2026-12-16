@@ -215,6 +215,7 @@ function probeImageDimensions(
       signal?.removeEventListener('abort', onAbort);
       img.onload = null;
       img.onerror = null;
+      img.removeAttribute('src');
       resolve(dims);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -374,7 +375,7 @@ async function queryWikimediaArchive(
       creator,
       licenseLabel,
       imageUrl: safeImage,
-      previewUrl: deriveWikimediaThumbWidth(safeImage, 960),
+      previewUrl: deriveWikimediaThumbWidth(safeImage, 480),
       sourceUrl: safeSource,
       width: displayW,
       height: displayH,
@@ -671,7 +672,7 @@ async function searchArtInstituteChicago(
       const targetH = Math.round((targetW * origH) / origW);
       const sizeSegment = origW >= 1686 ? '1686,' : 'full';
       const imageUrl = `${iiifBase}/${encodeURIComponent(art.image_id)}/full/${sizeSegment}/0/default.jpg`;
-      const previewUrl = `${iiifBase}/${encodeURIComponent(art.image_id)}/full/843,/0/default.jpg`;
+      const previewUrl = `${iiifBase}/${encodeURIComponent(art.image_id)}/full/600,/0/default.jpg`;
 
       const title =
         sanitizeWallpaperText(stripHtml(String(art.title || 'Untitled Artwork')), 80) ||
@@ -915,11 +916,12 @@ interface PolyHavenFileNode {
 async function resolvePolyHavenVisuals(
   slug: string,
   meta: PolyHavenAssetMeta,
-  options?: { allowEquirectConversion?: boolean; signal?: AbortSignal }
+  options?: { allowEquirectConversion?: boolean; signal?: AbortSignal; probeConcurrency?: number }
 ): Promise<SearchImageResult[]> {
   const signal = options?.signal;
   throwIfAborted(signal);
   const allowEquirectConversion = options?.allowEquirectConversion !== false;
+  const probeConcurrency = options?.probeConcurrency ?? 3;
   const titleBase =
     sanitizeWallpaperText(String(meta.name || slug.replace(/_/g, ' ')), 72) || slug;
   const creator = formatPolyHavenAuthors(meta.authors);
@@ -939,9 +941,12 @@ async function resolvePolyHavenVisuals(
 
     // 1. Real flat DSLR camera backplates (require strict >= 1920x1080 landscape)
     if (files?.backplates) {
-      const plateUrls = collectPolyHavenBackplateUrls(files.backplates).slice(0, 3);
-      const plateResults = await Promise.all(
-        plateUrls.map(async (plateUrl, idx) => {
+      const maxPlates = probeConcurrency <= 3 ? 2 : 3;
+      const plateUrls = collectPolyHavenBackplateUrls(files.backplates).slice(0, maxPlates);
+      const plateResults = await runWithConcurrency(
+        plateUrls,
+        Math.min(2, probeConcurrency),
+        async (plateUrl, idx) => {
           const dims = await probeImageDimensions(plateUrl, 5500, signal);
           if (!dims || !isFullHdWidescreenDimensions(dims.width, dims.height)) return null;
           return {
@@ -959,7 +964,8 @@ async function resolvePolyHavenVisuals(
             height: dims.height,
             sourceName: 'Poly Haven' as const,
           };
-        })
+        },
+        signal
       );
       for (const item of plateResults) {
         if (item) out.push(item);
@@ -988,7 +994,7 @@ async function resolvePolyHavenVisuals(
         const preDims = await probeRemoteJpegDimensionsRange(safeTmUrl, 4500);
         throwIfAborted(signal);
         if (!preDims || isValidEquirectangularSize(preDims.width, preDims.height)) {
-          const cropRef = await ensurePolyHavenCropResolved(slug, safeTmUrl);
+          const cropRef = await ensurePolyHavenCropResolved(slug, safeTmUrl, signal);
           if (cropRef) {
             const preview = getPolyHavenCropPreviewUrl(slug) || cropRef;
             out.push({
@@ -1018,7 +1024,8 @@ async function resolvePolyHavenVisuals(
 async function searchPolyHaven(
   query: string,
   page = 1,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  probeConcurrency = 4
 ): Promise<SearchImageResult[]> {
   throwIfAborted(signal);
   const catalog = await getPolyHavenHdriCatalog();
@@ -1070,22 +1077,29 @@ async function searchPolyHaven(
   }
 
   scored.sort((a, b) => b.score - a.score);
-  const perPage = 6;
+  const perPage = probeConcurrency <= 3 ? 4 : 6;
   const startIdx = Math.max(0, page - 1) * perPage;
   const top = scored.slice(startIdx, startIdx + perPage);
   if (top.length === 0) return [];
 
-  // Limit heavy 8K panorama conversion to at most 3 non-backplate candidates per search page
-  let equirectBudget = 3;
-  const jobs = top.map((item) => {
-    const allowEquirect = Boolean(item.meta.backplates) || equirectBudget-- > 0;
-    return resolvePolyHavenVisuals(item.slug, item.meta, {
-      allowEquirectConversion: allowEquirect,
-      signal,
-    });
-  });
+  // Limit heavy 8K panorama conversion to 1 on constrained devices, at most 2-3 otherwise
+  let equirectBudget = probeConcurrency <= 3 ? 1 : 2;
+  const planned = top.map((item) => ({
+    item,
+    allowEquirect: Boolean(item.meta.backplates) || equirectBudget-- > 0,
+  }));
 
-  const batches = await Promise.all(jobs);
+  const batches = await runWithConcurrency(
+    planned,
+    Math.min(2, probeConcurrency),
+    ({ item, allowEquirect }) =>
+      resolvePolyHavenVisuals(item.slug, item.meta, {
+        allowEquirectConversion: allowEquirect,
+        signal,
+        probeConcurrency,
+      }),
+    signal
+  );
   return batches.flat().slice(0, 10);
 }
 
@@ -1206,7 +1220,10 @@ export async function searchWidescreenPublicImages(
   }> = [
     { name: 'Wikimedia Commons', run: () => searchWikimediaCommons(query, safePage, signal) },
     { name: 'Openverse', run: () => searchOpenverse(query, safePage, signal) },
-    { name: 'Poly Haven', run: () => searchPolyHaven(query, safePage, signal) },
+    {
+      name: 'Poly Haven',
+      run: () => searchPolyHaven(query, safePage, signal, probeConcurrency),
+    },
     {
       name: 'NASA Archive',
       run: () => searchNasaImages(query, safePage, signal, probeConcurrency),

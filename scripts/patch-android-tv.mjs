@@ -489,7 +489,7 @@ if (fs.existsSync(javaPkgDir)) {
     readTemplate('java/MainActivity.java'),
     'utf8'
   );
-  console.log('Generated MainActivity.java with native splash, Logcat WebView console forwarding, 3s Safe Home fail-safe, and 15s foreground freeze guard.');
+  console.log('Generated MainActivity.java with native splash, Logcat WebView console forwarding, 6.5s Safe Home fail-safe, and 15s foreground freeze guard.');
 }
 
 // Generate Android adaptive launcher icon, 16:9 TV banner, splash assets, and fullscreen TV themes

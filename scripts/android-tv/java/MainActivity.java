@@ -52,7 +52,7 @@ public class MainActivity extends BridgeActivity {
     private static final int LAUNCHER_BG_COLOR = 0xFF050608;
     private static final long OK_LONG_PRESS_MS = 420L;
     private static final long DPAD_REPEAT_INTERVAL_MS = 135L;
-    private static final long NATIVE_BOOT_WATCHDOG_MS = 3000L;
+    private static final long NATIVE_BOOT_WATCHDOG_MS = 6500L;
     private static final long FREEZE_WATCHDOG_MS = 15000L;
     private static final long ACTIVE_UI_PROBE_INTERVAL_MS = 4500L;
 
@@ -80,6 +80,7 @@ public class MainActivity extends BridgeActivity {
     private long lastDpadHoldDispatchMs = 0L;
     private long lastMemoryTrimLogAtMs = 0L;
     private int lastMemoryTrimLevelLogged = -1;
+    private long lastPostReadySubresourceErrorLogMs = 0L;
 
     private FrameLayout rootHost = null;
     private FrameLayout webViewHost = null;
@@ -241,8 +242,14 @@ public class MainActivity extends BridgeActivity {
                 String formatted = source + ":" + line + " - " + msgText;
                 ConsoleMessage.MessageLevel level = consoleMessage.messageLevel();
                 if (level == ConsoleMessage.MessageLevel.ERROR) {
-                    Log.e(WEBVIEW_CONSOLE_TAG, formatted);
-                    lastWebViewError = msgText.isEmpty() ? formatted : msgText;
+                    if (msgText.contains("Error injecting safe area CSS")) {
+                        Log.w(WEBVIEW_CONSOLE_TAG, "Ignored pre-DOM SystemBars CSS injection notice: " + formatted);
+                    } else {
+                        Log.e(WEBVIEW_CONSOLE_TAG, formatted);
+                        if (!reactReady) {
+                            lastWebViewError = msgText.isEmpty() ? formatted : msgText;
+                        }
+                    }
                 } else if (level == ConsoleMessage.MessageLevel.WARNING) {
                     Log.w(WEBVIEW_CONSOLE_TAG, formatted);
                 } else if (level == ConsoleMessage.MessageLevel.TIP) {
@@ -408,11 +415,11 @@ public class MainActivity extends BridgeActivity {
 
     private void showBootTimeoutSafeHome() {
         String appUrl = getBridge() != null ? getBridge().getAppUrl() : "https://localhost";
-        String detail = "WebView did not fire a ready event within 3 seconds.\nSource: " + appUrl;
+        String detail = "WebView did not fire a ready event within 6.5 seconds.\nSource: " + appUrl;
         if (lastWebViewError != null && !lastWebViewError.trim().isEmpty()) {
             detail += "\nDetails: " + lastWebViewError.trim();
         }
-        Log.e(LOG_TAG, "3s boot watchdog triggered Safe Home: " + detail.replace("\n", " | "));
+        Log.e(LOG_TAG, "6.5s boot watchdog triggered Safe Home: " + detail.replace("\n", " | "));
         AmbientDiagnosticsLog.logNative(
             this,
             "error",
@@ -1031,6 +1038,22 @@ public class MainActivity extends BridgeActivity {
 
             @Override
             public void onReceivedError(WebView view) {
+                if (reactReady) {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastPostReadySubresourceErrorLogMs >= 5000L) {
+                        lastPostReadySubresourceErrorLogMs = now;
+                        Log.w(LOG_TAG, "WebView subresource onReceivedError: " + (view != null ? view.getUrl() : "null"));
+                        AmbientDiagnosticsLog.logNative(
+                            MainActivity.this,
+                            "info",
+                            "native",
+                            "webview_error",
+                            "type=resource_error postReady=true",
+                            false
+                        );
+                    }
+                    return;
+                }
                 Log.e(LOG_TAG, "WebView onReceivedError: " + (view != null ? view.getUrl() : "null"));
                 if (lastWebViewError == null) {
                     lastWebViewError = "WebView reported a resource loading error.";
@@ -1047,6 +1070,22 @@ public class MainActivity extends BridgeActivity {
 
             @Override
             public void onReceivedHttpError(WebView view) {
+                if (reactReady) {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastPostReadySubresourceErrorLogMs >= 5000L) {
+                        lastPostReadySubresourceErrorLogMs = now;
+                        Log.w(LOG_TAG, "WebView subresource onReceivedHttpError: " + (view != null ? view.getUrl() : "null"));
+                        AmbientDiagnosticsLog.logNative(
+                            MainActivity.this,
+                            "info",
+                            "native",
+                            "webview_error",
+                            "type=http_error postReady=true",
+                            false
+                        );
+                    }
+                    return;
+                }
                 Log.e(LOG_TAG, "WebView onReceivedHttpError: " + (view != null ? view.getUrl() : "null"));
                 if (lastWebViewError == null) {
                     lastWebViewError = "WebView reported an HTTP loading error.";

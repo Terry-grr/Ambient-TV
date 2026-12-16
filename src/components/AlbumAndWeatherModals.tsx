@@ -182,6 +182,304 @@ function formatDurationSummary(totalSec: number): string {
 
 type AlbumSectionTab = 'images' | 'slideshow' | 'sources' | 'search';
 
+interface AlbumGridCardProps {
+  item: WallpaperItem;
+  isFocused: boolean;
+  isSelected: boolean;
+  isEditing: boolean;
+  isActionOpen: boolean;
+  isLocked: boolean;
+  isBroken: boolean;
+  actionFocusKey: 'select' | 'lock' | 'edit' | 'delete';
+  resolvedCardUrl: string;
+  tagsText: string;
+  setCardRef: (el: HTMLElement | null) => void;
+  setActionRef: (key: 'select' | 'lock' | 'edit' | 'delete', el: HTMLButtonElement | null) => void;
+  onFocusCard: (itemId: string) => void;
+  onOpenActions: (itemId: string) => void;
+  onSetActionFocus: (key: 'select' | 'lock' | 'edit' | 'delete') => void;
+  onSelectWallpaper: (itemId: string) => void;
+  onCloseActionsAndFocusCard: (itemId: string) => void;
+  onToggleLockWallpaper: (itemId: string) => void;
+  onOpenTagEditor: (item: WallpaperItem) => void;
+  onDeleteCard: (item: WallpaperItem) => void;
+  onBrokenCard: (itemId: string) => void;
+}
+
+const AlbumGridCard = React.memo<AlbumGridCardProps>(
+  ({
+    item,
+    isFocused,
+    isSelected,
+    isEditing,
+    isActionOpen,
+    isLocked,
+    isBroken,
+    actionFocusKey,
+    resolvedCardUrl,
+    tagsText,
+    setCardRef,
+    setActionRef,
+    onFocusCard,
+    onOpenActions,
+    onSetActionFocus,
+    onSelectWallpaper,
+    onCloseActionsAndFocusCard,
+    onToggleLockWallpaper,
+    onOpenTagEditor,
+    onDeleteCard,
+    onBrokenCard,
+  }) => {
+    const categoryText =
+      item.sourceType === 'curated' && item.category
+        ? CURATED_CATEGORY_LABELS[item.category]
+        : item.sourceType === 'local-album'
+        ? 'Local Album'
+        : 'Image URL';
+
+    return (
+      <div
+        className={`group relative rounded-2xl border transition-colors focus-within:border-white focus-within:ring-2 focus-within:ring-white/80 ${
+          isSelected
+            ? 'border-white/65 ring-1 ring-white/35'
+            : isEditing || isActionOpen
+            ? 'border-white/75'
+            : 'border-white/15 hover:border-white/35'
+        }`}
+      >
+        <button
+          ref={setCardRef}
+          type="button"
+          data-album-card={item.id}
+          data-tv-focus={isFocused ? 'true' : undefined}
+          tabIndex={isActionOpen ? -1 : 0}
+          onFocus={() => onFocusCard(item.id)}
+          onClick={() => onOpenActions(item.id)}
+          aria-label={`${item.title}. ${isSelected ? 'Currently active. ' : ''}Press OK for options`}
+          className="block w-full overflow-hidden rounded-2xl text-left"
+        >
+          <div className="relative aspect-video w-full overflow-hidden bg-black/50">
+            {isBroken ? (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-[#161c28] to-[#0a0d13] p-3 text-center text-white/55">
+                <ImageIcon size={20} />
+                <span className="line-clamp-1 text-[11px]">{item.title}</span>
+              </div>
+            ) : resolvedCardUrl ? (
+              <img
+                src={resolvedCardUrl}
+                alt={item.title}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => onBrokenCard(item.id)}
+                style={
+                  item.cropScale
+                    ? { transform: `scale(${item.cropScale})` }
+                    : undefined
+                }
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="h-full w-full bg-gradient-to-br from-[#141925] to-[#0a0d13]" />
+            )}
+
+            {isSelected && (
+              <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 text-[10px] font-semibold text-[#07080A] shadow">
+                <Check size={11} strokeWidth={3} />
+                Active
+              </span>
+            )}
+
+            {isLocked && (
+              <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-lg bg-amber-500/90 px-2 py-0.5 text-[10px] font-semibold text-black shadow">
+                <Lock size={10} strokeWidth={2.5} />
+                Locked
+              </span>
+            )}
+          </div>
+          <div className="bg-black/65 px-2.5 py-1.5">
+            <p className="truncate text-xs font-medium text-white sm:text-sm">
+              {item.title}
+            </p>
+            <p className="truncate text-[11px] text-white/60">
+              {categoryText}
+              {item.album ? ` · ${item.album}` : ''} · {item.creator}
+            </p>
+            <p className="truncate text-[11px] text-white/45">
+              Weather: {tagsText}
+            </p>
+          </div>
+        </button>
+
+        {isActionOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Actions for ${item.title}`}
+            data-react-focus-managed="true"
+            className="absolute inset-0 z-10 flex flex-col justify-center gap-1 overflow-hidden rounded-2xl bg-[#090C13]/94 p-2"
+          >
+            <button
+              ref={(el) => setActionRef('select', el)}
+              type="button"
+              data-autofocus="true"
+              data-tv-focus={actionFocusKey === 'select' ? 'true' : undefined}
+              onFocus={() => onSetActionFocus('select')}
+              onClick={() => {
+                onSelectWallpaper(item.id);
+                onCloseActionsAndFocusCard(item.id);
+              }}
+              className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${
+                isSelected
+                  ? 'bg-white text-[#07080A]'
+                  : 'border border-white/20 bg-white/12 text-white hover:bg-white/20'
+              }`}
+            >
+              <Check size={13} />
+              <span>{isSelected ? 'Active' : 'Set Background'}</span>
+            </button>
+
+            {item.sourceType === 'curated' && (
+              <button
+                ref={(el) => setActionRef('lock', el)}
+                type="button"
+                data-tv-focus={actionFocusKey === 'lock' ? 'true' : undefined}
+                onFocus={() => onSetActionFocus('lock')}
+                onClick={() => onToggleLockWallpaper(item.id)}
+                className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
+                  isLocked
+                    ? 'border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                    : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                {isLocked ? (
+                  <>
+                    <Lock size={13} className="text-amber-300" />
+                    <span>Locked / Kept</span>
+                  </>
+                ) : (
+                  <>
+                    <Unlock size={13} />
+                    <span>Lock / Keep</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            <button
+              ref={(el) => setActionRef('edit', el)}
+              type="button"
+              data-tv-focus={actionFocusKey === 'edit' ? 'true' : undefined}
+              onFocus={() => onSetActionFocus('edit')}
+              onClick={() => onOpenTagEditor(item)}
+              className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
+            >
+              <Tag size={13} />
+              <span>Edit Tags</span>
+            </button>
+
+            <button
+              ref={(el) => setActionRef('delete', el)}
+              type="button"
+              data-tv-focus={actionFocusKey === 'delete' ? 'true' : undefined}
+              onFocus={() => onSetActionFocus('delete')}
+              onClick={() => onDeleteCard(item)}
+              className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/20 px-2.5 text-xs font-medium text-red-100 hover:bg-red-500/35"
+            >
+              <Trash2 size={13} />
+              <span>Delete</span>
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+AlbumGridCard.displayName = 'AlbumGridCard';
+
+interface SearchGridCardProps {
+  item: SearchImageResult;
+  ticked: boolean;
+  isFocused: boolean;
+  activeSrc: string;
+  useFallbackSrc: boolean;
+  canFallbackToFull: boolean;
+  isBroken: boolean;
+  setCardRef: (el: HTMLElement | null) => void;
+  onFocusCard: (itemId: string) => void;
+  onToggleCard: (itemId: string) => void;
+  onFallbackOrBroken: (itemId: string, tryFallback: boolean) => void;
+}
+
+const SearchGridCard = React.memo<SearchGridCardProps>(
+  ({
+    item,
+    ticked,
+    isFocused,
+    activeSrc,
+    useFallbackSrc,
+    canFallbackToFull,
+    isBroken,
+    setCardRef,
+    onFocusCard,
+    onToggleCard,
+    onFallbackOrBroken,
+  }) => {
+    return (
+      <button
+        ref={setCardRef}
+        type="button"
+        data-tv-focus={isFocused ? 'true' : undefined}
+        onFocus={() => onFocusCard(item.id)}
+        onClick={() => onToggleCard(item.id)}
+        aria-pressed={ticked}
+        aria-label={`${ticked ? 'Uncheck' : 'Check'} ${item.title}`}
+        className={`group relative overflow-hidden rounded-2xl border text-left transition-colors ${
+          ticked
+            ? 'border-white bg-white/10 ring-1 ring-white/50'
+            : 'border-white/12 bg-black/35 hover:border-white/30'
+        }`}
+      >
+        <div className="relative aspect-video w-full overflow-hidden bg-gradient-to-br from-[#131926] to-[#080A0F]">
+          {!isBroken && activeSrc ? (
+            <img
+              src={activeSrc}
+              alt={item.title}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+              onError={() => onFallbackOrBroken(item.id, !useFallbackSrc && canFallbackToFull)}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-white/40">
+              <ImageIcon size={24} />
+            </div>
+          )}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+          <span
+            aria-hidden="true"
+            className={`absolute top-2.5 right-2.5 flex h-6 w-6 items-center justify-center rounded-lg border transition-colors ${
+              ticked
+                ? 'border-white bg-white text-[#07080A]'
+                : 'border-white/60 bg-black/55 text-transparent'
+            }`}
+          >
+            <Check size={14} strokeWidth={2.75} />
+          </span>
+        </div>
+        <div className="px-2.5 py-1.5">
+          <div className="truncate text-xs font-medium text-white">{item.title}</div>
+          <div className="mt-0.5 truncate tabular-nums text-[11px] text-white/60">
+            {item.creator} · {item.width}×{item.height} · {item.licenseLabel} · {item.sourceName}
+          </div>
+        </div>
+      </button>
+    );
+  }
+);
+SearchGridCard.displayName = 'SearchGridCard';
+
 export const AlbumPickerModal = forwardRef<
   AlbumPickerHandle,
   AlbumPickerModalProps
@@ -317,7 +615,26 @@ export const AlbumPickerModal = forwardRef<
     const [editCreator, setEditCreator] = useState('');
     const [editAlbum, setEditAlbum] = useState('');
     const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
-    const [inViewAlbumIds, setInViewAlbumIds] = useState<Record<string, boolean>>({});
+    const [gridCols, setGridCols] = useState<number>(() =>
+      typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2
+    );
+    const [imagesScrollRow, setImagesScrollRow] = useState(0);
+    const [searchScrollRow, setSearchScrollRow] = useState(0);
+    const [measuredRowHeight, setMeasuredRowHeight] = useState(244);
+    const preferFocusWindowRef = useRef(true);
+    const imagesGridTopRef = useRef<HTMLDivElement | null>(null);
+    const searchGridTopRef = useRef<HTMLDivElement | null>(null);
+    const sampleGridRowRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+      if (typeof window === 'undefined') return;
+      const onResize = () => {
+        const nextCols = window.innerWidth >= 640 ? 3 : 2;
+        setGridCols((prev) => (prev === nextCols ? prev : nextCols));
+      };
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }, []);
     const [localAlbumInput, setLocalAlbumInput] = useState('');
     const [urlInput, setUrlInput] = useState('');
     const [titleInput, setTitleInput] = useState('');
@@ -416,16 +733,8 @@ export const AlbumPickerModal = forwardRef<
 
     const focusCardById = useCallback(
       (cardId: string) => {
+        preferFocusWindowRef.current = true;
         setFocus(`ap-card-${cardId}`);
-        requestAnimationFrame(() => {
-          const el = Array.from(
-            document.querySelectorAll<HTMLElement>('[data-album-card]')
-          ).find((node) => node.dataset.albumCard === cardId);
-          if (el) {
-            el.focus({ preventScroll: true });
-            el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-          }
-        });
       },
       [setFocus]
     );
@@ -445,6 +754,21 @@ export const AlbumPickerModal = forwardRef<
     () => [...curatedWallpapers, ...localWallpapers, ...customUrlWallpapers],
     [curatedWallpapers, localWallpapers, customUrlWallpapers]
   );
+
+  const weatherTagsTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of allCombined) {
+      map.set(
+        item.id,
+        getEffectiveWeatherTags(item, weatherTagsMap)
+          .map((t) => WEATHER_TAG_LABELS[t])
+          .join(', ')
+      );
+    }
+    return map;
+  }, [allCombined, weatherTagsMap]);
+
+  const lockedSet = useMemo(() => new Set(lockedWallpaperIds), [lockedWallpaperIds]);
 
   const editingWallpaper = useMemo(
     () => (editingTagsId ? allCombined.find((w) => w.id === editingTagsId) ?? null : null),
@@ -861,52 +1185,109 @@ export const AlbumPickerModal = forwardRef<
   const focusedCardId = focusedId.startsWith('ap-card-')
     ? focusedId.slice('ap-card-'.length)
     : null;
-  const nextCardId = useMemo(() => {
-    if (visibleWallpapers.length === 0) return null;
-    if (!focusedCardId) return visibleWallpapers[0].id;
-    const idx = visibleWallpapers.findIndex((w) => w.id === focusedCardId);
-    if (idx === -1) return visibleWallpapers[0].id;
-    return visibleWallpapers[idx + 1]?.id ?? null;
-  }, [visibleWallpapers, focusedCardId]);
+  const focusedSearchCardId = focusedId.startsWith('ap-search-card-')
+    ? focusedId.slice('ap-search-card-'.length)
+    : null;
+
+  const visibleIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < visibleWallpapers.length; i += 1) {
+      map.set(visibleWallpapers[i].id, i);
+    }
+    return map;
+  }, [visibleWallpapers]);
+
+  const searchIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < searchResults.length; i += 1) {
+      map.set(searchResults[i].id, i);
+    }
+    return map;
+  }, [searchResults]);
+
+  const scrollRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleBodyScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const bodyEl = bodyRef.current;
+      if (!bodyEl) return;
+      const rowStepPx = Math.max(160, measuredRowHeight + 10);
+      if (sectionTab === 'images' && imagesGridTopRef.current) {
+        const relY = Math.max(0, bodyEl.scrollTop - imagesGridTopRef.current.offsetTop);
+        const nextRow = Math.floor(relY / rowStepPx);
+        setImagesScrollRow((prev) => (prev === nextRow ? prev : nextRow));
+      } else if (sectionTab === 'search' && searchGridTopRef.current) {
+        const relY = Math.max(0, bodyEl.scrollTop - searchGridTopRef.current.offsetTop);
+        const nextRow = Math.floor(relY / rowStepPx);
+        setSearchScrollRow((prev) => (prev === nextRow ? prev : nextRow));
+      }
+    });
+  }, [sectionTab, measuredRowHeight]);
 
   useEffect(() => {
-    if (sectionTab !== 'images') return;
-    const root = bodyRef.current;
-    if (!root || typeof IntersectionObserver === 'undefined') return;
+    const rowEl = sampleGridRowRef.current;
+    if (!rowEl || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const h = rowEl.getBoundingClientRect().height;
+      if (h >= 120) {
+        const rounded = Math.round(h);
+        setMeasuredRowHeight((prev) => (Math.abs(prev - rounded) > 4 ? rounded : prev));
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(rowEl);
+    return () => ro.disconnect();
+  }, [sectionTab, gridCols, visibleWallpapers.length, searchResults.length]);
 
-    const cards = Array.from(root.querySelectorAll<HTMLElement>('[data-album-card]'));
-    if (cards.length === 0) {
-      setInViewAlbumIds({});
-      return;
-    }
+  const IMAGES_WINDOW_ROWS = 9;
+  const totalImageRows = Math.ceil(visibleWallpapers.length / gridCols);
+  const focusedImageRow =
+    focusedCardId && visibleIndexMap.has(focusedCardId)
+      ? Math.floor(visibleIndexMap.get(focusedCardId)! / gridCols)
+      : -1;
+  let imageWindowStartRow = Math.max(0, imagesScrollRow - 2);
+  let imageWindowEndRow = Math.min(totalImageRows, imageWindowStartRow + IMAGES_WINDOW_ROWS);
+  if (
+    preferFocusWindowRef.current &&
+    focusedImageRow >= 0 &&
+    (focusedImageRow < imageWindowStartRow || focusedImageRow >= imageWindowEndRow)
+  ) {
+    imageWindowStartRow = Math.max(0, focusedImageRow - 3);
+    imageWindowEndRow = Math.min(totalImageRows, imageWindowStartRow + IMAGES_WINDOW_ROWS);
+  }
+  if (imageWindowEndRow - imageWindowStartRow < IMAGES_WINDOW_ROWS) {
+    imageWindowStartRow = Math.max(0, imageWindowEndRow - IMAGES_WINDOW_ROWS);
+  }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        setInViewAlbumIds((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const entry of entries) {
-            const id = (entry.target as HTMLElement).dataset.albumCard;
-            if (!id) continue;
-            if (entry.isIntersecting) {
-              if (!next[id]) {
-                next[id] = true;
-                changed = true;
-              }
-            } else if (next[id]) {
-              delete next[id];
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      },
-      { root, rootMargin: '160px 0px', threshold: 0.01 }
-    );
-
-    cards.forEach((card) => observer.observe(card));
-    return () => observer.disconnect();
-  }, [sectionTab, visibleWallpapers]);
+  const totalSearchRows = Math.ceil(searchResults.length / gridCols);
+  const focusedSearchRow =
+    focusedSearchCardId && searchIndexMap.has(focusedSearchCardId)
+      ? Math.floor(searchIndexMap.get(focusedSearchCardId)! / gridCols)
+      : -1;
+  let searchWindowStartRow = Math.max(0, searchScrollRow - 2);
+  let searchWindowEndRow = Math.min(totalSearchRows, searchWindowStartRow + IMAGES_WINDOW_ROWS);
+  if (
+    preferFocusWindowRef.current &&
+    focusedSearchRow >= 0 &&
+    (focusedSearchRow < searchWindowStartRow || focusedSearchRow >= searchWindowEndRow)
+  ) {
+    searchWindowStartRow = Math.max(0, focusedSearchRow - 3);
+    searchWindowEndRow = Math.min(totalSearchRows, searchWindowStartRow + IMAGES_WINDOW_ROWS);
+  }
+  if (searchWindowEndRow - searchWindowStartRow < IMAGES_WINDOW_ROWS) {
+    searchWindowStartRow = Math.max(0, searchWindowEndRow - IMAGES_WINDOW_ROWS);
+  }
 
   const poolCounts = useMemo(() => {
     const counts: Record<SlideshowPoolKey, number> = {
@@ -1076,8 +1457,8 @@ export const AlbumPickerModal = forwardRef<
     openFilterMenu || showRestoreModal || actionCardId || hasOtherSubDialog
   );
 
-  const getNavigationRows = useCallback((): string[][] => {
-    const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2;
+  const navigationRows = useMemo<string[][]>(() => {
+    const cols = gridCols;
     const rows: string[][] = [
       ['ap-close'],
       ['ap-tab-images', 'ap-tab-slideshow', 'ap-tab-sources', 'ap-tab-search'],
@@ -1173,7 +1554,7 @@ export const AlbumPickerModal = forwardRef<
         }
       }
       rows.push(['ap-url-input', 'ap-url-qr', 'ap-url-add']);
-      if (typeof window !== 'undefined' && window.innerWidth >= 640) {
+      if (cols >= 3) {
         rows.push([
           'ap-url-title-input',
           'ap-url-author-input',
@@ -1228,6 +1609,7 @@ export const AlbumPickerModal = forwardRef<
     }
     return rows.filter((row) => row.length > 0);
   }, [
+    gridCols,
     sectionTab,
     isPersonalAlbumOrCustomFilter,
     visibleWallpapers,
@@ -1240,11 +1622,21 @@ export const AlbumPickerModal = forwardRef<
     selectedSearchItems.length,
   ]);
 
+  const navigationCoordMap = useMemo(() => {
+    const map = new Map<string, { r: number; c: number }>();
+    for (let r = 0; r < navigationRows.length; r += 1) {
+      const row = navigationRows[r];
+      for (let c = 0; c < row.length; c += 1) {
+        map.set(row[c], { r, c });
+      }
+    }
+    return map;
+  }, [navigationRows]);
+
   useEffect(() => {
     if (hasSubDialog) return;
-    const rows = getNavigationRows();
-    const allIds = rows.flat();
-    const targetId = allIds.includes(focusedId) ? focusedId : `ap-tab-${sectionTab}`;
+    const rows = navigationRows;
+    const targetId = navigationCoordMap.has(focusedId) ? focusedId : `ap-tab-${sectionTab}`;
     if (targetId !== focusedId) {
       focusedIdRef.current = targetId;
       setFocusedId(targetId);
@@ -1295,7 +1687,7 @@ export const AlbumPickerModal = forwardRef<
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [hasSubDialog, focusedId, sectionTab, getNavigationRows, isNativeAndroid]);
+  }, [hasSubDialog, focusedId, sectionTab, navigationRows, navigationCoordMap, isNativeAndroid]);
 
   useEffect(() => {
     if (!openFilterMenu || hasOtherSubDialog) return;
@@ -1524,23 +1916,16 @@ export const AlbumPickerModal = forwardRef<
           return true;
         }
         if (hasSubDialog) return false;
-        const rows = getNavigationRows();
+        preferFocusWindowRef.current = true;
+        const rows = navigationRows;
         const curId = focusedIdRef.current;
 
-        let r = -1;
-        let c = -1;
-        for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
-          const colIdx = rows[rowIdx].indexOf(curId);
-          if (colIdx !== -1) {
-            r = rowIdx;
-            c = colIdx;
-            break;
-          }
-        }
-        if (r === -1) {
+        const coord = navigationCoordMap.get(curId);
+        if (!coord) {
           setFocus(`ap-tab-${sectionTab}`);
           return true;
         }
+        const { r, c } = coord;
 
         let nextId: string | null = null;
         if (dir === 'left') {
@@ -1634,10 +2019,109 @@ export const AlbumPickerModal = forwardRef<
       browseFilter,
       weatherFilter,
       hasSubDialog,
-      getNavigationRows,
+      navigationRows,
+      navigationCoordMap,
       sectionTab,
       setFocus,
     ]
+  );
+
+  const handleAlbumCardFocus = useCallback(
+    (itemId: string) => {
+      setFocus(`ap-card-${itemId}`);
+    },
+    [setFocus]
+  );
+
+  const handleAlbumCardOpenActions = useCallback(
+    (itemId: string) => {
+      setFocus(`ap-card-${itemId}`);
+      setActionFocus('select');
+      setActionCardId(itemId);
+    },
+    [setFocus, setActionFocus]
+  );
+
+  const handleCloseActionsAndFocusCard = useCallback(
+    (itemId: string) => {
+      setActionCardId(null);
+      focusCardById(itemId);
+    },
+    [focusCardById]
+  );
+
+  const handleDeleteAlbumCard = useCallback(
+    (item: WallpaperItem) => {
+      const curIdx = visibleIndexMap.get(item.id) ?? -1;
+      const nextNeighbor =
+        curIdx >= 0
+          ? visibleWallpapers[curIdx + 1]?.id ?? visibleWallpapers[curIdx - 1]?.id ?? null
+          : null;
+      if (editingTagsId === item.id) setEditingTagsId(null);
+      setActionCardId(null);
+      if (item.sourceType === 'local-album') {
+        void onDeleteLocalPhoto(item.id);
+      } else if (item.sourceType === 'custom-urls') {
+        onRemoveCustomUrl(item.id);
+      } else {
+        onHideCuratedWallpaper(item.id);
+      }
+      if (nextNeighbor) {
+        focusCardById(nextNeighbor);
+      } else {
+        setFocus('ap-filter-category');
+        requestAnimationFrame(() =>
+          categoryBtnRef.current?.focus({ preventScroll: true })
+        );
+      }
+    },
+    [
+      visibleIndexMap,
+      visibleWallpapers,
+      editingTagsId,
+      onDeleteLocalPhoto,
+      onRemoveCustomUrl,
+      onHideCuratedWallpaper,
+      focusCardById,
+      setFocus,
+    ]
+  );
+
+  const handleBrokenAlbumCard = useCallback((itemId: string) => {
+    setBrokenIds((prev) => (prev[itemId] ? prev : { ...prev, [itemId]: true }));
+  }, []);
+
+  const setActionControlRef = useCallback(
+    (key: 'select' | 'lock' | 'edit' | 'delete', el: HTMLButtonElement | null) => {
+      actionControlRefs.current[key] = el;
+    },
+    []
+  );
+
+  const handleSearchCardFocus = useCallback(
+    (itemId: string) => {
+      setFocus(`ap-search-card-${itemId}`);
+    },
+    [setFocus]
+  );
+
+  const handleSearchCardToggle = useCallback(
+    (itemId: string) => {
+      setFocus(`ap-search-card-${itemId}`);
+      toggleSearchResult(itemId);
+    },
+    [setFocus, toggleSearchResult]
+  );
+
+  const handleSearchFallbackOrBroken = useCallback(
+    (itemId: string, tryFallback: boolean) => {
+      if (tryFallback) {
+        setFallbackPreviewIds((prev) => (prev[itemId] ? prev : { ...prev, [itemId]: true }));
+      } else {
+        setBrokenSearchIds((prev) => (prev[itemId] ? prev : { ...prev, [itemId]: true }));
+      }
+    },
+    []
   );
 
   return (
@@ -1724,7 +2208,17 @@ export const AlbumPickerModal = forwardRef<
         </div>
 
         {/* Scrollable Section Body */}
-        <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          ref={bodyRef}
+          onScroll={handleBodyScroll}
+          onWheel={() => {
+            preferFocusWindowRef.current = false;
+          }}
+          onTouchMove={() => {
+            preferFocusWindowRef.current = false;
+          }}
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
           <div className="p-3 sm:p-3.5">
           {sectionTab === 'images' && (
             <div className="space-y-2.5">
@@ -1884,255 +2378,72 @@ export const AlbumPickerModal = forwardRef<
                 )}
               </div>
 
-              {/* Wallpaper 16:9 Grid (1 focus stop per card; OK opens Set Background / Edit Tags / Delete, Back returns to grid) */}
+              {/* Wallpaper 16:9 Windowed Grid */}
               {visibleWallpapers.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-white/15 px-4 py-8 text-center text-xs text-white/60 sm:text-sm">
                   No images match these filters. Try switching category or weather filter above.
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                  {visibleWallpapers.map((item) => {
-                    const isSelected = item.id === activeWallpaperId;
-                    const isEditing = item.id === editingTagsId;
-                    const isActionOpen = item.id === actionCardId;
-                    const isBroken = Boolean(brokenIds[item.id]);
-                    const categoryText =
-                      item.sourceType === 'curated' && item.category
-                        ? CURATED_CATEGORY_LABELS[item.category]
-                        : item.sourceType === 'local-album'
-                        ? 'Local Album'
-                        : 'Image URL';
-
-                    const tagsText = getEffectiveWeatherTags(item, weatherTagsMap)
-                      .map((t) => WEATHER_TAG_LABELS[t])
-                      .join(', ');
-
-                    return (
-                      <div
-                        key={item.id}
-                        className={`group relative rounded-2xl border transition-all focus-within:border-white focus-within:ring-2 focus-within:ring-white/80 ${
-                          isSelected
-                            ? 'border-white/65 ring-1 ring-white/35'
-                            : isEditing || isActionOpen
-                            ? 'border-white/75'
-                            : 'border-white/15 hover:border-white/35'
-                        }`}
-                      >
-                        <button
-                          ref={setControlRef(`ap-card-${item.id}`)}
-                          type="button"
-                          data-album-card={item.id}
-                          data-tv-focus={focusedId === `ap-card-${item.id}` ? 'true' : undefined}
-                          tabIndex={isActionOpen ? -1 : 0}
-                          onFocus={() => setFocus(`ap-card-${item.id}`)}
-                          onClick={() => {
-                            setFocus(`ap-card-${item.id}`);
-                            setActionFocus('select');
-                            setActionCardId(item.id);
-                          }}
-                          aria-label={`${item.title}. ${isSelected ? 'Currently active. ' : ''}Press OK for options`}
-                          className="block w-full overflow-hidden rounded-2xl text-left"
+                <div ref={imagesGridTopRef} className="space-y-2.5">
+                  {imageWindowStartRow > 0 && (
+                    <div
+                      aria-hidden="true"
+                      style={{ height: imageWindowStartRow * (measuredRowHeight + 10) }}
+                    />
+                  )}
+                  {Array.from(
+                    { length: Math.max(0, imageWindowEndRow - imageWindowStartRow) },
+                    (_, offset) => {
+                      const rowIndex = imageWindowStartRow + offset;
+                      const sliceStart = rowIndex * gridCols;
+                      const rowItems = visibleWallpapers.slice(sliceStart, sliceStart + gridCols);
+                      return (
+                        <div
+                          key={`img-row-${rowIndex}`}
+                          ref={offset === 0 ? sampleGridRowRef : undefined}
+                          data-album-grid-row="true"
+                          className="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
                         >
-                          <div className="relative aspect-video w-full overflow-hidden bg-black/50">
-                            {(() => {
-                              const resolvedCardUrl = resolveWallpaperThumbnailUrl(item.imageUrl);
-                              if (isBroken) {
-                                return (
-                                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-[#161c28] to-[#0a0d13] p-3 text-center text-white/55">
-                                    <ImageIcon size={20} />
-                                    <span className="line-clamp-1 text-[11px]">{item.title}</span>
-                                  </div>
-                                );
+                          {rowItems.map((item) => (
+                            <AlbumGridCard
+                              key={item.id}
+                              item={item}
+                              isFocused={focusedId === `ap-card-${item.id}`}
+                              isSelected={item.id === activeWallpaperId}
+                              isEditing={item.id === editingTagsId}
+                              isActionOpen={item.id === actionCardId}
+                              isLocked={lockedSet.has(item.id)}
+                              isBroken={Boolean(brokenIds[item.id])}
+                              actionFocusKey={
+                                item.id === actionCardId ? actionFocusKey : 'select'
                               }
-                              if (
-                                resolvedCardUrl &&
-                                (inViewAlbumIds[item.id] ||
-                                  isSelected ||
-                                  item.id === focusedCardId ||
-                                  item.id === nextCardId)
-                              ) {
-                                return (
-                                  <img
-                                    src={resolvedCardUrl}
-                                    alt={item.title}
-                                    loading="lazy"
-                                    decoding="async"
-                                    referrerPolicy="no-referrer"
-                                    onError={() =>
-                                      setBrokenIds((prev) => ({
-                                        ...prev,
-                                        [item.id]: true,
-                                      }))
-                                    }
-                                    style={
-                                      item.cropScale
-                                        ? { transform: `scale(${item.cropScale})` }
-                                        : undefined
-                                    }
-                                    className="h-full w-full object-cover"
-                                  />
-                                );
-                              }
-                              return (
-                                <div className="h-full w-full bg-gradient-to-br from-[#141925] to-[#0a0d13]" />
-                              );
-                            })()}
-
-                            {isSelected && (
-                              <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 text-[10px] font-semibold text-[#07080A] shadow">
-                                <Check size={11} strokeWidth={3} />
-                                Active
-                              </span>
-                            )}
-
-                            {lockedWallpaperIds.includes(item.id) && (
-                              <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-lg bg-amber-500/90 px-2 py-0.5 text-[10px] font-semibold text-black shadow">
-                                <Lock size={10} strokeWidth={2.5} />
-                                Locked
-                              </span>
-                            )}
-                          </div>
-                          <div className="bg-black/65 px-2.5 py-1.5">
-                            <p className="truncate text-xs font-medium text-white sm:text-sm">
-                              {item.title}
-                            </p>
-                            <p className="truncate text-[11px] text-white/60">
-                              {categoryText}
-                              {item.album ? ` · ${item.album}` : ''} · {item.creator}
-                            </p>
-                            <p className="truncate text-[11px] text-white/45">
-                              Weather: {tagsText}
-                            </p>
-                          </div>
-                        </button>
-
-                        {isActionOpen && (
-                          <div
-                            role="dialog"
-                            aria-modal="true"
-                            aria-label={`Actions for ${item.title}`}
-                            data-react-focus-managed="true"
-                            className="absolute inset-0 z-10 flex flex-col justify-center gap-1 overflow-hidden rounded-2xl bg-[#090C13]/92 p-2 backdrop-blur-sm"
-                          >
-                            <button
-                              ref={(el) => {
-                                if (isActionOpen) actionControlRefs.current['select'] = el;
-                              }}
-                              type="button"
-                              data-autofocus="true"
-                              data-tv-focus={
-                                isActionOpen && actionFocusKey === 'select' ? 'true' : undefined
-                              }
-                              onFocus={() => setActionFocus('select')}
-                              onClick={() => {
-                                onSelectWallpaper(item.id);
-                                setActionCardId(null);
-                                focusCardById(item.id);
-                              }}
-                              className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${
-                                isSelected
-                                  ? 'bg-white text-[#07080A]'
-                                  : 'border border-white/20 bg-white/12 text-white hover:bg-white/20'
-                              }`}
-                            >
-                              <Check size={13} />
-                              <span>{isSelected ? 'Active' : 'Set Background'}</span>
-                            </button>
-
-                            {item.sourceType === 'curated' && (
-                              <button
-                                ref={(el) => {
-                                  if (isActionOpen) actionControlRefs.current['lock'] = el;
-                                }}
-                                type="button"
-                                data-tv-focus={
-                                  isActionOpen && actionFocusKey === 'lock' ? 'true' : undefined
-                                }
-                                onFocus={() => setActionFocus('lock')}
-                                onClick={() => {
-                                  onToggleLockWallpaper(item.id);
-                                }}
-                                className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
-                                  lockedWallpaperIds.includes(item.id)
-                                    ? 'border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                                    : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
-                                }`}
-                              >
-                                {lockedWallpaperIds.includes(item.id) ? (
-                                  <>
-                                    <Lock size={13} className="text-amber-300" />
-                                    <span>Locked / Kept</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Unlock size={13} />
-                                    <span>Lock / Keep</span>
-                                  </>
-                                )}
-                              </button>
-                            )}
-
-                            <button
-                              ref={(el) => {
-                                if (isActionOpen) actionControlRefs.current['edit'] = el;
-                              }}
-                              type="button"
-                              data-tv-focus={
-                                isActionOpen && actionFocusKey === 'edit' ? 'true' : undefined
-                              }
-                              onFocus={() => setActionFocus('edit')}
-                              onClick={() => openTagEditor(item)}
-                              className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
-                            >
-                              <Tag size={13} />
-                              <span>Edit Tags</span>
-                            </button>
-
-                            <button
-                              ref={(el) => {
-                                if (isActionOpen) actionControlRefs.current['delete'] = el;
-                              }}
-                              type="button"
-                              data-tv-focus={
-                                isActionOpen && actionFocusKey === 'delete' ? 'true' : undefined
-                              }
-                              onFocus={() => setActionFocus('delete')}
-                              onClick={() => {
-                                const curIdx = visibleWallpapers.findIndex(
-                                  (w) => w.id === item.id
-                                );
-                                const nextNeighbor =
-                                  visibleWallpapers[curIdx + 1]?.id ??
-                                  visibleWallpapers[curIdx - 1]?.id ??
-                                  null;
-                                if (editingTagsId === item.id) setEditingTagsId(null);
-                                setActionCardId(null);
-                                if (item.sourceType === 'local-album') {
-                                  void onDeleteLocalPhoto(item.id);
-                                } else if (item.sourceType === 'custom-urls') {
-                                  onRemoveCustomUrl(item.id);
-                                } else {
-                                  onHideCuratedWallpaper(item.id);
-                                }
-                                if (nextNeighbor) {
-                                  focusCardById(nextNeighbor);
-                                } else {
-                                  setFocus('ap-filter-category');
-                                  requestAnimationFrame(() =>
-                                    categoryBtnRef.current?.focus({ preventScroll: true })
-                                  );
-                                }
-                              }}
-                              className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/20 px-2.5 text-xs font-medium text-red-100 hover:bg-red-500/35"
-                            >
-                              <Trash2 size={13} />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                              resolvedCardUrl={resolveWallpaperThumbnailUrl(item.imageUrl)}
+                              tagsText={weatherTagsTextById.get(item.id) ?? 'None'}
+                              setCardRef={setControlRef(`ap-card-${item.id}`)}
+                              setActionRef={setActionControlRef}
+                              onFocusCard={handleAlbumCardFocus}
+                              onOpenActions={handleAlbumCardOpenActions}
+                              onSetActionFocus={setActionFocus}
+                              onSelectWallpaper={onSelectWallpaper}
+                              onCloseActionsAndFocusCard={handleCloseActionsAndFocusCard}
+                              onToggleLockWallpaper={onToggleLockWallpaper}
+                              onOpenTagEditor={openTagEditor}
+                              onDeleteCard={handleDeleteAlbumCard}
+                              onBrokenCard={handleBrokenAlbumCard}
+                            />
+                          ))}
+                        </div>
+                      );
+                    }
+                  )}
+                  {totalImageRows - imageWindowEndRow > 0 && (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        height: (totalImageRows - imageWindowEndRow) * (measuredRowHeight + 10),
+                      }}
+                    />
+                  )}
                 </div>
               )}
             </div>
@@ -3538,96 +3849,75 @@ export const AlbumPickerModal = forwardRef<
                       </div>
                     </div>
 
-                    {/* Widescreen 16:9 Multi-Select Results Grid */}
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                      {searchResults.map((item) => {
-                        const ticked = Boolean(selectedSearchIds[item.id]);
-                        const resolvedPreview = resolveWallpaperThumbnailUrl(item.previewUrl);
-                        const resolvedFull = resolveWallpaperThumbnailUrl(item.imageUrl);
-                        const useFallbackSrc =
-                          Boolean(fallbackPreviewIds[item.id]) &&
-                          Boolean(resolvedFull) &&
-                          resolvedFull !== resolvedPreview;
-                        const activeSrc = useFallbackSrc
-                          ? resolvedFull
-                          : resolvedPreview || resolvedFull;
-                        const isBroken = Boolean(brokenSearchIds[item.id]);
-                        const cardFocusId = `ap-search-card-${item.id}`;
-                        return (
-                          <button
-                            key={item.id}
-                            ref={setControlRef(cardFocusId)}
-                            type="button"
-                            data-tv-focus={focusedId === cardFocusId ? 'true' : undefined}
-                            onFocus={() => setFocus(cardFocusId)}
-                            onClick={() => {
-                              setFocus(cardFocusId);
-                              toggleSearchResult(item.id);
-                            }}
-                            aria-pressed={ticked}
-                            aria-label={`${ticked ? 'Uncheck' : 'Check'} ${item.title}`}
-                            className={`group relative overflow-hidden rounded-2xl border text-left transition-all ${
-                              ticked
-                                ? 'border-white bg-white/10 ring-1 ring-white/50'
-                                : 'border-white/12 bg-black/35 hover:border-white/30'
-                            }`}
-                          >
-                            <div className="relative aspect-video w-full overflow-hidden bg-gradient-to-br from-[#131926] to-[#080A0F]">
-                              {!isBroken && activeSrc ? (
-                                <img
-                                  src={activeSrc}
-                                  alt={item.title}
-                                  referrerPolicy="no-referrer"
-                                  loading="lazy"
-                                  decoding="async"
-                                  onError={() => {
-                                    if (
-                                      !useFallbackSrc &&
-                                      resolvedFull &&
-                                      resolvedFull !== resolvedPreview
-                                    ) {
-                                      setFallbackPreviewIds((prev) => ({
-                                        ...prev,
-                                        [item.id]: true,
-                                      }));
-                                    } else {
-                                      setBrokenSearchIds((prev) => ({
-                                        ...prev,
-                                        [item.id]: true,
-                                      }));
-                                    }
-                                  }}
-                                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center text-white/40">
-                                  <ImageIcon size={24} />
-                                </div>
-                              )}
-                              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
-                              <span
-                                aria-hidden="true"
-                                className={`absolute top-2.5 right-2.5 flex h-6 w-6 items-center justify-center rounded-lg border transition-colors ${
-                                  ticked
-                                    ? 'border-white bg-white text-[#07080A]'
-                                    : 'border-white/60 bg-black/55 text-transparent'
-                                }`}
-                              >
-                                <Check size={14} strokeWidth={2.75} />
-                              </span>
+                    {/* Widescreen 16:9 Windowed Multi-Select Results Grid */}
+                    <div ref={searchGridTopRef} className="space-y-2.5">
+                      {searchWindowStartRow > 0 && (
+                        <div
+                          aria-hidden="true"
+                          style={{ height: searchWindowStartRow * (measuredRowHeight + 10) }}
+                        />
+                      )}
+                      {Array.from(
+                        { length: Math.max(0, searchWindowEndRow - searchWindowStartRow) },
+                        (_, offset) => {
+                          const rowIndex = searchWindowStartRow + offset;
+                          const sliceStart = rowIndex * gridCols;
+                          const rowItems = searchResults.slice(sliceStart, sliceStart + gridCols);
+                          return (
+                            <div
+                              key={`search-row-${rowIndex}`}
+                              ref={offset === 0 ? sampleGridRowRef : undefined}
+                              data-album-grid-row="true"
+                              className="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
+                            >
+                              {rowItems.map((item) => {
+                                const resolvedPreview = resolveWallpaperThumbnailUrl(
+                                  item.previewUrl
+                                );
+                                const resolvedFull = resolveWallpaperThumbnailUrl(
+                                  item.imageUrl
+                                );
+                                const useFallbackSrc =
+                                  Boolean(fallbackPreviewIds[item.id]) &&
+                                  Boolean(resolvedFull) &&
+                                  resolvedFull !== resolvedPreview;
+                                const activeSrc = useFallbackSrc
+                                  ? resolvedFull
+                                  : resolvedPreview || resolvedFull;
+                                const cardFocusId = `ap-search-card-${item.id}`;
+                                return (
+                                  <SearchGridCard
+                                    key={item.id}
+                                    item={item}
+                                    ticked={Boolean(selectedSearchIds[item.id])}
+                                    isFocused={focusedId === cardFocusId}
+                                    activeSrc={activeSrc}
+                                    useFallbackSrc={useFallbackSrc}
+                                    canFallbackToFull={Boolean(
+                                      resolvedFull && resolvedFull !== resolvedPreview
+                                    )}
+                                    isBroken={Boolean(brokenSearchIds[item.id])}
+                                    setCardRef={setControlRef(cardFocusId)}
+                                    onFocusCard={handleSearchCardFocus}
+                                    onToggleCard={handleSearchCardToggle}
+                                    onFallbackOrBroken={handleSearchFallbackOrBroken}
+                                  />
+                                );
+                              })}
                             </div>
-                            <div className="px-2.5 py-1.5">
-                              <div className="truncate text-xs font-medium text-white">
-                                {item.title}
-                              </div>
-                              <div className="mt-0.5 truncate tabular-nums text-[11px] text-white/60">
-                                {item.creator} · {item.width}×{item.height} ·{' '}
-                                {item.licenseLabel} · {item.sourceName}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
+                          );
+                        }
+                      )}
+                      {totalSearchRows - searchWindowEndRow > 0 && (
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            height:
+                              (totalSearchRows - searchWindowEndRow) *
+                              (measuredRowHeight + 10),
+                          }}
+                        />
+                      )}
                     </div>
 
                     {/* Bottom Pagination & Quick Add Bar */}

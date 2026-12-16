@@ -57,16 +57,57 @@ export function parseLocalPhotoId(raw?: string | null): string | null {
   return raw!.slice(LOCAL_PHOTO_PREFIX.length);
 }
 
+let cropNotifyTimer: number | null = null;
+let localPhotoNotifyTimer: number | null = null;
+
 function notifyCropListeners(): void {
+  if (cropNotifyTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(cropNotifyTimer);
+    cropNotifyTimer = null;
+  }
   for (const listener of cropListeners) {
     listener();
   }
 }
 
+function scheduleNotifyCropListeners(delayMs = 120): void {
+  if (cropListeners.size === 0) return;
+  if (typeof window === 'undefined') {
+    notifyCropListeners();
+    return;
+  }
+  if (cropNotifyTimer !== null) return;
+  cropNotifyTimer = window.setTimeout(() => {
+    cropNotifyTimer = null;
+    for (const listener of cropListeners) {
+      listener();
+    }
+  }, delayMs);
+}
+
 function notifyLocalPhotoListeners(): void {
+  if (localPhotoNotifyTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(localPhotoNotifyTimer);
+    localPhotoNotifyTimer = null;
+  }
   for (const listener of localPhotoListeners) {
     listener();
   }
+}
+
+function scheduleNotifyLocalPhotoListeners(delayMs = 120): void {
+  if (localPhotoListeners.size === 0) return;
+  if (typeof window === 'undefined') {
+    notifyLocalPhotoListeners();
+    return;
+  }
+  if (localPhotoNotifyTimer !== null) return;
+  localPhotoNotifyTimer = window.setTimeout(() => {
+    localPhotoNotifyTimer = null;
+    for (const listener of localPhotoListeners) {
+      listener();
+    }
+  }, delayMs);
 }
 
 export function subscribePolyHavenCrops(listener: () => void): () => void {
@@ -273,7 +314,14 @@ async function createCompactThumbnailBlob(sourceBlob: Blob): Promise<Blob | unde
     let drawable: CanvasImageSource;
 
     if (typeof createImageBitmap === 'function') {
-      bitmap = await createImageBitmap(sourceBlob);
+      try {
+        bitmap = await createImageBitmap(sourceBlob, {
+          resizeWidth: 720,
+          resizeQuality: 'medium',
+        } as ImageBitmapOptions);
+      } catch {
+        bitmap = await createImageBitmap(sourceBlob);
+      }
       srcW = bitmap.width;
       srcH = bitmap.height;
       drawable = bitmap;
@@ -378,36 +426,34 @@ export async function savePolyHavenCrop(
 export async function hydratePolyHavenCrops(): Promise<void> {
   try {
     const db = await openAlbumDb();
-    const tx = db.transaction(CROPS_STORE_NAME, 'readonly');
-    const store = tx.objectStore(CROPS_STORE_NAME);
-    const keys: string[] = await new Promise((resolve, reject) => {
-      const req = store.getAllKeys();
-      req.onsuccess = () => resolve((req.result as string[]) || []);
-      req.onerror = () => reject(req.error);
-    });
-
     let changed = false;
     const backfillSlugs: string[] = [];
 
-    for (const slug of keys) {
-      if (!slug || activeCropThumbUrls.has(slug)) continue;
-      const rec = await new Promise<StoredCropRecord | undefined>((resolve) => {
-        const t = db.transaction(CROPS_STORE_NAME, 'readonly');
-        const req = t.objectStore(CROPS_STORE_NAME).get(slug);
-        req.onsuccess = () => resolve(req.result as StoredCropRecord | undefined);
-        req.onerror = () => resolve(undefined);
-      });
-      if (!rec) continue;
-      if (rec.thumbBlob) {
-        registerCropThumbBlobUrl(rec.slug, rec.thumbBlob);
-        changed = true;
-      } else if (rec.blob) {
-        backfillSlugs.push(rec.slug);
-      }
-    }
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CROPS_STORE_NAME, 'readonly');
+      const req = tx.objectStore(CROPS_STORE_NAME).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const rec = cursor.value as StoredCropRecord | undefined;
+        if (rec?.slug && !activeCropThumbUrls.has(rec.slug)) {
+          if (rec.thumbBlob) {
+            registerCropThumbBlobUrl(rec.slug, rec.thumbBlob);
+            changed = true;
+          } else if (rec.blob) {
+            backfillSlugs.push(rec.slug);
+          }
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
 
     if (changed) {
-      notifyCropListeners();
+      scheduleNotifyCropListeners(60);
     }
 
     if (backfillSlugs.length > 0) {
@@ -434,8 +480,8 @@ async function backfillMissingCropThumbs(slugs: string[]): Promise<void> {
       registerCropThumbBlobUrl(slug, thumbBlob);
       const txW = db.transaction(CROPS_STORE_NAME, 'readwrite');
       txW.objectStore(CROPS_STORE_NAME).put({ ...rec, thumbBlob });
-      notifyCropListeners();
-      await new Promise((r) => setTimeout(r, 40));
+      scheduleNotifyCropListeners(160);
+      await new Promise((r) => setTimeout(r, 80));
     } catch {
       // Ignore single backfill error
     }
@@ -474,38 +520,54 @@ export function resolveWallpaperDisplayUrl(imageUrl?: string | null): string {
 }
 
 const inFlightThumbHydrations = new Set<string>();
+let localThumbQueueTail: Promise<void> = Promise.resolve();
 
-async function ensureLocalPhotoThumbnail(id: string): Promise<void> {
+function ensureLocalPhotoThumbnail(id: string): void {
   if (activeThumbUrls.has(id) || inFlightThumbHydrations.has(id)) return;
   inFlightThumbHydrations.add(id);
-  try {
-    const db = await openAlbumDb();
-    const rec = await new Promise<StoredPhotoRecord | undefined>((resolve) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(id);
-      req.onsuccess = () => resolve(req.result as StoredPhotoRecord | undefined);
-      req.onerror = () => resolve(undefined);
-    });
-    if (!rec) return;
-    if (rec.thumbBlob) {
-      registerThumbBlobUrl(id, rec.thumbBlob);
-      notifyLocalPhotoListeners();
-      return;
-    }
-    if (rec.blob) {
-      const thumbBlob = await createCompactThumbnailBlob(rec.blob);
-      if (thumbBlob) {
-        registerThumbBlobUrl(id, thumbBlob);
-        const txW = db.transaction(STORE_NAME, 'readwrite');
-        txW.objectStore(STORE_NAME).put({ ...rec, thumbBlob });
-        notifyLocalPhotoListeners();
+
+  localThumbQueueTail = localThumbQueueTail
+    .then(async () => {
+      if (activeThumbUrls.has(id)) return;
+      try {
+        const db = await openAlbumDb();
+        const rec = await new Promise<StoredPhotoRecord | undefined>((resolve) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(id);
+          req.onsuccess = () => resolve(req.result as StoredPhotoRecord | undefined);
+          req.onerror = () => resolve(undefined);
+        });
+        if (!rec) return;
+        if (rec.thumbBlob) {
+          registerThumbBlobUrl(id, rec.thumbBlob);
+          scheduleNotifyLocalPhotoListeners(100);
+          return;
+        }
+        if (rec.blob) {
+          const thumbBlob = await createCompactThumbnailBlob(rec.blob);
+          if (thumbBlob) {
+            registerThumbBlobUrl(id, thumbBlob);
+            const txW = db.transaction(STORE_NAME, 'readwrite');
+            txW.objectStore(STORE_NAME).put({ ...rec, thumbBlob });
+            scheduleNotifyLocalPhotoListeners(120);
+          }
+        }
+      } catch {
+        // Ignore on-demand thumb fallback errors
+      } finally {
+        inFlightThumbHydrations.delete(id);
       }
-    }
-  } catch {
-    // Ignore on-demand thumb fallback errors
-  } finally {
-    inFlightThumbHydrations.delete(id);
+    })
+    .catch(() => {
+      inFlightThumbHydrations.delete(id);
+    });
+}
+
+export function deriveCompactGridImageUrl(imageUrl: string): string {
+  if (imageUrl.includes('upload.wikimedia.org/wikipedia/commons/thumb/')) {
+    return imageUrl.replace(/\/\d+px-([^/?#]+)(\?.*)?$/i, '/480px-$1');
   }
+  return imageUrl;
 }
 
 export function resolveWallpaperThumbnailUrl(imageUrl?: string | null): string {
@@ -515,7 +577,7 @@ export function resolveWallpaperThumbnailUrl(imageUrl?: string | null): string {
     if (!id) return '';
     const thumb = activeThumbUrls.get(id) ?? activeBlobUrls.get(id);
     if (!thumb && typeof indexedDB !== 'undefined') {
-      void ensureLocalPhotoThumbnail(id);
+      ensureLocalPhotoThumbnail(id);
     }
     return thumb ?? '';
   }
@@ -530,7 +592,7 @@ export function resolveWallpaperThumbnailUrl(imageUrl?: string | null): string {
       ''
     );
   }
-  return imageUrl;
+  return deriveCompactGridImageUrl(imageUrl);
 }
 
 export function isFullResLocalWallpaperLoaded(imageUrl?: string | null): boolean {
@@ -588,7 +650,8 @@ export async function ensureLocalPhotoResolved(id: string): Promise<string | nul
 
 export async function ensurePolyHavenCropResolved(
   slug: string,
-  tonemappedUrl?: string
+  tonemappedUrl?: string,
+  signal?: AbortSignal
 ): Promise<string | null> {
   const cleanSlug = slug.trim().toLowerCase();
   const ref = makePolyHavenCropRef(cleanSlug);
@@ -619,15 +682,16 @@ export async function ensurePolyHavenCropResolved(
         if (cached.thumbBlob && !activeCropThumbUrls.has(cleanSlug)) {
           registerCropThumbBlobUrl(cleanSlug, cached.thumbBlob);
         }
-        notifyCropListeners();
+        scheduleNotifyCropListeners(80);
         return ref;
       }
     } catch {
       // Fall through to remote fetch + crop
     }
 
+    if (signal?.aborted) return null;
     const sourceUrl = tonemappedUrl || buildPolyHavenTonemappedUrl(cleanSlug);
-    const result = await cropEquirectangularTo1080p(sourceUrl);
+    const result = await cropEquirectangularTo1080p(sourceUrl, signal);
     if (!result) {
       return null;
     }
@@ -767,46 +831,44 @@ export async function saveLocalAlbumFiles(
 export async function loadLocalAlbumWallpapers(): Promise<WallpaperItem[]> {
   try {
     const db = await openAlbumDb();
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const store = tx.objectStore(STORE_NAME);
-    const keys: string[] = await new Promise((resolve, reject) => {
-      const req = store.getAllKeys();
-      req.onsuccess = () => resolve((req.result as string[]) || []);
-      req.onerror = () => reject(req.error);
-    });
-
     const itemsWithOrder: Array<{ createdAt: number; item: WallpaperItem }> = [];
     const backfillIds: string[] = [];
 
-    for (const id of keys) {
-      if (!id) continue;
-      const rec = await new Promise<StoredPhotoRecord | undefined>((resolve) => {
-        const t = db.transaction(STORE_NAME, 'readonly');
-        const req = t.objectStore(STORE_NAME).get(id);
-        req.onsuccess = () => resolve(req.result as StoredPhotoRecord | undefined);
-        req.onerror = () => resolve(undefined);
-      });
-      if (!rec) continue;
-      if (rec.thumbBlob) {
-        registerThumbBlobUrl(rec.id, rec.thumbBlob);
-      } else if (rec.blob) {
-        // Defer thumbnail backfill while giving immediate access via LRU on demand
-        backfillIds.push(rec.id);
-      }
-      const album = normalizeAlbumName(rec.album);
-      itemsWithOrder.push({
-        createdAt: rec.createdAt,
-        item: {
-          id: rec.id,
-          title: rec.title,
-          creator: rec.creator,
-          ...(album ? { album } : {}),
-          sourceUrl: `local-album://${encodeURIComponent(rec.creator)}/${encodeURIComponent(rec.title)}`,
-          imageUrl: makeLocalPhotoRef(rec.id),
-          sourceType: 'local-album' as const,
-        },
-      });
-    }
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const rec = cursor.value as StoredPhotoRecord | undefined;
+        if (rec?.id) {
+          if (rec.thumbBlob) {
+            registerThumbBlobUrl(rec.id, rec.thumbBlob);
+          } else if (rec.blob) {
+            // Defer thumbnail backfill while giving immediate access via LRU on demand
+            backfillIds.push(rec.id);
+          }
+          const album = normalizeAlbumName(rec.album);
+          itemsWithOrder.push({
+            createdAt: rec.createdAt,
+            item: {
+              id: rec.id,
+              title: rec.title,
+              creator: rec.creator,
+              ...(album ? { album } : {}),
+              sourceUrl: `local-album://${encodeURIComponent(rec.creator)}/${encodeURIComponent(rec.title)}`,
+              imageUrl: makeLocalPhotoRef(rec.id),
+              sourceType: 'local-album' as const,
+            },
+          });
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
 
     itemsWithOrder.sort((a, b) => a.createdAt - b.createdAt);
     if (backfillIds.length > 0) {
@@ -820,6 +882,7 @@ export async function loadLocalAlbumWallpapers(): Promise<WallpaperItem[]> {
 
 async function backfillMissingLocalThumbs(ids: string[]): Promise<void> {
   for (const id of ids) {
+    if (activeThumbUrls.has(id)) continue;
     try {
       const db = await openAlbumDb();
       const rec = await new Promise<StoredPhotoRecord | undefined>((resolve) => {
@@ -834,8 +897,8 @@ async function backfillMissingLocalThumbs(ids: string[]): Promise<void> {
       registerThumbBlobUrl(id, thumbBlob);
       const txW = db.transaction(STORE_NAME, 'readwrite');
       txW.objectStore(STORE_NAME).put({ ...rec, thumbBlob });
-      notifyLocalPhotoListeners();
-      await new Promise((r) => setTimeout(r, 40));
+      scheduleNotifyLocalPhotoListeners(180);
+      await new Promise((r) => setTimeout(r, 80));
     } catch {
       // Ignore individual backfill failure
     }

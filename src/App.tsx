@@ -47,6 +47,7 @@ import {
   setFullResLruLimit,
   updateLocalAlbumMetadata,
 } from './utils/albumStorage';
+import { setMaxConcurrentEquirectCrops } from './utils/equirectCrop';
 import { resolveScaledRuntimeProfile } from './utils/deviceTier';
 import {
   getActiveDialog,
@@ -414,7 +415,8 @@ export default function App() {
 
   useEffect(() => {
     setFullResLruLimit(runtimeProfile.fullResLruLimit);
-  }, [runtimeProfile.fullResLruLimit]);
+    setMaxConcurrentEquirectCrops(runtimeProfile.maxConcurrentEquirectCrops);
+  }, [runtimeProfile.fullResLruLimit, runtimeProfile.maxConcurrentEquirectCrops]);
 
   useEffect(() => {
     setDiagnosticsMemoryEnabled(Boolean(settings.troubleshootingLogEnabled));
@@ -486,12 +488,12 @@ export default function App() {
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle('tv-anim-basic', animationQuality === 'basic');
-    root.classList.toggle('tv-perf', useLiteMode);
+    root.classList.toggle('tv-perf', useLiteMode || runtimeProfile.tier === 'constrained');
     return () => {
       root.classList.remove('tv-anim-basic');
       root.classList.remove('tv-perf');
     };
-  }, [animationQuality, useLiteMode]);
+  }, [animationQuality, useLiteMode, runtimeProfile.tier]);
 
   useEffect(() => {
     document.documentElement.dataset.auraIntensity = settings.ferrofluidIntensity;
@@ -547,11 +549,13 @@ export default function App() {
   // Load seed catalog chunk, local album metadata/thumbs, and cropped panorama index after first paint
   useEffect(() => {
     let active = true;
+    const cropAbortController = new AbortController();
+    let backfillTimer: number | null = null;
     void loadLocalAlbumWallpapers().then((loaded) => {
       if (active) setLocalWallpapers(loaded);
     });
     void Promise.all([ensureSeedCatalogLoaded(), hydratePolyHavenCrops()]).then(
-      async ([mergedSeedCatalog]) => {
+      ([mergedSeedCatalog]) => {
         if (!active) return;
         setCuratedWallpapers(mergedSeedCatalog);
         setPurgedRemoteItems(getPurgedRemoteCatalogItems());
@@ -569,14 +573,31 @@ export default function App() {
             }
           }
         }
-        for (const slug of missingSlugs.slice(0, 4)) {
-          if (!active) break;
-          await ensurePolyHavenCropResolved(slug);
+        const maxStartupCrops =
+          runtimeProfileRef.current.tier === 'constrained' ? 1 : 3;
+        const startupSlugs = missingSlugs.slice(0, maxStartupCrops);
+        if (startupSlugs.length > 0) {
+          backfillTimer = window.setTimeout(() => {
+            void (async () => {
+              for (const slug of startupSlugs) {
+                if (!active || cropAbortController.signal.aborted) break;
+                await ensurePolyHavenCropResolved(
+                  slug,
+                  undefined,
+                  cropAbortController.signal
+                );
+              }
+            })();
+          }, runtimeProfileRef.current.tier === 'constrained' ? 1800 : 500);
         }
       }
     );
     return () => {
       active = false;
+      if (backfillTimer !== null) {
+        window.clearTimeout(backfillTimer);
+      }
+      cropAbortController.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1045,17 +1066,31 @@ export default function App() {
   ]);
 
   // Persist apps (web preview) & package order (Android TV), settings, wallpaper preferences
+  const latestAppsRef = useRef(apps);
+  latestAppsRef.current = apps;
   useEffect(() => {
-    if (isNativeAndroid) {
-      if (apps.length > 0) {
-        localStorage.setItem(
-          STORAGE_KEYS.packageOrder,
-          JSON.stringify(apps.map((a) => a.packageName))
-        );
+    const writeNow = () => {
+      try {
+        if (isNativeAndroid) {
+          if (latestAppsRef.current.length > 0) {
+            localStorage.setItem(
+              STORAGE_KEYS.packageOrder,
+              JSON.stringify(latestAppsRef.current.map((a) => a.packageName))
+            );
+          }
+          return;
+        }
+        localStorage.setItem(STORAGE_KEYS.apps, JSON.stringify(latestAppsRef.current));
+      } catch {
+        // Ignore storage quota errors
       }
-      return;
-    }
-    localStorage.setItem(STORAGE_KEYS.apps, JSON.stringify(apps));
+    };
+    const timer = window.setTimeout(writeNow, 180);
+    window.addEventListener('pagehide', writeNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', writeNow);
+    };
   }, [apps, isNativeAndroid]);
 
   const latestSettingsRef = useRef(settings);
@@ -1079,8 +1114,25 @@ export default function App() {
     };
   }, [settings]);
 
+  const latestCustomUrlsRef = useRef(customUrlWallpapers);
+  latestCustomUrlsRef.current = customUrlWallpapers;
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.customUrls, JSON.stringify(customUrlWallpapers));
+    const writeNow = () => {
+      try {
+        localStorage.setItem(
+          STORAGE_KEYS.customUrls,
+          JSON.stringify(latestCustomUrlsRef.current)
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    const timer = window.setTimeout(writeNow, 240);
+    window.addEventListener('pagehide', writeNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', writeNow);
+    };
   }, [customUrlWallpapers]);
 
   useEffect(() => {
@@ -1122,15 +1174,33 @@ export default function App() {
     };
   });
 
+  const latestWeatherPrefsRef = useRef({
+    enabled: weather.enabled,
+    locationMode: weather.locationMode,
+    manualCity: weather.manualCity,
+  });
+  latestWeatherPrefsRef.current = {
+    enabled: weather.enabled,
+    locationMode: weather.locationMode,
+    manualCity: weather.manualCity,
+  };
   useEffect(() => {
-    localStorage.setItem(
-      STORAGE_KEYS.weatherPrefs,
-      JSON.stringify({
-        enabled: weather.enabled,
-        locationMode: weather.locationMode,
-        manualCity: weather.manualCity,
-      })
-    );
+    const writeNow = () => {
+      try {
+        localStorage.setItem(
+          STORAGE_KEYS.weatherPrefs,
+          JSON.stringify(latestWeatherPrefsRef.current)
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    const timer = window.setTimeout(writeNow, 200);
+    window.addEventListener('pagehide', writeNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', writeNow);
+    };
   }, [weather.enabled, weather.locationMode, weather.manualCity]);
 
   const refreshWeather = useCallback(
@@ -1300,14 +1370,22 @@ export default function App() {
   useEffect(() => {
     const resolved = allWallpapers.find((w) => w.id === activeWallpaperId);
     if (!resolved) return;
-    try {
-      localStorage.setItem(
-        STORAGE_KEYS.activeWallpaperSnapshot,
-        JSON.stringify(resolved)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
+    const writeNow = () => {
+      try {
+        localStorage.setItem(
+          STORAGE_KEYS.activeWallpaperSnapshot,
+          JSON.stringify(resolved)
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    const timer = window.setTimeout(writeNow, 220);
+    window.addEventListener('pagehide', writeNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', writeNow);
+    };
   }, [allWallpapers, activeWallpaperId]);
 
   useEffect(() => {
@@ -2043,7 +2121,34 @@ export default function App() {
 
     const rafId = window.requestAnimationFrame(focusModalEntry);
     const timer = window.setTimeout(focusModalEntry, 25);
-    const observer = new MutationObserver(() => {
+    const nodeHasTextInput = (node: Node): boolean => {
+      if (!(node instanceof HTMLElement)) return false;
+      if (isTextInputElement(node)) return true;
+      return node.querySelector('input, textarea') !== null;
+    };
+    const observer = new MutationObserver((mutations) => {
+      const dialog = getActiveDialog();
+      if (!dialog) return;
+      if (dialog.dataset.reactFocusManaged === 'true') {
+        let inputChanged = false;
+        for (const m of mutations) {
+          for (let i = 0; i < m.addedNodes.length; i += 1) {
+            if (nodeHasTextInput(m.addedNodes[i])) {
+              inputChanged = true;
+              break;
+            }
+          }
+          if (inputChanged) break;
+          for (let i = 0; i < m.removedNodes.length; i += 1) {
+            if (nodeHasTextInput(m.removedNodes[i])) {
+              inputChanged = true;
+              break;
+            }
+          }
+          if (inputChanged) break;
+        }
+        if (!inputChanged) return;
+      }
       if (subTimer) window.clearTimeout(subTimer);
       subTimer = window.setTimeout(focusModalEntry, 20);
     });

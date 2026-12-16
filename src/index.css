@@ -165,7 +165,12 @@ html.tv-perf [class*="backdrop-blur"] {
 }
 
 html.tv-perf .tv-surface {
-  background-color: rgba(11, 14, 21, 0.94) !important;
+  background-color: rgba(11, 14, 21, 0.96) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55) !important;
+}
+
+html.tv-perf [data-album-grid-row="true"] {
+  contain: layout style;
 }
 
 /* Crisp Quick-Settings-matched glowing selection ring across all dialog controls */
