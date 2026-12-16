@@ -25,8 +25,8 @@ Minimalist Android TV / Google TV home launcher built with React, TypeScript, Vi
 If you prefer not to disable your stock launcher over ADB, install the APK normally and enable the built-in Accessibility Service:
 
 1. Download and install the latest `.apk` from the **Releases** page on this repository (`adb install app-release.apk` or via a TV file manager).
-2. Open **Ambient TV Launcher**, go to **Quick Settings → Full Settings → Apps → Home Button Override (No ADB)**, and select **Open Accessibility Settings**.
-3. Turn on **Ambient TV Home Button** in Android TV's Accessibility services list and press Back to return.
+2. Open **Ambient TV Launcher**, go to **Quick Settings → Full Settings → Apps → Home Button Override (No ADB)**, and select **Open TV Settings**.
+3. Navigate to **System** (or **Device Preferences**) → **Accessibility**, turn on **Ambient TV Home Button**, and press Back to return.
 4. Confirm the status badge reads **Active**:
    - **Single-press Home** from any app opens or returns to **Ambient TV Launcher**.
    - **Double-press Home** while **Ambient TV Launcher** is already in the foreground opens your stock launcher until you launch another app or return to Ambient TV.

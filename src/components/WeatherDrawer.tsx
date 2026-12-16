@@ -403,9 +403,9 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
       />
 
       {/* Slide-out Right-Edge Weather Drawer (slim TV-proportioned width, 10-foot typography) */}
-      <aside className="tv-surface relative z-10 flex h-full w-[min(88vw,460px)] flex-col border-l border-white/15 bg-[#0C0F16]/88 p-3 shadow-2xl backdrop-blur-2xl sm:w-[min(48vw,470px)] sm:p-4">
+      <aside className="tv-surface relative z-10 flex h-full w-[min(88vw,460px)] flex-col border-l border-white/15 bg-[#0C0F16]/88 p-3.5 shadow-2xl backdrop-blur-2xl sm:w-[min(48vw,470px)] sm:p-5">
         {/* Header Bar */}
-        <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-2.5">
+        <div className="relative z-20 flex items-start justify-between gap-3 border-b border-white/10 pb-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-xs text-white/60 sm:text-sm">
               <span>Weather Forecast</span>
@@ -428,13 +428,14 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                 headerRefs.current[0] = el;
               }}
               type="button"
+              data-tv-focus={focus.section === 'header' && focus.index === 0 ? 'true' : undefined}
               onMouseEnter={() => onFocusChange({ section: 'header', index: 0 })}
               onFocus={() => onFocusChange({ section: 'header', index: 0 })}
               onClick={onRefresh}
-              className={`min-h-[36px] rounded-xl border px-3 text-xs font-medium transition-colors focus-visible:outline-none sm:text-sm ${
+              className={`relative min-h-[36px] rounded-xl border px-3 text-xs font-medium transition-colors focus-visible:outline-none sm:text-sm ${
                 focus.section === 'header' && focus.index === 0
-                  ? 'border-white bg-white/18 text-white'
-                  : 'border-white/12 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white'
+                  ? 'z-30 border-white bg-white/18 text-white'
+                  : 'z-0 border-white/12 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white'
               }`}
             >
               {weather.loading ? 'Updating…' : 'Refresh'}
@@ -444,14 +445,15 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                 headerRefs.current[1] = el;
               }}
               type="button"
+              data-tv-focus={focus.section === 'header' && focus.index === 1 ? 'true' : undefined}
               onMouseEnter={() => onFocusChange({ section: 'header', index: 1 })}
               onFocus={() => onFocusChange({ section: 'header', index: 1 })}
               onClick={onClose}
               aria-label="Close Weather Drawer"
-              className={`flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border transition-colors focus-visible:outline-none ${
+              className={`relative flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border transition-colors focus-visible:outline-none ${
                 focus.section === 'header' && focus.index === 1
-                  ? 'border-white bg-white/18 text-white'
-                  : 'border-white/12 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white'
+                  ? 'z-30 border-white bg-white/18 text-white'
+                  : 'z-0 border-white/12 bg-white/5 text-white/80 hover:bg-white/15 hover:text-white'
               }`}
             >
               <X size={19} />
@@ -462,7 +464,7 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
         {/* Scrollable Content */}
         <div
           ref={scrollBodyRef}
-          className="no-scrollbar mt-2 flex-1 space-y-2.5 overflow-y-auto pr-0.5"
+          className="no-scrollbar relative z-10 -mx-3.5 mt-0.5 flex-1 space-y-2.5 overflow-y-auto px-3.5 pt-2.5 pb-7 sm:-mx-5 sm:px-5 sm:pt-3 sm:pb-8"
         >
           {/* Weather Warning (expandable official CAP advisory when MetService/NWS alerts exist) or plain-text note */}
           {officialAlerts.length > 0 && primaryAlert ? (
@@ -471,20 +473,21 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                 ref={alertBannerRef}
                 type="button"
                 aria-expanded={alertExpanded}
+                data-tv-focus={focus.section === 'alert' ? 'true' : undefined}
                 onMouseEnter={() => onFocusChange({ section: 'alert', index: 0 })}
                 onFocus={() => onFocusChange({ section: 'alert', index: 0 })}
                 onClick={() => {
                   onFocusChange({ section: 'alert', index: 0 });
                   toggleAlertExpanded();
                 }}
-                className={`flex min-h-[40px] w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left text-xs font-medium transition-all focus:outline-none focus-visible:outline-none sm:text-sm ${
+                className={`relative flex min-h-[40px] w-full scroll-my-5 items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left text-xs font-medium transition-all focus:outline-none focus-visible:outline-none sm:text-sm ${
                   focus.section === 'alert'
                     ? isRedWarning
-                      ? 'border-white bg-red-500/25 text-red-100 shadow-[0_0_0_1px_rgba(255,255,255,0.65)]'
-                      : 'border-white bg-amber-500/25 text-amber-100 shadow-[0_0_0_1px_rgba(255,255,255,0.65)]'
+                      ? 'z-20 border-white bg-red-500/25 text-red-100'
+                      : 'z-20 border-white bg-amber-500/25 text-amber-100'
                     : isRedWarning
-                    ? 'border-red-400/45 bg-red-500/15 text-red-100 hover:bg-red-500/20'
-                    : 'border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/20'
+                    ? 'z-0 border-red-400/45 bg-red-500/15 text-red-100 hover:bg-red-500/20'
+                    : 'z-0 border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/20'
                 }`}
               >
                 <div className="flex min-w-0 items-start gap-2.5">
@@ -662,7 +665,7 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
 
           {/* Row 1: Next 24 Hours (7 visible cards across TV drawer, horizontal scroll) */}
           <section aria-label="Hourly Forecast">
-            <div className="mb-1.5 flex items-center justify-between">
+            <div className="relative z-10 mb-1.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h3 className="text-xs font-semibold text-white sm:text-sm">Next 24 Hours</h3>
                 <span aria-hidden="true" className="text-xs text-white/35">
@@ -692,7 +695,7 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
 
             <div
               ref={hourlyStripRef}
-              className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1 snap-x snap-mandatory"
+              className="no-scrollbar -mx-3.5 -mt-1.5 -mb-2.5 flex gap-1.5 overflow-x-auto px-3.5 pt-3 pb-4 snap-x snap-mandatory sm:-mx-5 sm:px-5"
             >
               {weather.hourly24Hours.map((slot, idx) => {
                 const isFocused = focus.section === 'hourly' && focus.index === idx;
@@ -706,18 +709,19 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                     }}
                     type="button"
                     aria-expanded={isExpanded}
+                    data-tv-focus={isFocused ? 'true' : undefined}
                     onMouseEnter={() => onFocusChange({ section: 'hourly', index: idx })}
                     onFocus={() => onFocusChange({ section: 'hourly', index: idx })}
                     onClick={() => {
                       onFocusChange({ section: 'hourly', index: idx });
                       toggleExpandedForecast('hourly', idx);
                     }}
-                    className={`flex min-h-[88px] flex-[0_0_calc((100%-1.5rem)/5)] snap-start flex-col items-center justify-between rounded-xl border p-1.5 text-center transition-all focus:outline-none min-[390px]:flex-[0_0_calc((100%-2.25rem)/7)] ${
+                    className={`relative flex min-h-[88px] flex-[0_0_calc((100%-1.5rem)/5)] scroll-mx-4 scroll-my-5 snap-start flex-col items-center justify-between rounded-xl border p-1.5 text-center transition-all focus:outline-none min-[390px]:flex-[0_0_calc((100%-2.25rem)/7)] ${
                       isFocused
-                        ? 'border-white bg-white/16 shadow-[0_0_0_1px_rgba(255,255,255,0.65)]'
+                        ? 'z-20 border-white bg-white/16'
                         : isExpanded
-                        ? 'border-white/45 bg-white/[0.11]'
-                        : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
+                        ? 'z-10 border-white/45 bg-white/[0.11]'
+                        : 'z-0 border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
                     }`}
                   >
                     <span className="text-[11px] font-medium whitespace-nowrap text-white/75 sm:text-xs">
@@ -890,7 +894,7 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
               <span className="text-xs text-white/55">High / Low · Select to expand</span>
             </div>
 
-            <div className="no-scrollbar grid grid-cols-7 gap-1.5 max-[359px]:flex max-[359px]:overflow-x-auto">
+            <div className="no-scrollbar grid grid-cols-7 gap-1.5 max-[359px]:-mx-3.5 max-[359px]:-my-2 max-[359px]:flex max-[359px]:overflow-x-auto max-[359px]:px-3.5 max-[359px]:py-3 sm:max-[359px]:-mx-5 sm:max-[359px]:px-5">
               {weather.daily7Days.map((day, idx) => {
                 const isFocused = focus.section === 'daily' && focus.index === idx;
                 const isExpanded =
@@ -904,18 +908,19 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                     }}
                     type="button"
                     aria-expanded={isExpanded}
+                    data-tv-focus={isFocused ? 'true' : undefined}
                     onMouseEnter={() => onFocusChange({ section: 'daily', index: idx })}
                     onFocus={() => onFocusChange({ section: 'daily', index: idx })}
                     onClick={() => {
                       onFocusChange({ section: 'daily', index: idx });
                       toggleExpandedForecast('daily', idx);
                     }}
-                    className={`flex min-h-[98px] flex-col items-center justify-between rounded-xl border p-1.5 text-center transition-all focus:outline-none max-[359px]:min-w-[54px] ${
+                    className={`relative flex min-h-[98px] scroll-my-5 flex-col items-center justify-between rounded-xl border p-1.5 text-center transition-all focus:outline-none max-[359px]:min-w-[54px] max-[359px]:scroll-mx-4 ${
                       isFocused
-                        ? 'border-white bg-white/16 shadow-[0_0_0_1px_rgba(255,255,255,0.65)]'
+                        ? 'z-20 border-white bg-white/16'
                         : isExpanded
-                        ? 'border-white/45 bg-white/[0.11]'
-                        : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
+                        ? 'z-10 border-white/45 bg-white/[0.11]'
+                        : 'z-0 border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
                     }`}
                   >
                     <span className="w-full truncate text-[11px] font-semibold text-white/85 sm:text-xs">
@@ -1083,16 +1088,17 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                   controlRefs.current[0] = el;
                 }}
                 type="button"
+                data-tv-focus={focus.section === 'controls' && focus.index === 0 ? 'true' : undefined}
                 onMouseEnter={() => onFocusChange({ section: 'controls', index: 0 })}
                 onFocus={() => onFocusChange({ section: 'controls', index: 0 })}
                 onClick={() => {
                   onFocusChange({ section: 'controls', index: 0 });
                   onUseGps();
                 }}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors focus-visible:outline-none sm:text-sm ${
+                className={`relative inline-flex min-h-[36px] scroll-my-5 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors focus-visible:outline-none sm:text-sm ${
                   focus.section === 'controls' && focus.index === 0
-                    ? 'border-white bg-white/18 text-white'
-                    : 'border-white/15 bg-white/8 text-white hover:bg-white/15'
+                    ? 'z-20 border-white bg-white/18 text-white'
+                    : 'z-0 border-white/15 bg-white/8 text-white hover:bg-white/15'
                 }`}
               >
                 <LocateFixed size={14} />
@@ -1108,6 +1114,7 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                 }}
                 type="text"
                 value={cityQuery}
+                data-tv-focus={focus.section === 'controls' && focus.index === 1 ? 'true' : undefined}
                 onPointerDown={(e) => {
                   unlockTextInputOnPointerDown(e.currentTarget);
                 }}
@@ -1137,10 +1144,10 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                 onChange={(e) => setCityQuery(e.target.value)}
                 placeholder="Search manual fallback city…"
                 aria-label="Search manual fallback city"
-                className={`min-h-[38px] flex-1 rounded-xl border bg-black/40 px-3 text-xs text-white placeholder:text-white/40 focus:outline-none sm:text-sm ${
+                className={`relative min-h-[38px] flex-1 scroll-my-5 rounded-xl border bg-black/40 px-3 text-xs text-white placeholder:text-white/40 focus:outline-none sm:text-sm ${
                   focus.section === 'controls' && focus.index === 1
-                    ? 'border-white'
-                    : 'border-white/15 focus:border-white/40'
+                    ? 'z-20 border-white'
+                    : 'z-0 border-white/15 focus:border-white/40'
                 }`}
               />
               <button
@@ -1150,6 +1157,7 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                 }}
                 type="button"
                 disabled={searching}
+                data-tv-focus={focus.section === 'controls' && focus.index === 2 ? 'true' : undefined}
                 onMouseEnter={() => onFocusChange({ section: 'controls', index: 2 })}
                 onFocus={() => onFocusChange({ section: 'controls', index: 2 })}
                 onClick={() => {
@@ -1157,10 +1165,10 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                   void handleSearch();
                 }}
                 aria-label="Search city"
-                className={`flex min-h-[38px] min-w-[42px] items-center justify-center rounded-xl bg-white px-3 text-xs font-semibold text-[#07080A] hover:bg-white/90 focus-visible:outline-none sm:text-sm ${
+                className={`relative flex min-h-[38px] min-w-[42px] scroll-my-5 items-center justify-center rounded-xl bg-white px-3 text-xs font-semibold text-[#07080A] hover:bg-white/90 focus-visible:outline-none sm:text-sm ${
                   focus.section === 'controls' && focus.index === 2
-                    ? 'ring-2 ring-white ring-offset-2 ring-offset-[#0C0F16]'
-                    : ''
+                    ? 'z-20'
+                    : 'z-0'
                 }`}
               >
                 <Search size={16} />
@@ -1184,7 +1192,7 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                       setResults([]);
                       setCityQuery('');
                     }}
-                    className="flex min-h-[38px] w-full items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 text-left text-xs text-white hover:bg-white/15 focus:border-white focus:bg-white/15 focus:outline-none sm:text-sm"
+                    className="relative z-0 flex min-h-[38px] w-full scroll-my-5 items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 text-left text-xs text-white hover:bg-white/15 focus:z-20 focus:border-white focus:bg-white/15 focus:outline-none sm:text-sm"
                   >
                     <span className="font-medium">{city.name}</span>
                     <span className="text-white/55">
@@ -1201,16 +1209,17 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                   controlRefs.current[3] = el;
                 }}
                 type="button"
+                data-tv-focus={focus.section === 'controls' && focus.index === 3 ? 'true' : undefined}
                 onMouseEnter={() => onFocusChange({ section: 'controls', index: 3 })}
                 onFocus={() => onFocusChange({ section: 'controls', index: 3 })}
                 onClick={() => {
                   onFocusChange({ section: 'controls', index: 3 });
                   onToggleSyncBackground();
                 }}
-                className={`flex min-h-[38px] items-center justify-between gap-2 rounded-xl border px-3 text-xs transition-colors focus-visible:outline-none sm:text-sm ${
+                className={`relative flex min-h-[38px] scroll-my-6 items-center justify-between gap-2 rounded-xl border px-3 text-xs transition-colors focus-visible:outline-none sm:text-sm ${
                   focus.section === 'controls' && focus.index === 3
-                    ? 'border-white bg-white/18 text-white'
-                    : 'border-white/12 bg-white/6 text-white/85 hover:bg-white/12'
+                    ? 'z-20 border-white bg-white/18 text-white'
+                    : 'z-0 border-white/12 bg-white/6 text-white/85 hover:bg-white/12'
                 }`}
               >
                 <span className="truncate">Sync Wallpaper</span>
@@ -1224,16 +1233,17 @@ export const WeatherDrawer: React.FC<WeatherDrawerProps> = ({
                   controlRefs.current[4] = el;
                 }}
                 type="button"
+                data-tv-focus={focus.section === 'controls' && focus.index === 4 ? 'true' : undefined}
                 onMouseEnter={() => onFocusChange({ section: 'controls', index: 4 })}
                 onFocus={() => onFocusChange({ section: 'controls', index: 4 })}
                 onClick={() => {
                   onFocusChange({ section: 'controls', index: 4 });
                   onToggleEnabled();
                 }}
-                className={`flex min-h-[38px] items-center justify-between gap-2 rounded-xl border px-3 text-xs transition-colors focus-visible:outline-none sm:text-sm ${
+                className={`relative flex min-h-[38px] scroll-my-6 items-center justify-between gap-2 rounded-xl border px-3 text-xs transition-colors focus-visible:outline-none sm:text-sm ${
                   focus.section === 'controls' && focus.index === 4
-                    ? 'border-white bg-white/18 text-white'
-                    : 'border-white/12 bg-white/6 text-white/85 hover:bg-white/12'
+                    ? 'z-20 border-white bg-white/18 text-white'
+                    : 'z-0 border-white/12 bg-white/6 text-white/85 hover:bg-white/12'
                 }`}
               >
                 <span className="truncate">Home Widget</span>

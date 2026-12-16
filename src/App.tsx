@@ -2681,14 +2681,11 @@ export default function App() {
       }
 
       if (
-        e.key === 'Settings' ||
-        e.code === 'Settings' ||
-        e.keyCode === 176 ||
-        (!isActivelyEditingTextInput &&
-          (e.key === 'ContextMenu' ||
-            e.code === 'ContextMenu' ||
-            e.key === 'Menu' ||
-            e.keyCode === 82))
+        !isActivelyEditingTextInput &&
+        (e.key === 'ContextMenu' ||
+          e.code === 'ContextMenu' ||
+          e.key === 'Menu' ||
+          e.keyCode === 82)
       ) {
         e.preventDefault();
         if (e.repeat) return;

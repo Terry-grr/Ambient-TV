@@ -435,8 +435,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private boolean isSettingsKeyCode(int keyCode) {
-        return keyCode == KeyEvent.KEYCODE_SETTINGS
-            || keyCode == KeyEvent.KEYCODE_MENU
+        return keyCode == KeyEvent.KEYCODE_MENU
             || keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU
             || keyCode == KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU
             || keyCode == KeyEvent.KEYCODE_BOOKMARK;

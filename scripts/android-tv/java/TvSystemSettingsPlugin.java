@@ -143,7 +143,7 @@ public class TvSystemSettingsPlugin extends Plugin {
                 getContext().startActivity(tvActionIntent);
                 return "com.android.tv.settings";
             }
-        } catch (ActivityNotFoundException ignored) {
+        } catch (Throwable ignored) {
             // Fall through to generic action
         }
 
@@ -154,7 +154,7 @@ public class TvSystemSettingsPlugin extends Plugin {
                 getContext().startActivity(genericIntent);
                 return action;
             }
-        } catch (ActivityNotFoundException ignored) {
+        } catch (Throwable ignored) {
             // Fall through to general Settings
         }
 
@@ -307,12 +307,12 @@ public class TvSystemSettingsPlugin extends Plugin {
     @PluginMethod
     public void openAccessibilitySettings(PluginCall call) {
         try {
-            String target = launchSettingsAction(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            String target = launchTopLevelSystemSettings();
             JSObject result = new JSObject();
             result.put("target", target);
             call.resolve(result);
         } catch (Exception ex) {
-            call.reject("Unable to open accessibility settings", ex);
+            call.reject("Unable to open TV settings", ex);
         }
     }
 

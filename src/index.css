@@ -216,6 +216,7 @@ html.tv-perf [role="dialog"] textarea[data-tv-focus="true"] {
   box-shadow:
     0 0 0 2px #0b0e15,
     0 0 0 4px var(--tv-dialog-ring-color),
+    0 0 12px var(--tv-dialog-glow-strong) !important;
 }
 
 /* Quick Settings Drawer uses its own FerrofluidAura selection ring & tailored styles; suppress generic dialog focus outline/box-shadow */

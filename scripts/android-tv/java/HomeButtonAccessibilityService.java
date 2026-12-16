@@ -15,8 +15,11 @@ import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public class HomeButtonAccessibilityService extends AccessibilityService {
@@ -29,6 +32,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static final long FOREGROUND_GRACE_MS = 950L;
     private static final long REDIRECT_DEBOUNCE_MS = 280L;
     private static final long STOCK_BYPASS_CLEAR_GRACE_MS = 1500L;
+    private static final long SETTINGS_KEY_GRACE_MS = 3000L;
     private static final long LAUNCHER_CACHE_TTL_MS = 30000L;
 
     private static final List<String> KNOWN_STOCK_LAUNCHERS = Arrays.asList(
@@ -47,6 +51,40 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         "com.android.packageinstaller"
     ));
 
+    private static final List<String> NON_HOME_WINDOW_KEYWORDS = Arrays.asList(
+        "setting",
+        "quicksetting",
+        "dashboard",
+        "panel",
+        "drawer",
+        "overlay",
+        "dialog",
+        "popup",
+        "menu",
+        "alert",
+        "toast",
+        "layout",
+        "viewgroup",
+        "picker",
+        "chooser",
+        "account",
+        "profile",
+        "input",
+        "source",
+        "assistant",
+        "search",
+        "voice",
+        "volume",
+        "bluetooth",
+        "wifi",
+        "network",
+        "ambient",
+        "screensaver",
+        "dream",
+        "notification",
+        "setup"
+    );
+
     private static volatile boolean serviceConnected = false;
     private static volatile boolean mainActivityInForeground = false;
     private static volatile long lastMainActivityForegroundAtMs = 0L;
@@ -55,10 +93,12 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private volatile long stockBypassActivatedAtMs = 0L;
     private volatile long lastForegroundHomeKeyAtMs = 0L;
     private volatile long lastHomeRedirectAtMs = 0L;
+    private volatile long lastSystemActionKeyAtMs = 0L;
     private volatile boolean lastRedirectWasFromAmbientForeground = false;
     private boolean consumedLastHomeDown = false;
 
     private Set<String> cachedStockLaunchers = new HashSet<>();
+    private Map<String, Set<String>> cachedStockHomeActivities = new HashMap<>();
     private long lastLauncherCacheRefreshAtMs = 0L;
 
     public static void notifyMainActivityForeground(boolean inForeground) {
@@ -181,12 +221,23 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
     }
 
-    private Set<String> getStockLauncherPackages() {
+    private static String normalizeClassName(String pkg, String cls) {
+        if (cls == null) return "";
+        String trimmed = cls.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.startsWith(".") && pkg != null && !pkg.isEmpty()) {
+            return pkg + trimmed;
+        }
+        return trimmed;
+    }
+
+    private void refreshStockLauncherCacheLockedIfNeeded() {
         long now = SystemClock.uptimeMillis();
         if (!cachedStockLaunchers.isEmpty() && (now - lastLauncherCacheRefreshAtMs) < LAUNCHER_CACHE_TTL_MS) {
-            return cachedStockLaunchers;
+            return;
         }
         Set<String> found = new HashSet<>();
+        Map<String, Set<String>> homeActivities = new HashMap<>();
         PackageManager pm = getPackageManager();
         String selfPkg = getPackageName();
 
@@ -203,6 +254,15 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     String pkg = ri.activityInfo.packageName;
                     if (pkg != null && !pkg.equals(selfPkg) && !IGNORED_SYSTEM_PACKAGES.contains(pkg)) {
                         found.add(pkg);
+                        Set<String> clsSet = homeActivities.computeIfAbsent(pkg, k -> new HashSet<>());
+                        String actName = normalizeClassName(pkg, ri.activityInfo.name);
+                        if (!actName.isEmpty()) {
+                            clsSet.add(actName);
+                        }
+                        String targetName = normalizeClassName(pkg, ri.activityInfo.targetActivity);
+                        if (!targetName.isEmpty()) {
+                            clsSet.add(targetName);
+                        }
                     }
                 }
             } catch (Throwable ignored) {
@@ -217,8 +277,38 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
 
         cachedStockLaunchers = found;
+        cachedStockHomeActivities = homeActivities;
         lastLauncherCacheRefreshAtMs = now;
+    }
+
+    private Set<String> getStockLauncherPackages() {
+        refreshStockLauncherCacheLockedIfNeeded();
         return cachedStockLaunchers;
+    }
+
+    private boolean isLikelyStockHomeWindow(String pkg, CharSequence classNameCs) {
+        String fullCls = normalizeClassName(pkg, classNameCs != null ? classNameCs.toString() : "");
+        if (fullCls.isEmpty()) {
+            return false;
+        }
+        String lowerCls = fullCls.toLowerCase(Locale.ROOT);
+        for (String keyword : NON_HOME_WINDOW_KEYWORDS) {
+            if (lowerCls.contains(keyword)) {
+                return false;
+            }
+        }
+
+        Set<String> resolvedHomeClasses = cachedStockHomeActivities.get(pkg);
+        if (resolvedHomeClasses != null && !resolvedHomeClasses.isEmpty()) {
+            if (resolvedHomeClasses.contains(fullCls)) {
+                return true;
+            }
+            // Google TV / Android TV aliases sometimes report target HomeActivity or LauncherActivity
+            return lowerCls.endsWith(".homeactivity") || lowerCls.endsWith(".tvlauncheractivity");
+        }
+
+        // Fallback when package had no resolved HOME activity metadata: require an Activity-like class inside pkg
+        return fullCls.startsWith(pkg + ".") && lowerCls.endsWith("activity");
     }
 
     private void launchAmbientLauncher() {
@@ -322,9 +412,24 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
 
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
-        if (event == null || event.getKeyCode() != KeyEvent.KEYCODE_HOME) {
+        if (event == null) {
+            return super.onKeyEvent(null);
+        }
+        int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_SETTINGS
+            || keyCode == KeyEvent.KEYCODE_TV_INPUT
+            || keyCode == KeyEvent.KEYCODE_GUIDE
+            || keyCode == KeyEvent.KEYCODE_SEARCH
+            || keyCode == KeyEvent.KEYCODE_ASSIST) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                lastSystemActionKeyAtMs = SystemClock.uptimeMillis();
+            }
             return super.onKeyEvent(event);
         }
+        if (keyCode != KeyEvent.KEYCODE_HOME) {
+            return super.onKeyEvent(event);
+        }
+        lastSystemActionKeyAtMs = 0L;
         if (!isInterceptEnabled(this)) {
             consumedLastHomeDown = false;
             return super.onKeyEvent(event);
@@ -413,7 +518,16 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             return;
         }
 
+        // Ignore Google TV / stock launcher Settings, Quick Settings, Dashboard, Dialog, or overlay windows
+        if (!isLikelyStockHomeWindow(pkg, event.getClassName())) {
+            return;
+        }
+
         if (stockBypassActive) {
+            return;
+        }
+
+        if (lastSystemActionKeyAtMs > 0L && (now - lastSystemActionKeyAtMs) < SETTINGS_KEY_GRACE_MS) {
             return;
         }
 
@@ -434,7 +548,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             || (now - lastMainActivityForegroundAtMs) <= FOREGROUND_GRACE_MS;
         lastRedirectWasFromAmbientForeground = fromAmbientFg;
         lastHomeRedirectAtMs = now;
-        Log.d(LOG_TAG, "Redirecting stock launcher foreground (" + pkg + ") -> Ambient TV.");
+        Log.d(LOG_TAG, "Redirecting stock launcher foreground (" + pkg + ", cls=" + event.getClassName() + ") -> Ambient TV.");
         launchAmbientLauncher();
     }
 

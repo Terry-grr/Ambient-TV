@@ -1659,8 +1659,11 @@ export const FullSettingsModal = forwardRef<
                   homeInterceptStatus?.supported &&
                   !homeInterceptStatus.accessibilityServiceEnabled && (
                     <div className="mt-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-100/90">
-                      Turn on <span className="font-semibold text-white">Ambient TV Home Button</span> in
-                      Android Accessibility Settings to activate Home button interception.
+                      Open <span className="font-semibold text-white">TV Settings</span> →{' '}
+                      <span className="font-semibold text-white">System</span> (or{' '}
+                      <span className="font-semibold text-white">Device Preferences</span>) →{' '}
+                      <span className="font-semibold text-white">Accessibility</span> and turn on{' '}
+                      <span className="font-semibold text-white">Ambient TV Home Button</span>.
                     </div>
                   )}
 
@@ -1726,15 +1729,15 @@ export const FullSettingsModal = forwardRef<
                       if (!result.launched) {
                         setHomeInterceptNote(
                           result.reason === 'web-preview'
-                            ? 'Android Accessibility Settings can only be opened on an Android TV device.'
-                            : 'Could not open Android Accessibility Settings directly on this device.'
+                            ? 'Android TV Settings can only be opened on an Android TV device.'
+                            : 'Could not open Android TV Settings directly on this device.'
                         );
                       }
                     }}
                     className="inline-flex min-h-[34px] items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-medium text-white hover:bg-white/18"
                   >
                     <ExternalLink size={14} />
-                    <span>Open Accessibility Settings</span>
+                    <span>Open TV Settings</span>
                   </button>
                 </div>
               </div>
