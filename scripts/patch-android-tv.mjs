@@ -270,17 +270,48 @@ if (existingBootReceiverPattern.test(manifest)) {
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 console.log('Patched AndroidManifest.xml with LAUNCHER/HOME filters, HomeButtonAccessibilityService, BootLauncherReceiver, Package queries & permissions.');
 
-// Enable Kotlin Android plugin in Gradle aligned with Capacitor 8 / Java 21
+// Enable Kotlin Android plugin and Google Maven Central CDN mirror in Gradle (avoids Maven Central 429 rate-limits in CI)
+const gcsMavenMirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/';
+const injectMavenCentralMirror = (gradleText) => {
+  if (gradleText.includes(gcsMavenMirrorUrl)) {
+    return gradleText;
+  }
+  return gradleText.replace(
+    /([ \t]*)mavenCentral\(\)/g,
+    `$1maven { url '${gcsMavenMirrorUrl}' }\n$1mavenCentral()`
+  );
+};
+
 const rootGradlePath = path.resolve(repoRoot, 'android/build.gradle');
 if (fs.existsSync(rootGradlePath)) {
   let rootGradle = fs.readFileSync(rootGradlePath, 'utf8');
+  let changed = false;
   if (!rootGradle.includes('kotlin-gradle-plugin')) {
     rootGradle = rootGradle.replace(
       /classpath\s+['"]com\.android\.tools\.build:gradle:[^'"]+['"]/,
       (match) => `${match}\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21'`
     );
-    fs.writeFileSync(rootGradlePath, rootGradle, 'utf8');
+    changed = true;
     console.log('Added kotlin-gradle-plugin to android/build.gradle.');
+  }
+  const mirroredRootGradle = injectMavenCentralMirror(rootGradle);
+  if (mirroredRootGradle !== rootGradle) {
+    rootGradle = mirroredRootGradle;
+    changed = true;
+    console.log('Added Google Maven Central mirror to android/build.gradle.');
+  }
+  if (changed) {
+    fs.writeFileSync(rootGradlePath, rootGradle, 'utf8');
+  }
+}
+
+const settingsGradlePath = path.resolve(repoRoot, 'android/settings.gradle');
+if (fs.existsSync(settingsGradlePath)) {
+  const settingsGradle = fs.readFileSync(settingsGradlePath, 'utf8');
+  const mirroredSettingsGradle = injectMavenCentralMirror(settingsGradle);
+  if (mirroredSettingsGradle !== settingsGradle) {
+    fs.writeFileSync(settingsGradlePath, mirroredSettingsGradle, 'utf8');
+    console.log('Added Google Maven Central mirror to android/settings.gradle.');
   }
 }
 
