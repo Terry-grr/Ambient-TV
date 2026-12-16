@@ -376,6 +376,8 @@ public class TvSystemSettingsPlugin extends Plugin {
         result.put("supported", true);
         result.put("enabled", HomeButtonAccessibilityService.isInterceptEnabled(ctx));
         result.put("accessibilityServiceEnabled", HomeButtonAccessibilityService.isAccessibilityServiceActive(ctx));
+        result.put("wakeCoverEnabled", HomeButtonAccessibilityService.isWakeCoverEnabled(ctx));
+        result.put("overlayPermissionGranted", HomeButtonAccessibilityService.canDrawWakeOverlay(ctx));
         String stockPkg = HomeButtonAccessibilityService.resolvePrimaryStockLauncherPackage(ctx);
         if (stockPkg != null && !stockPkg.isEmpty()) {
             result.put("stockLauncherPackage", stockPkg);
@@ -412,6 +414,65 @@ public class TvSystemSettingsPlugin extends Plugin {
             call.resolve(buildHomeInterceptStatusPayload());
         } catch (Exception ex) {
             call.reject("Unable to update Home button intercept setting", ex);
+        }
+    }
+
+    @PluginMethod
+    public void setWakeCoverEnabled(PluginCall call) {
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        try {
+            Context ctx = getContext();
+            HomeButtonAccessibilityService.setWakeCoverEnabled(ctx, enabled);
+            AmbientDiagnosticsLog.logNative(
+                ctx,
+                "info",
+                "ui",
+                "wake_cover_toggle",
+                "enabled=" + enabled
+                    + " overlayGranted=" + HomeButtonAccessibilityService.canDrawWakeOverlay(ctx),
+                false
+            );
+            call.resolve(buildHomeInterceptStatusPayload());
+        } catch (Exception ex) {
+            call.reject("Unable to update Wake Cover setting", ex);
+        }
+    }
+
+    @PluginMethod
+    public void openOverlayPermissionSettings(PluginCall call) {
+        Context ctx = getContext();
+        PackageManager pm = ctx.getPackageManager();
+        String pkg = ctx.getPackageName();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Intent[] overlayCandidates = new Intent[] {
+                new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + pkg)),
+                new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION),
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)),
+            };
+            for (Intent candidate : overlayCandidates) {
+                try {
+                    candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (candidate.resolveActivity(pm) != null) {
+                        ctx.startActivity(candidate);
+                        JSObject result = new JSObject();
+                        result.put("target", candidate.getAction() != null ? candidate.getAction() : "overlay_settings");
+                        call.resolve(result);
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                    // Try next overlay settings fallback
+                }
+            }
+        }
+
+        try {
+            String target = launchTopLevelSystemSettings();
+            JSObject result = new JSObject();
+            result.put("target", target);
+            call.resolve(result);
+        } catch (Exception ex) {
+            call.reject("Unable to open Display over other apps settings", ex);
         }
     }
 

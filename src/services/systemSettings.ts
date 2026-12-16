@@ -51,6 +51,8 @@ interface TvSystemSettingsPlugin {
   openScreensaverSettings(): Promise<{ target: string }>;
   getHomeInterceptStatus(): Promise<HomeInterceptStatus>;
   setHomeInterceptEnabled(options: { enabled: boolean }): Promise<HomeInterceptStatus>;
+  setWakeCoverEnabled(options: { enabled: boolean }): Promise<HomeInterceptStatus>;
+  openOverlayPermissionSettings(): Promise<{ target: string }>;
   getTvInputs(): Promise<{
     supported: boolean;
     inputs: NativeTvInputPayload[];
@@ -261,6 +263,8 @@ export interface HomeInterceptStatus {
   supported: boolean;
   enabled: boolean;
   accessibilityServiceEnabled: boolean;
+  wakeCoverEnabled: boolean;
+  overlayPermissionGranted: boolean;
   stockLauncherPackage: string | null;
 }
 
@@ -427,6 +431,8 @@ export async function getNativeHomeInterceptStatus(): Promise<HomeInterceptStatu
       supported: false,
       enabled: false,
       accessibilityServiceEnabled: false,
+      wakeCoverEnabled: false,
+      overlayPermissionGranted: false,
       stockLauncherPackage: null,
     };
   }
@@ -437,6 +443,8 @@ export async function getNativeHomeInterceptStatus(): Promise<HomeInterceptStatu
       supported: res?.supported !== false,
       enabled: Boolean(res?.enabled),
       accessibilityServiceEnabled: Boolean(res?.accessibilityServiceEnabled),
+      wakeCoverEnabled: Boolean(res?.wakeCoverEnabled),
+      overlayPermissionGranted: Boolean(res?.overlayPermissionGranted),
       stockLauncherPackage:
         typeof res?.stockLauncherPackage === 'string' && res.stockLauncherPackage.trim().length > 0
           ? res.stockLauncherPackage.trim()
@@ -447,6 +455,8 @@ export async function getNativeHomeInterceptStatus(): Promise<HomeInterceptStatu
       supported: true,
       enabled: false,
       accessibilityServiceEnabled: false,
+      wakeCoverEnabled: false,
+      overlayPermissionGranted: false,
       stockLauncherPackage: null,
     };
   }
@@ -460,6 +470,8 @@ export async function setNativeHomeInterceptEnabled(
       supported: false,
       enabled: false,
       accessibilityServiceEnabled: false,
+      wakeCoverEnabled: false,
+      overlayPermissionGranted: false,
       stockLauncherPackage: null,
     };
   }
@@ -470,6 +482,8 @@ export async function setNativeHomeInterceptEnabled(
       supported: res?.supported !== false,
       enabled: Boolean(res?.enabled),
       accessibilityServiceEnabled: Boolean(res?.accessibilityServiceEnabled),
+      wakeCoverEnabled: Boolean(res?.wakeCoverEnabled),
+      overlayPermissionGranted: Boolean(res?.overlayPermissionGranted),
       stockLauncherPackage:
         typeof res?.stockLauncherPackage === 'string' && res.stockLauncherPackage.trim().length > 0
           ? res.stockLauncherPackage.trim()
@@ -477,6 +491,62 @@ export async function setNativeHomeInterceptEnabled(
     };
   } catch {
     return getNativeHomeInterceptStatus();
+  }
+}
+
+export async function setNativeWakeCoverEnabled(
+  enabled: boolean
+): Promise<HomeInterceptStatus> {
+  if (!Capacitor.isNativePlatform()) {
+    return {
+      supported: false,
+      enabled: false,
+      accessibilityServiceEnabled: false,
+      wakeCoverEnabled: false,
+      overlayPermissionGranted: false,
+      stockLauncherPackage: null,
+    };
+  }
+
+  try {
+    const res = await TvSystemSettings.setWakeCoverEnabled({ enabled });
+    return {
+      supported: res?.supported !== false,
+      enabled: Boolean(res?.enabled),
+      accessibilityServiceEnabled: Boolean(res?.accessibilityServiceEnabled),
+      wakeCoverEnabled: Boolean(res?.wakeCoverEnabled),
+      overlayPermissionGranted: Boolean(res?.overlayPermissionGranted),
+      stockLauncherPackage:
+        typeof res?.stockLauncherPackage === 'string' && res.stockLauncherPackage.trim().length > 0
+          ? res.stockLauncherPackage.trim()
+          : null,
+    };
+  } catch {
+    return getNativeHomeInterceptStatus();
+  }
+}
+
+export async function openAndroidOverlaySettings(): Promise<SystemSettingsLaunchResult> {
+  if (!Capacitor.isNativePlatform()) {
+    return {
+      launched: false,
+      target: 'android.settings.action.MANAGE_OVERLAY_PERMISSION',
+      reason: 'web-preview',
+    };
+  }
+
+  try {
+    const result = await TvSystemSettings.openOverlayPermissionSettings();
+    return {
+      launched: true,
+      target: result?.target || 'android.settings.action.MANAGE_OVERLAY_PERMISSION',
+    };
+  } catch {
+    return {
+      launched: false,
+      target: 'android.settings.action.MANAGE_OVERLAY_PERMISSION',
+      reason: 'error',
+    };
   }
 }
 

@@ -52,6 +52,7 @@ const requiredPermissions = [
   { name: 'android.permission.BLUETOOTH_CONNECT' },
   { name: 'android.permission.REQUEST_INSTALL_PACKAGES' },
   { name: 'android.permission.RECEIVE_BOOT_COMPLETED' },
+  { name: 'android.permission.SYSTEM_ALERT_WINDOW' },
 ];
 
 for (const perm of requiredPermissions) {
@@ -103,6 +104,9 @@ const queriesBlock = `    <queries>
         </intent>
         <intent>
             <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.action.MANAGE_OVERLAY_PERMISSION" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />

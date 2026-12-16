@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -572,6 +573,9 @@ public class MainActivity extends BridgeActivity {
         }
         dismissNativeSplash();
         ensureWebViewFocus();
+        if (!activityPaused) {
+            HomeButtonAccessibilityService.notifyMainActivityWindowReady();
+        }
         if (getBridge() != null && getBridge().getWebView() != null) {
             final WebView wv = getBridge().getWebView();
             wv.post(() -> {
@@ -1120,9 +1124,18 @@ public class MainActivity extends BridgeActivity {
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             boolean keepOn = prefs.getBoolean(KEY_PREVENT_STOCK_AMBIENT, true);
+            boolean interactive = true;
+            try {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    interactive = pm.isInteractive();
+                }
+            } catch (Throwable ignored) {
+                // Default to interactive if PowerManager query fails
+            }
             Window window = getWindow();
             if (window != null) {
-                if (keepOn) {
+                if (keepOn && interactive) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1227,6 +1240,7 @@ public class MainActivity extends BridgeActivity {
         if (hasFocus) {
             if (!activityPaused) {
                 HomeButtonAccessibilityService.notifyMainActivityForeground(true);
+                HomeButtonAccessibilityService.notifyMainActivityWindowReady();
             }
             applyImmersiveFullscreenMode();
             ensureWebViewFocus();

@@ -48,7 +48,9 @@ import {
   getNativeHomeInterceptStatus,
   HomeInterceptStatus,
   openAndroidAccessibilitySettings,
+  openAndroidOverlaySettings,
   setNativeHomeInterceptEnabled,
+  setNativeWakeCoverEnabled,
 } from '../services/systemSettings';
 import { getEffectiveWeatherTags } from '../services/wallpaperCatalogService';
 import {
@@ -369,6 +371,8 @@ export const FullSettingsModal = forwardRef<
     const [homeInterceptStatus, setHomeInterceptStatus] = useState<HomeInterceptStatus | null>(null);
     const [homeInterceptBusy, setHomeInterceptBusy] = useState(false);
     const [homeInterceptNote, setHomeInterceptNote] = useState<string | null>(null);
+    const [wakeCoverBusy, setWakeCoverBusy] = useState(false);
+    const [wakeCoverNote, setWakeCoverNote] = useState<string | null>(null);
 
     const refreshDiagnosticsStatus = useCallback(async () => {
       const snap = await getDiagnosticsStatusSnapshot();
@@ -704,6 +708,16 @@ export const FullSettingsModal = forwardRef<
       }
       rows.push(appsRow);
       rows.push(['fs-apps-home-intercept-toggle', 'fs-apps-accessibility-settings']);
+      const wakeCoverRow = ['fs-apps-wake-cover-toggle'];
+      if (
+        isNativeAndroid &&
+        homeInterceptStatus?.supported &&
+        homeInterceptStatus.wakeCoverEnabled &&
+        !homeInterceptStatus.overlayPermissionGranted
+      ) {
+        wakeCoverRow.push('fs-apps-overlay-settings');
+      }
+      rows.push(wakeCoverRow);
     } else if (tab === 'github') {
       rows.push(['fs-github-check']);
       rows.push(['fs-github-repo-input', 'fs-github-repo-save']);
@@ -745,6 +759,9 @@ export const FullSettingsModal = forwardRef<
     capFeedInput,
     isNativeAndroid,
     onRefreshNativeApps,
+    homeInterceptStatus?.supported,
+    homeInterceptStatus?.wakeCoverEnabled,
+    homeInterceptStatus?.overlayPermissionGranted,
     latestRelease,
     newerReleases,
     installStage,
@@ -1740,6 +1757,144 @@ export const FullSettingsModal = forwardRef<
                     <ExternalLink size={14} />
                     <span>Open TV Settings</span>
                   </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Tv size={15} className="text-sky-200" />
+                    <span className="text-sm font-medium text-white">
+                      Fast Wake Screen Cover (Display Over Apps)
+                    </span>
+                  </div>
+                  {(() => {
+                    if (!isNativeAndroid || !homeInterceptStatus?.supported) {
+                      return (
+                        <span className="rounded-md border border-white/15 bg-white/8 px-2 py-0.5 text-[11px] font-medium text-white/65">
+                          Android TV Only
+                        </span>
+                      );
+                    }
+                    if (!homeInterceptStatus.wakeCoverEnabled) {
+                      return (
+                        <span className="rounded-md border border-white/20 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/75">
+                          Off
+                        </span>
+                      );
+                    }
+                    if (!homeInterceptStatus.overlayPermissionGranted) {
+                      return (
+                        <span className="rounded-md border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200">
+                          Permission Required
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-200">
+                        Active
+                      </span>
+                    );
+                  })()}
+                </div>
+
+                <p className="mt-1 text-xs leading-relaxed text-white/65">
+                  Masks the stock launcher briefly on TV wake while Ambient TV loads
+                  (and shows the animated Ambient TV logo if loading takes over 0.5s).
+                  Off by default; Android overlay permission is only requested when you
+                  turn this on.
+                </p>
+
+                {isNativeAndroid &&
+                  homeInterceptStatus?.supported &&
+                  homeInterceptStatus.wakeCoverEnabled &&
+                  !homeInterceptStatus.overlayPermissionGranted && (
+                    <div className="mt-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-100/90">
+                      Grant <span className="font-semibold text-white">Display over other apps</span>{' '}
+                      (under App Info → Special app access) for{' '}
+                      <span className="font-semibold text-white">Ambient TV Launcher</span> to
+                      enable the wake cover.
+                    </div>
+                  )}
+
+                {wakeCoverNote && (
+                  <div className="mt-2 rounded-xl border border-white/15 bg-black/30 px-2.5 py-1.5 text-xs text-white/75">
+                    {wakeCoverNote}
+                  </div>
+                )}
+
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <button
+                    ref={setControlRef('fs-apps-wake-cover-toggle')}
+                    type="button"
+                    disabled={wakeCoverBusy}
+                    data-tv-focus={
+                      focusedId === 'fs-apps-wake-cover-toggle' ? 'true' : undefined
+                    }
+                    onFocus={() => setFocus('fs-apps-wake-cover-toggle')}
+                    onClick={async () => {
+                      setFocus('fs-apps-wake-cover-toggle');
+                      if (!isNativeAndroid) {
+                        setWakeCoverNote(
+                          'Wake screen cover is available on Android TV builds.'
+                        );
+                        return;
+                      }
+                      setWakeCoverBusy(true);
+                      setWakeCoverNote(null);
+                      try {
+                        const nextEnabled = !(homeInterceptStatus?.wakeCoverEnabled ?? false);
+                        const updated = await setNativeWakeCoverEnabled(nextEnabled);
+                        setHomeInterceptStatus(updated);
+                        if (nextEnabled && !updated.overlayPermissionGranted) {
+                          const launchRes = await openAndroidOverlaySettings();
+                          if (!launchRes.launched) {
+                            setWakeCoverNote(
+                              'Could not open Display over other apps automatically. Open TV Settings → Apps → Special app access.'
+                            );
+                          }
+                        }
+                      } finally {
+                        setWakeCoverBusy(false);
+                      }
+                    }}
+                    className={`min-h-[34px] rounded-xl px-3.5 text-xs font-semibold disabled:opacity-60 ${
+                      homeInterceptStatus?.wakeCoverEnabled
+                        ? 'bg-white text-[#07080A] hover:bg-white/90'
+                        : 'border border-white/15 bg-white/8 text-white hover:bg-white/15'
+                    }`}
+                  >
+                    Wake Cover:{' '}
+                    {homeInterceptStatus?.wakeCoverEnabled ? 'On' : 'Off'}
+                  </button>
+
+                  {isNativeAndroid &&
+                    homeInterceptStatus?.supported &&
+                    homeInterceptStatus.wakeCoverEnabled &&
+                    !homeInterceptStatus.overlayPermissionGranted && (
+                      <button
+                        ref={setControlRef('fs-apps-overlay-settings')}
+                        type="button"
+                        data-tv-focus={
+                          focusedId === 'fs-apps-overlay-settings' ? 'true' : undefined
+                        }
+                        onFocus={() => setFocus('fs-apps-overlay-settings')}
+                        onClick={async () => {
+                          setFocus('fs-apps-overlay-settings');
+                          setWakeCoverNote(null);
+                          const result = await openAndroidOverlaySettings();
+                          if (!result.launched) {
+                            setWakeCoverNote(
+                              'Could not open Display over other apps settings on this device.'
+                            );
+                          }
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-medium text-white hover:bg-white/18"
+                      >
+                        <ExternalLink size={14} />
+                        <span>Overlay Settings</span>
+                      </button>
+                    )}
                 </div>
               </div>
             </div>
