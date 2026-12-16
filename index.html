@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Ambient TV Launcher</title>
+    <meta
+      name="description"
+      content="Minimalist Google TV launcher with translucent liquid-glass ferrofluid selection, custom local album backgrounds, ambient QR attribution, and live 4-hour weather warnings."
+    />
+    <meta property="og:title" content="Ambient TV Launcher" />
+    <meta
+      property="og:description"
+      content="Minimalist Google TV launcher with translucent liquid-glass ferrofluid selection, custom local album backgrounds, ambient QR attribution, and live 4-hour weather warnings."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#050608" />
+    <link rel="icon" type="image/svg+xml" href="/ambient-tv-icon.svg" />
+    <link rel="apple-touch-icon" href="/ambient-tv-icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.onload=null;this.media='all'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+  </head>
+  <body class="bg-[#050608] text-white antialiased selection:bg-white/20 selection:text-white overflow-hidden">
+    <div id="root">
+      <div class="fixed inset-0 flex items-center justify-center bg-[#050608]">
+        <img
+          src="/ambient-tv-icon.svg"
+          alt="Ambient TV Launcher"
+          class="h-28 w-28 object-contain"
+        />
+      </div>
+    </div>
+
+    <div
+      id="boot-fallback"
+      hidden
+      style="display: none"
+      role="dialog"
+      aria-label="Launcher Safe Recovery"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-[#050608] p-6 text-white"
+    >
+      <div class="w-full max-w-md rounded-3xl border border-white/15 bg-[#0E121B] p-7 text-center shadow-2xl">
+        <h1 class="text-lg font-semibold text-white">Ambient TV Launcher (Safe Mode)</h1>
+        <p id="boot-fallback-msg" class="mt-2 text-sm leading-relaxed text-white/70">
+          The launcher did not finish loading within 3 seconds. Your Home screen stayed open safely.
+        </p>
+        <div class="mt-5 flex flex-col gap-2.5">
+          <button
+            id="bf-retry"
+            type="button"
+            class="min-h-[44px] w-full rounded-xl bg-white px-4 text-sm font-semibold text-[#050608]"
+          >
+            Retry Home Screen
+          </button>
+          <button
+            id="bf-reset"
+            type="button"
+            class="min-h-[44px] w-full rounded-xl border border-white/20 bg-white/10 px-4 text-sm font-medium text-white"
+          >
+            Reset Cached Settings &amp; Retry
+          </button>
+          <button
+            id="bf-settings"
+            type="button"
+            hidden
+            class="min-h-[44px] w-full rounded-xl border border-white/20 bg-white/10 px-4 text-sm font-medium text-white"
+          >
+            Open Android TV Settings
+          </button>
+          <button
+            id="bf-home"
+            type="button"
+            hidden
+            class="min-h-[44px] w-full rounded-xl border border-white/20 bg-white/10 px-4 text-sm font-medium text-white"
+          >
+            Switch Default Home App
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        var fallbackEl = document.getElementById('boot-fallback');
+        var msgEl = document.getElementById('boot-fallback-msg');
+        var retryBtn = document.getElementById('bf-retry');
+        var resetBtn = document.getElementById('bf-reset');
+        var settingsBtn = document.getElementById('bf-settings');
+        var homeBtn = document.getElementById('bf-home');
+
+        window.__AMBIENT_TV_MOUNTED__ = false;
+        window.__AMBIENT_TV_FALLBACK_SHOWN__ = false;
+
+        var nativeGuard = function () {
+          return window.AmbientHomeGuard || null;
+        };
+
+        try {
+          console.log('[AmbientTV] Boot script started at ' + window.location.href + ' (nativeGuard=' + Boolean(nativeGuard()) + ')');
+        } catch (_) {}
+
+        if (nativeGuard()) {
+          document.documentElement.classList.add('tv-launching');
+          if (settingsBtn) settingsBtn.hidden = false;
+          if (homeBtn) homeBtn.hidden = false;
+        }
+
+        function showFallback(reason, isError) {
+          if (window.__AMBIENT_TV_MOUNTED__ || !fallbackEl) return;
+          window.__AMBIENT_TV_FALLBACK_SHOWN__ = true;
+          document.documentElement.classList.remove('tv-launching');
+          try {
+            if (isError === false && !nativeGuard()) {
+              console.warn('[AmbientTV] Slow preview boot notice: ' + (reason || 'timeout'));
+            } else {
+              console.error('[AmbientTV] JS boot fallback shown: ' + (reason || 'unknown reason'));
+            }
+          } catch (_) {}
+          if (msgEl && reason) {
+            msgEl.textContent = reason;
+          }
+          if (nativeGuard()) {
+            if (settingsBtn) settingsBtn.hidden = false;
+            if (homeBtn) homeBtn.hidden = false;
+            try {
+              nativeGuard().notifyJsFallbackActive();
+            } catch (_) {}
+          }
+          fallbackEl.setAttribute('aria-modal', 'true');
+          fallbackEl.style.display = 'flex';
+          fallbackEl.hidden = false;
+          if (retryBtn) retryBtn.focus();
+        }
+
+        var bootTimeoutMs = nativeGuard() ? 3000 : 30000;
+        var bootTimer = window.setTimeout(function () {
+          if (!window.__AMBIENT_TV_MOUNTED__) {
+            showFallback(
+              nativeGuard()
+                ? 'WebView failed to load within 3 seconds. Your Home screen stayed open safely.'
+                : 'Preview took longer than expected to finish loading. Please retry.',
+              Boolean(nativeGuard())
+            );
+          }
+        }, bootTimeoutMs);
+
+        window.__notifyAmbientTvReady__ = function () {
+          window.__AMBIENT_TV_MOUNTED__ = true;
+          window.clearTimeout(bootTimer);
+          if (fallbackEl) {
+            fallbackEl.hidden = true;
+            fallbackEl.style.display = 'none';
+            fallbackEl.removeAttribute('aria-modal');
+          }
+          try {
+            console.log('[AmbientTV] React mounted; notifying native ready handler');
+            var guard = nativeGuard();
+            if (guard && typeof guard.notifyReactMounted === 'function') {
+              guard.notifyReactMounted();
+            } else if (guard && typeof guard.notifyReady === 'function') {
+              guard.notifyReady();
+            } else {
+              document.documentElement.classList.remove('tv-launching');
+            }
+          } catch (err) {
+            try {
+              console.error('[AmbientTV] Failed to notify native ready handler:', err);
+            } catch (_) {}
+            document.documentElement.classList.remove('tv-launching');
+          }
+        };
+
+        window.__notifyAmbientTvFallback__ = function () {
+          window.clearTimeout(bootTimer);
+          document.documentElement.classList.remove('tv-launching');
+          if (fallbackEl) {
+            fallbackEl.hidden = true;
+            fallbackEl.style.display = 'none';
+            fallbackEl.removeAttribute('aria-modal');
+          }
+          try {
+            var guard = nativeGuard();
+            if (guard && typeof guard.notifyJsFallbackActive === 'function') {
+              guard.notifyJsFallbackActive();
+            }
+          } catch (_) {}
+        };
+
+        window.addEventListener('error', function (evt) {
+          try {
+            console.error('[AmbientTV] Window error:', evt && evt.message ? evt.message : evt);
+          } catch (_) {}
+          if (!window.__AMBIENT_TV_MOUNTED__) {
+            showFallback('WebView failed to load: ' + ((evt && evt.message) || 'A startup script error occurred.'));
+          }
+        });
+
+        window.addEventListener('unhandledrejection', function (evt) {
+          try {
+            var reasonText = evt && evt.reason ? (evt.reason.message || String(evt.reason)) : 'Unhandled promise rejection';
+            console.error('[AmbientTV] Unhandled rejection:', reasonText);
+          } catch (_) {}
+          if (!window.__AMBIENT_TV_MOUNTED__) {
+            showFallback('WebView failed to load: A startup initialization error occurred.');
+          }
+        });
+
+        if (retryBtn) {
+          retryBtn.addEventListener('click', function () {
+            var guard = nativeGuard();
+            if (guard && typeof guard.reloadLauncher === 'function') {
+              guard.reloadLauncher();
+            } else {
+              window.location.reload();
+            }
+          });
+        }
+
+        if (resetBtn) {
+          resetBtn.addEventListener('click', function () {
+            try {
+              var keys = Object.keys(window.localStorage || {});
+              for (var i = 0; i < keys.length; i++) {
+                if (keys[i].indexOf('ambient_tv_') === 0) {
+                  window.localStorage.removeItem(keys[i]);
+                }
+              }
+            } catch (_) {}
+            window.location.reload();
+          });
+        }
+
+        if (settingsBtn) {
+          settingsBtn.addEventListener('click', function () {
+            var guard = nativeGuard();
+            if (guard && typeof guard.openSystemSettings === 'function') {
+              guard.openSystemSettings();
+            }
+          });
+        }
+
+        if (homeBtn) {
+          homeBtn.addEventListener('click', function () {
+            var guard = nativeGuard();
+            if (guard && typeof guard.openHomeChooser === 'function') {
+              guard.openHomeChooser();
+            }
+          });
+        }
+
+        if (fallbackEl) {
+          fallbackEl.addEventListener('keydown', function (e) {
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            var btns = Array.prototype.slice.call(fallbackEl.querySelectorAll('button')).filter(function (b) {
+              return !b.hidden;
+            });
+            if (!btns.length) return;
+            e.preventDefault();
+            var idx = btns.indexOf(document.activeElement);
+            var nextIdx = e.key === 'ArrowDown'
+              ? (idx + 1) % btns.length
+              : (idx - 1 + btns.length) % btns.length;
+            btns[nextIdx].focus();
+          });
+        }
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

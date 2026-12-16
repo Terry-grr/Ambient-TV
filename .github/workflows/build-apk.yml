@@ -1,0 +1,618 @@
+name: Build & Publish Android TV APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_title:
+        description: "Optional release headline (defaults to triggering commit title)"
+        required: false
+        type: string
+        default: ""
+      release_notes:
+        description: "Optional release notes (defaults to triggering commit description)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-apk:
+    name: Build & Publish Capacitor Android TV APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 25
+          persist-credentials: false
+
+      - name: Compute controlled SemVer version
+        id: version
+        env:
+          MAJOR_MINOR: ${{ vars.APP_MAJOR_MINOR || '0.1' }}
+          PATCH_OFFSET: ${{ vars.BUILD_PATCH_OFFSET || '0' }}
+          RUN_NUM: ${{ github.run_number }}
+        run: |
+          PATCH=$((RUN_NUM - PATCH_OFFSET))
+          if [ "$PATCH" -lt 0 ]; then
+            PATCH=0
+          fi
+          VERSION_NAME="${MAJOR_MINOR}.${PATCH}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
+          echo "Computed Version: v${VERSION_NAME} (versionCode ${RUN_NUM})"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Type-check and build web launcher bundle
+        env:
+          VITE_APP_VERSION: ${{ steps.version.outputs.version_name }}
+          VITE_PUBLIC_RELEASE_REPO: ${{ github.repository }}
+        run: |
+          bun run lint
+          bun run build
+
+      - name: Add, sync, and patch Capacitor Android platform
+        env:
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          node scripts/patch-android-tv.mjs
+
+      - name: Check signing secrets availability
+        id: signing
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] && [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Signed Release APK (when secrets are configured)
+        if: steps.signing.outputs.has_signing == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > android/app/release-keystore.jks
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file="$(pwd)/app/release-keystore.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS"
+
+      - name: Scrub temporary signing keystore
+        if: always()
+        run: rm -f android/app/release-keystore.jks
+
+      - name: Build Debug APK fallback (when no signing secrets exist)
+        if: steps.signing.outputs.has_signing != 'true'
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Prepare versioned APK artifact
+        id: apk
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          HAS_SIGNING: ${{ steps.signing.outputs.has_signing }}
+        run: |
+          mkdir -p artifacts
+          if [ "$HAS_SIGNING" = "true" ]; then
+            OUT_FILE="artifacts/ambient-tv-launcher-v${VERSION_NAME}-release.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "$OUT_FILE"
+            echo "build_type=Signed Release" >> "$GITHUB_OUTPUT"
+          else
+            OUT_FILE="artifacts/ambient-tv-launcher-v${VERSION_NAME}-debug.apk"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "$OUT_FILE"
+            echo "build_type=Debug" >> "$GITHUB_OUTPUT"
+          fi
+          echo "apk_path=${OUT_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare release title & notes
+        id: release_meta
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          BUILD_TYPE: ${{ steps.apk.outputs.build_type }}
+          RUN_NUM: ${{ github.run_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          INPUT_TITLE: ${{ inputs.release_title }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          mkdir -p artifacts
+          node <<'EOF'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+
+          function runGit(args) {
+            try {
+              return execFileSync('git', args, {
+                encoding: 'utf8',
+                maxBuffer: 4 * 1024 * 1024,
+              });
+            } catch {
+              return '';
+            }
+          }
+
+          function gitLogFormat(fmt) {
+            return runGit(['log', '-1', `--format=${fmt}`]).trim();
+          }
+
+          function sanitizeText(raw) {
+            if (!raw) return '';
+            let text = String(raw).replace(/\r\n/g, '\n');
+
+            // Strip HTML comments (commonly left in PR templates)
+            text = text.replace(/<!--[\s\S]*?-->/g, '');
+
+            const lines = text.split('\n');
+            const cleanedLines = [];
+            for (const rawLine of lines) {
+              // Drop internal git trailer lines
+              if (/^\s*(Co-authored-by|Signed-off-by|Reviewed-by|Tested-by|Acked-by|Change-Id)\s*:/i.test(rawLine)) {
+                continue;
+              }
+              // Drop internal AI workspace paths
+              if (/\.aistudio\/|\/skills\/system_skills\//i.test(rawLine)) {
+                continue;
+              }
+
+              let line = rawLine;
+              // Remove email addresses and any empty brackets left behind
+              line = line.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '');
+              line = line.replace(/<\s*>|\(\s*\)/g, '');
+              // Collapse multiple horizontal spaces inside normal text while preserving leading indent
+              const indentMatch = line.match(/^(\s*)(.*)$/);
+              if (indentMatch) {
+                const indent = indentMatch[1];
+                const rest = indentMatch[2].replace(/[ \t]{2,}/g, ' ').trimEnd();
+                line = indent + rest;
+              }
+              // Drop empty bullet lines left behind if a line only contained stripped text
+              if (/^\s*[-*•+]\s*$/.test(line)) {
+                continue;
+              }
+              cleanedLines.push(line);
+            }
+
+            return cleanedLines
+              .join('\n')
+              .replace(/\n{3,}/g, '\n\n')
+              .trim();
+          }
+
+          function sanitizeHeadline(raw) {
+            const cleaned = sanitizeText(raw)
+              .split('\n')
+              .map((l) => l.trim())
+              .find(Boolean) || '';
+            return cleaned.replace(/\s+/g, ' ').trim();
+          }
+
+          async function resolveSourceMetadata() {
+            const inputTitle = (process.env.INPUT_TITLE || '').trim();
+            const inputNotes = (process.env.INPUT_NOTES || '').trim();
+
+            let autoTitle = '';
+            let autoBody = '';
+
+            {
+              const gitSubject = gitLogFormat('%s');
+              const gitBody = gitLogFormat('%b');
+
+              if (/^Merge pull request #\d+/i.test(gitSubject)) {
+                let resolvedFromApi = false;
+                const repo = process.env.GITHUB_REPOSITORY || '';
+                const sha = process.env.COMMIT_SHA || '';
+                const token = process.env.GH_TOKEN || '';
+                if (repo && sha && token) {
+                  try {
+                    const res = await fetch(
+                      `https://api.github.com/repos/${repo}/commits/${sha}/pulls`,
+                      {
+                        headers: {
+                          Authorization: `Bearer ${token}`,
+                          Accept: 'application/vnd.github+json',
+                          'User-Agent': 'ambient-tv-launcher-ci',
+                        },
+                      }
+                    );
+                    if (res.ok) {
+                      const pulls = await res.json();
+                      if (Array.isArray(pulls) && pulls.length > 0 && pulls[0]?.title) {
+                        autoTitle = String(pulls[0].title);
+                        autoBody = String(pulls[0].body || '');
+                        resolvedFromApi = true;
+                      }
+                    }
+                  } catch {
+                    // Fall back to parsing the merge commit body
+                  }
+                }
+
+                if (!resolvedFromApi) {
+                  const bodyLines = gitBody.split(/\r?\n/);
+                  const firstNonEmptyIdx = bodyLines.findIndex((l) => l.trim().length > 0);
+                  if (firstNonEmptyIdx >= 0) {
+                    autoTitle = bodyLines[firstNonEmptyIdx].trim();
+                    autoBody = bodyLines.slice(firstNonEmptyIdx + 1).join('\n').trim();
+                  } else {
+                    autoTitle = gitSubject;
+                  }
+                }
+              } else {
+                autoTitle = gitSubject;
+                autoBody = gitBody;
+              }
+            }
+
+            return {
+              rawTitle: inputTitle || autoTitle,
+              rawBody: inputNotes || autoBody,
+            };
+          }
+
+          function humanizeIdentifier(name) {
+            const cleaned = name
+              .replace(/^on[A-Z]/, (m) => m.slice(2))
+              .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+              .replace(/[_-]+/g, ' ')
+              .replace(/\bSec\b/g, '(sec)')
+              .replace(/\bUi\b/g, 'UI')
+              .replace(/\bQr\b/g, 'QR')
+              .replace(/\bTv\b/g, 'TV')
+              .replace(/\bApk\b/g, 'APK')
+              .replace(/\s+/g, ' ')
+              .trim();
+            return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : '';
+          }
+
+          function isPublicRelevantPath(filePath) {
+            if (!filePath) return false;
+            if (/^\.aistudio\//i.test(filePath)) return false;
+            if (/^public\/assets\/aistudio\//i.test(filePath)) return false;
+            if (/^android\//i.test(filePath)) return false;
+            return true;
+          }
+
+          function mapFileToArea(filePath) {
+            if (!filePath) return null;
+            if (/^src\/App\.tsx$/i.test(filePath)) return 'Core Launcher & Navigation';
+            if (/AlbumAndWeatherModals/i.test(filePath)) return 'Background Albums, Slideshow & Pools';
+            if (/FullSettingsModal/i.test(filePath)) return 'Launcher Settings & Updates';
+            if (/QuickSettingsDrawer/i.test(filePath)) return 'Quick Settings Drawer';
+            if (/Ambient|Screensaver/i.test(filePath)) return 'Ambient Screen Saver';
+            if (/Weather|weatherService/i.test(filePath)) return 'Weather & Alerts';
+            if (/Qr[A-Z]|qr/i.test(filePath)) return 'Phone QR Companion';
+            if (/apps|AppGrid|AppSelector|tvApps/i.test(filePath)) return 'Apps Shelf & Shortcuts';
+            if (/defaults\.ts$|types\.ts$/i.test(filePath)) return 'Settings & Configuration';
+            if (/^src\/utils\//i.test(filePath)) return 'Launcher Utilities';
+            if (/^src\/services\//i.test(filePath)) return 'Launcher Services';
+            if (/^scripts\/patch-android-tv\.mjs$|^capacitor\.config\.ts$/i.test(filePath)) {
+              return 'Android TV Native Integration';
+            }
+            if (/^\.github\/workflows\/|^README\.md$|^package\.json$/i.test(filePath)) {
+              return 'Build & Release Workflow';
+            }
+            if (/^src\/|^public\/|^index\.html$/i.test(filePath)) {
+              return 'Launcher UI & Assets';
+            }
+            return null;
+          }
+
+          function resolveDiffBaseRef() {
+            const before = (process.env.BEFORE_SHA || '').trim();
+            if (/^[0-9a-f]{40}$/i.test(before) && !/^0+$/.test(before)) {
+              const exists = runGit(['cat-file', '-t', `${before}^{commit}`]).trim();
+              if (exists === 'commit') {
+                try {
+                  execFileSync('git', ['merge-base', '--is-ancestor', before, 'HEAD'], {
+                    stdio: 'ignore',
+                  });
+                  return before;
+                } catch {
+                  // Force-pushed branch; fall back to HEAD~1
+                }
+              }
+            }
+            const parentType = runGit(['cat-file', '-t', 'HEAD~1^{commit}']).trim();
+            return parentType === 'commit' ? 'HEAD~1' : '';
+          }
+
+          function buildAutoChangeSummary(cleanTitle) {
+            const baseRef = resolveDiffBaseRef();
+            const bullets = [`- **${cleanTitle}**`];
+
+            // 1. Collect extra commit headlines across the pushed commit range
+            if (baseRef) {
+              const rawSubjects = runGit([
+                'log',
+                '--no-merges',
+                '--format=%s',
+                `${baseRef}..HEAD`,
+              ]);
+              const extraCommits = [];
+              const seenCommits = new Set([cleanTitle.toLowerCase()]);
+              for (const subj of rawSubjects.split(/\r?\n/)) {
+                const cleaned = sanitizeHeadline(subj);
+                if (!cleaned) continue;
+                const key = cleaned.toLowerCase();
+                if (seenCommits.has(key)) continue;
+                seenCommits.add(key);
+                extraCommits.push(cleaned);
+                if (extraCommits.length >= 6) break;
+              }
+              if (extraCommits.length > 0) {
+                bullets.push(`- **Included commits:** ${extraCommits.join('; ')}`);
+              }
+            }
+
+            // 2. Summarize changed areas & file counts from git diff
+            const nameStatusRaw = baseRef
+              ? runGit(['diff', '--name-status', `${baseRef}..HEAD`])
+              : runGit(['diff-tree', '--no-commit-id', '--name-status', '-r', 'HEAD']);
+
+            const areas = new Set();
+            let addedCount = 0;
+            let modifiedCount = 0;
+            let deletedCount = 0;
+            const changedFiles = [];
+
+            for (const line of nameStatusRaw.split(/\r?\n/)) {
+              if (!line.trim()) continue;
+              const parts = line.split(/\t+/);
+              const status = (parts[0] || '').trim();
+              const filePath = (parts[parts.length - 1] || '').trim();
+              if (!isPublicRelevantPath(filePath)) continue;
+
+              changedFiles.push(filePath);
+              const area = mapFileToArea(filePath);
+              if (area) areas.add(area);
+
+              if (status.startsWith('A')) addedCount += 1;
+              else if (status.startsWith('D')) deletedCount += 1;
+              else modifiedCount += 1;
+            }
+
+            const totalChanged = addedCount + modifiedCount + deletedCount;
+            if (areas.size > 0) {
+              const countParts = [];
+              if (modifiedCount > 0) countParts.push(`${modifiedCount} updated`);
+              if (addedCount > 0) countParts.push(`${addedCount} added`);
+              if (deletedCount > 0) countParts.push(`${deletedCount} removed`);
+              const countSummary = countParts.length > 0 ? ` (${countParts.join(', ')})` : '';
+              bullets.push(`- **Updated areas:** ${Array.from(areas).join(', ')}${countSummary}`);
+            } else if (totalChanged > 0) {
+              bullets.push(`- **Files changed:** ${totalChanged}`);
+            }
+
+            // 3. Extract high-signal added/updated options, components, and UI headings from the diff
+            if (baseRef && changedFiles.length > 0) {
+              const inspectableFiles = changedFiles.filter((f) =>
+                /^(src\/|scripts\/|\.github\/workflows\/)/i.test(f)
+              );
+              if (inspectableFiles.length > 0) {
+                const patch = runGit([
+                  'diff',
+                  '-U0',
+                  `${baseRef}..HEAD`,
+                  '--',
+                  ...inspectableFiles.slice(0, 20),
+                ]);
+
+                const addedSettings = new Set();
+                const addedComponents = new Set();
+                const addedRemoteKeys = new Set();
+                const addedLabels = new Set();
+
+                let currentFile = '';
+                for (const rawLine of patch.split(/\r?\n/)) {
+                  if (rawLine.startsWith('+++ b/')) {
+                    currentFile = rawLine.slice(6).trim();
+                    continue;
+                  }
+                  if (!rawLine.startsWith('+') || rawLine.startsWith('+++')) continue;
+                  const code = rawLine.slice(1);
+
+                  if (/(defaults|types)\.ts$/i.test(currentFile)) {
+                    const settingMatch = code.match(/^\s{2,8}([a-z][a-zA-Z0-9]{4,40})\s*\??:/);
+                    if (settingMatch) {
+                      const label = humanizeIdentifier(settingMatch[1]);
+                      if (label.length >= 4 && !/^Id$|Url$/.test(label)) {
+                        addedSettings.add(label);
+                      }
+                    }
+                  }
+
+                  const compMatch = code.match(/\bexport\s+(?:const|function)\s+([A-Z][A-Za-z0-9]{3,35})\b/);
+                  if (compMatch) {
+                    addedComponents.add(humanizeIdentifier(compMatch[1]));
+                  }
+
+                  if (/patch-android-tv\.mjs$/i.test(currentFile)) {
+                    const keyMatch = code.match(/KEYCODE_([A-Z0-9_]+)/);
+                    if (keyMatch) {
+                      addedRemoteKeys.add(keyMatch[1].replace(/_/g, ' '));
+                    }
+                  }
+
+                  if (/\.tsx$/i.test(currentFile)) {
+                    const textMatch = code.match(/>\s*([A-Z][A-Za-z0-9 &/'’+–—-]{3,48})\s*</);
+                    if (textMatch) {
+                      const lbl = textMatch[1].trim();
+                      if (
+                        !/^(Apply|Save|Close|Cancel|Done|Off|On|Back|Next|Previous|Ok)$/i.test(lbl) &&
+                        !/[{}()=;]/.test(lbl)
+                      ) {
+                        addedLabels.add(lbl);
+                      }
+                    }
+                  }
+                }
+
+                if (addedComponents.size > 0) {
+                  bullets.push(
+                    `- **Components & modules:** ${Array.from(addedComponents).slice(0, 5).join(', ')}`
+                  );
+                }
+                if (addedSettings.size > 0) {
+                  bullets.push(
+                    `- **Settings & configuration keys:** ${Array.from(addedSettings).slice(0, 6).join(', ')}`
+                  );
+                }
+                if (addedRemoteKeys.size > 0) {
+                  bullets.push(
+                    `- **Android TV key handling:** ${Array.from(addedRemoteKeys).slice(0, 5).join(', ')}`
+                  );
+                }
+                if (addedLabels.size > 0) {
+                  bullets.push(
+                    `- **UI controls & sections touched:** ${Array.from(addedLabels).slice(0, 6).join(', ')}`
+                  );
+                }
+              }
+            }
+
+            return sanitizeText(bullets.join('\n')) || `- ${cleanTitle}`;
+          }
+
+          (async () => {
+            const versionName = process.env.VERSION_NAME || '0.1.0';
+            const buildType = process.env.BUILD_TYPE || 'Build';
+            const runNum = process.env.RUN_NUM || '0';
+
+            const { rawTitle, rawBody } = await resolveSourceMetadata();
+            let cleanTitle = sanitizeHeadline(rawTitle);
+            if (!cleanTitle) {
+              cleanTitle = 'Maintenance & build updates';
+            }
+            if (cleanTitle.length > 110) {
+              cleanTitle = `${cleanTitle.slice(0, 107).trimEnd()}...`;
+            }
+
+            let cleanBody = sanitizeText(rawBody);
+            // Avoid duplicating the headline if the body begins with the exact same line
+            if (cleanBody) {
+              const firstLine = cleanBody.split('\n')[0].trim();
+              if (firstLine.toLowerCase() === cleanTitle.toLowerCase()) {
+                cleanBody = cleanBody.split('\n').slice(1).join('\n').trim();
+              }
+            }
+
+            const effectiveBody = cleanBody || buildAutoChangeSummary(cleanTitle);
+
+            const releaseTitle = /^Ambient TV Launcher\b/i.test(cleanTitle)
+              ? cleanTitle
+              : `Ambient TV Launcher v${versionName} — ${cleanTitle}`;
+
+            const hasHeading = /^#{1,3}\s+What'?s Changed\b/i.test(effectiveBody);
+            const notesSection = hasHeading
+              ? effectiveBody
+              : `### What's Changed\n\n${effectiveBody}`;
+
+            const releaseNotes = [
+              notesSection,
+              '',
+              '---',
+              `_Ambient TV Launcher v${versionName} · ${buildType} build #${runNum} · GNU GPL-3.0_`,
+            ].join('\n');
+            const notesFile = 'artifacts/release-notes.md';
+            fs.writeFileSync(notesFile, `${releaseNotes}\n`, 'utf8');
+
+            const ghOutput = process.env.GITHUB_OUTPUT;
+            if (ghOutput) {
+              const out = [
+                `clean_title=${cleanTitle.replace(/[\r\n]+/g, ' ')}`,
+                `release_title=${releaseTitle.replace(/[\r\n]+/g, ' ')}`,
+                `notes_file=${notesFile}`,
+              ].join('\n') + '\n';
+              fs.appendFileSync(ghOutput, out, 'utf8');
+            }
+
+            console.log(`Resolved release title: ${releaseTitle}`);
+          })();
+          EOF
+
+      - name: Upload APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ambient-tv-launcher-v${{ steps.version.outputs.version_name }}
+          path: artifacts/*.apk
+          retention-days: 30
+
+      - name: Publish APK release to GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          RELEASE_TITLE: ${{ steps.release_meta.outputs.release_title }}
+          NOTES_FILE: ${{ steps.release_meta.outputs.notes_file }}
+          APK_PATH: ${{ steps.apk.outputs.apk_path }}
+        run: |
+          TAG="v${VERSION_NAME}"
+
+          if gh release view "$TAG" --repo="$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --repo="$REPO" --clobber
+            gh release edit "$TAG" \
+              --repo="$REPO" \
+              --title="$RELEASE_TITLE" \
+              --notes-file="$NOTES_FILE"
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --repo="$REPO" \
+              --title="$RELEASE_TITLE" \
+              --notes-file="$NOTES_FILE"
+          fi

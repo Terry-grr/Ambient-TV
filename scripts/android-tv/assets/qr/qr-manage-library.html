@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Manage TV Image Library</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+body{margin:0;background:#07080A;color:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding-bottom:84px;}
+.hdr{position:sticky;top:0;z-index:30;min-height:54px;padding:8px 14px;background:rgba(7,8,10,.88);backdrop-filter:blur(16px);border-bottom:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:space-between;gap:10px;}
+.ht{min-width:0;flex:1;}
+.ht h1{margin:0;font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.ht .sub{margin:2px 0 0;font-size:11px;color:rgba(248,250,252,.65);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;}
+.hbtns{display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.ibtn{min-width:44px;min-height:44px;padding:0 11px;border-radius:12px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.07);color:#F8FAFC;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;}
+.ibtn.on{background:#F8FAFC;color:#07080A;border-color:#F8FAFC;}
+.wrap{max-width:1120px;margin:0 auto;padding:12px 14px 20px;}
+.flt{background:#111520;border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:8px;}
+.flt.hid{display:none;}
+.fgrid{display:grid;grid-template-columns:1fr;gap:8px;}
+@media(min-width:540px){.fgrid{grid-template-columns:1fr 1fr;}}
+.fld{width:100%;min-height:44px;border-radius:12px;border:1px solid rgba(255,255,255,.16);background:#07080A;color:#F8FAFC;padding:9px 12px;font-size:14px;outline:none;}
+.fld:focus{border-color:rgba(255,255,255,.45);}
+.qrow{display:flex;gap:8px;align-items:center;}
+.stabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;}
+.stab{min-height:44px;padding:0 14px;border-radius:12px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:rgba(248,250,252,.78);font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;flex-shrink:0;}
+.stab.on{background:#F8FAFC;color:#07080A;border-color:#F8FAFC;}
+.notice{margin-bottom:12px;padding:11px 14px;border-radius:14px;font-size:13px;line-height:1.4;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);display:none;}
+.notice.ok{display:block;border-color:rgba(52,211,153,.4);background:rgba(16,185,129,.14);color:#6EE7B7;}
+.notice.err{display:block;border-color:rgba(251,191,36,.4);background:rgba(245,158,11,.14);color:#FCD34D;}
+.grid{display:grid;grid-template-columns:1fr;gap:12px;}
+.grid.cols2{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+@media(min-width:600px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}}
+@media(min-width:960px){.grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
+.card{background:#111520;border:1px solid rgba(255,255,255,.13);border-radius:18px;overflow:hidden;display:flex;flex-direction:column;transition:border-color .15s;}
+.card.c-keep{border-color:rgba(52,211,153,.65);}
+.card.c-del{border-color:rgba(248,113,113,.7);opacity:.86;}
+.card.c-edit{border-color:rgba(96,165,250,.65);}
+.thumb{position:relative;aspect-ratio:16/9;background:#0A0D14;overflow:hidden;}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block;}
+.thumb .fb{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(248,250,252,.38);font-size:12px;}
+.bdg{position:absolute;top:8px;padding:4px 8px;border-radius:8px;font-size:11px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.45);}
+.bdg.act{left:8px;background:#F8FAFC;color:#07080A;}
+.bdg.kp{right:8px;background:rgba(16,185,129,.92);color:#042016;}
+.bdg.uk{right:8px;background:rgba(245,158,11,.92);color:#1E1302;}
+.bdg.dl{right:8px;background:rgba(239,68,68,.94);color:#FFF;}
+.bdg.ed{right:8px;background:rgba(59,130,246,.94);color:#FFF;}
+.cbody{padding:10px 12px;flex:1;min-width:0;}
+.ctit{font-size:14px;font-weight:600;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cmeta{margin-top:3px;font-size:12px;color:rgba(248,250,252,.66);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cwth{margin-top:2px;font-size:11px;color:rgba(248,250,252,.48);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cact{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid rgba(255,255,255,.1);}
+.abtn{min-height:44px;border:none;border-right:1px solid rgba(255,255,255,.1);background:transparent;color:rgba(248,250,252,.82);font-size:12px;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;padding:0 6px;}
+.abtn:last-child{border-right:none;}
+.abtn.keep-on{background:rgba(16,185,129,.18);color:#6EE7B7;}
+.abtn.keep-un{background:rgba(245,158,11,.16);color:#FCD34D;}
+.abtn.del-on{background:rgba(239,68,68,.24);color:#FCA5A5;}
+.abtn.ed-on{background:rgba(59,130,246,.22);color:#93C5FD;}
+.bar{position:fixed;left:0;right:0;bottom:0;z-index:35;min-height:60px;padding:8px 14px calc(8px + env(safe-area-inset-bottom));background:rgba(17,21,32,.95);backdrop-filter:blur(16px);border-top:1px solid rgba(255,255,255,.16);display:none;align-items:center;justify-content:space-between;gap:10px;}
+.bar.vis{display:flex;}
+.barsum{min-width:0;flex:1;}
+.barsum strong{display:block;font-size:13px;color:#F8FAFC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.barsum span{display:block;font-size:11px;color:rgba(248,250,252,.65);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.barbtns{display:flex;gap:8px;align-items:center;flex-shrink:0;}
+.clrbtn{min-height:44px;padding:0 12px;border-radius:12px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:rgba(248,250,252,.85);font-size:13px;font-weight:600;cursor:pointer;}
+.revbtn{min-height:44px;padding:0 16px;border-radius:12px;border:none;background:#F8FAFC;color:#07080A;font-size:13px;font-weight:700;cursor:pointer;}
+.sheet-bg{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.68);backdrop-filter:blur(4px);display:none;align-items:flex-end;justify-content:center;}
+.sheet-bg.open{display:flex;}
+.sheet{width:100%;max-width:560px;max-height:88vh;background:#111520;border-top-left-radius:24px;border-top-right-radius:24px;border:1px solid rgba(255,255,255,.16);display:flex;flex-direction:column;overflow:hidden;}
+@media(min-width:600px){.sheet-bg{align-items:center;padding:16px;}.sheet{border-radius:24px;max-height:82vh;}}
+.handle{width:40px;height:5px;border-radius:999px;background:rgba(255,255,255,.26);margin:10px auto 4px;flex-shrink:0;}
+.shdr{padding:8px 16px 12px;border-bottom:1px solid rgba(255,255,255,.1);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;}
+.shdr h2{margin:0;font-size:16px;font-weight:700;}
+.sbody{padding:14px 16px;overflow-y:auto;flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;}
+.lbl{display:block;font-size:12px;font-weight:600;color:rgba(248,250,252,.68);margin-bottom:5px;}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}
+.chip{min-height:44px;padding:0 12px;border-radius:11px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:#F8FAFC;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;}
+.chip.on{background:#F8FAFC;color:#07080A;border-color:#F8FAFC;}
+.sftr{padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid rgba(255,255,255,.1);display:flex;gap:8px;flex-shrink:0;}
+.sftr button{flex:1;min-height:48px;border-radius:12px;font-size:14px;font-weight:700;cursor:pointer;}
+.ssec{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:10px 12px;}
+.ssec h3{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:rgba(248,250,252,.65);}
+.rrow{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.07);}
+.rrow:last-child{border-bottom:none;}
+.rth{width:56px;height:32px;border-radius:7px;object-fit:cover;background:#07080A;flex-shrink:0;}
+.rtxt{min-width:0;flex:1;}
+.rtxt strong{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.rtxt span{display:block;font-size:11px;color:rgba(248,250,252,.64);}
+.empty{border:1px dashed rgba(255,255,255,.18);border-radius:18px;padding:34px 16px;text-align:center;color:rgba(248,250,252,.62);font-size:14px;}
+</style>
+</head>
+<body>
+<div class="hdr">
+  <div class="ht"><h1>TV Image Library</h1><div id="hsub" class="sub">Loading TV library...</div></div>
+  <div class="hbtns">
+    <button type="button" id="bView" class="ibtn" aria-label="Toggle grid columns">1-Up</button>
+    <button type="button" id="bRef" class="ibtn" aria-label="Refresh from TV">Sync</button>
+    <button type="button" id="bFlt" class="ibtn on" aria-label="Toggle filters">Filters</button>
+  </div>
+</div>
+<div class="wrap">
+  <div id="fltBox" class="flt">
+    <div class="fgrid">
+      <select id="catSel" class="fld" aria-label="Filter by category or album"></select>
+      <select id="wSel" class="fld" aria-label="Filter by weather tag"></select>
+    </div>
+    <div class="qrow">
+      <input id="qInp" class="fld" type="search" placeholder="Search title, album, or creator..." aria-label="Search loaded images">
+      <button type="button" id="qClr" class="ibtn" style="display:none">Clear</button>
+    </div>
+    <div id="stabs" class="stabs"></div>
+  </div>
+  <div id="msg" class="notice"></div>
+  <div id="grid" class="grid"></div>
+</div>
+<div id="bar" class="bar">
+  <div class="barsum"><strong id="barT">0 changes staged</strong><span id="barS">Tap Review &amp; Apply to update your TV</span></div>
+  <div class="barbtns">
+    <button type="button" id="bClr" class="clrbtn">Clear</button>
+    <button type="button" id="bRev" class="revbtn">Review &amp; Apply</button>
+  </div>
+</div>
+<div id="edSh" class="sheet-bg" role="dialog" aria-modal="true">
+  <div class="sheet"><div class="handle"></div>
+    <div class="shdr"><h2>Edit Image Details</h2><button type="button" id="edX" class="ibtn" aria-label="Close editor">Close</button></div>
+    <div id="edBody" class="sbody"></div>
+    <div class="sftr">
+      <button type="button" id="edReset" class="clrbtn">Reset</button>
+      <button type="button" id="edSave" class="revbtn">Save Edit</button>
+    </div>
+  </div>
+</div>
+<div id="revSh" class="sheet-bg" role="dialog" aria-modal="true">
+  <div class="sheet"><div class="handle"></div>
+    <div class="shdr"><h2 id="revTitle">Review Changes</h2><button type="button" id="revX" class="ibtn" aria-label="Close review">Close</button></div>
+    <div id="revBody" class="sbody"></div>
+    <div class="sftr">
+      <button type="button" id="revBack" class="clrbtn">Keep Editing</button>
+      <button type="button" id="revGo" class="revbtn">Apply to TV</button>
+    </div>
+  </div>
+</div>
+<script>
+var BASE='{{SAFE_BASE}}';
+var W_OPTS=[['none','No Tag (All Weather)'],['clear','Clear'],['cloudy','Cloudy'],['rainy','Rainy'],['stormy','Stormy'],['snowy','Snowy'],['foggy','Foggy']];
+var W_LBL={none:'None',clear:'Clear',cloudy:'Cloudy',rainy:'Rainy',stormy:'Stormy',snowy:'Snowy',foggy:'Foggy'};
+var lib={version:0,ackBatchSeq:0,initialCategoryFilter:'all',initialWeatherFilter:'all',activeWeatherTag:'none',namedAlbums:[],categoryOptions:[],items:[]};
+var catF='all',wF='all',statF='all',qF='',initApplied=false,compact2=false,fltOpen=true;
+var stKeep={},stDel={},stEd={},editingId=null,draftEd=null,applying=false;
+var hsub=document.getElementById('hsub'),fltBox=document.getElementById('fltBox'),catSel=document.getElementById('catSel'),wSel=document.getElementById('wSel'),qInp=document.getElementById('qInp'),qClr=document.getElementById('qClr'),stabs=document.getElementById('stabs'),grid=document.getElementById('grid'),msgEl=document.getElementById('msg');
+var bar=document.getElementById('bar'),barT=document.getElementById('barT'),barS=document.getElementById('barS'),bView=document.getElementById('bView'),bFlt=document.getElementById('bFlt'),bRef=document.getElementById('bRef');
+var edSh=document.getElementById('edSh'),edBody=document.getElementById('edBody'),edReset=document.getElementById('edReset'),edSave=document.getElementById('edSave');
+var revSh=document.getElementById('revSh'),revBody=document.getElementById('revBody'),revGo=document.getElementById('revGo');
+function showMsg(t,c){if(!t){msgEl.className='notice';msgEl.textContent='';return;}msgEl.className='notice '+(c||'ok');msgEl.textContent=t;}
+function normAlbKey(a){var s=String(a||'').replace(/\s+/g,' ').trim();return s?s.toLowerCase():'';}
+function cleanTxt(a,m){return String(a||'').replace(/\s+/g,' ').trim().slice(0,m);}
+function getItem(id){return (lib.items||[]).find(function(x){return x.id===id;})||null;}
+function effKept(it){return stKeep[it.id]!==undefined?!!stKeep[it.id]:!!it.locked;}
+function effTitle(it){var e=stEd[it.id];return(e&&e.hasTitle)?e.title:it.title;}
+function effCreator(it){var e=stEd[it.id];return(e&&e.hasCreator)?e.creator:it.creator;}
+function effAlbum(it){var e=stEd[it.id];return(e&&e.hasAlbum)?(e.album||''):(it.album||'');}
+function effTags(it){var e=stEd[it.id];return(e&&e.hasWeatherTags&&e.weatherTags&&e.weatherTags.length)?e.weatherTags:(it.weatherTags&&it.weatherTags.length?it.weatherTags:['none']);}
+function hasPending(it){return stKeep[it.id]!==undefined||!!stDel[it.id]||!!stEd[it.id];}
+function thumbSrc(it){if(!it)return '';if(it.thumbKey)return BASE+'/thumb/'+encodeURIComponent(it.thumbKey);return it.previewUrl||'';}
+function buildAlbums(){var map={};(lib.items||[]).forEach(function(it){if(stDel[it.id])return;var a=cleanTxt(effAlbum(it),48),k=normAlbKey(a);if(!k)return;if(!map[k])map[k]={key:k,label:a,count:0};map[k].count++;});return Object.keys(map).map(function(k){return map[k];}).sort(function(a,b){return a.label.localeCompare(b.label);});}
+function stageCounts(){var kp=0,uk=0,dl=0,ed=0;(lib.items||[]).forEach(function(it){if(stDel[it.id]){dl++;return;}if(stKeep[it.id]===true&&!it.locked)kp++;else if(stKeep[it.id]===false&&it.locked)uk++;if(stEd[it.id])ed++;});return{kp:kp,uk:uk,dl:dl,ed:ed,tot:kp+uk+dl+ed};}
+function renderFilters(){var opts=(lib.categoryOptions||[]).slice();var prevC=catF;catSel.innerHTML='';if(!opts.length){var o0=document.createElement('option');o0.value='all';o0.textContent='All Categories ('+(lib.items||[]).length+')';catSel.appendChild(o0);}else{opts.forEach(function(op){var o=document.createElement('option');o.value=op.value;o.textContent=op.label+' ('+op.count+')';catSel.appendChild(o);});}catF=opts.some(function(o){return o.value===prevC;})?prevC:'all';catSel.value=catF;
+var prevW=wF;wSel.innerHTML='';var wList=[['all','Weather: All']];if(lib.activeWeatherTag&&lib.activeWeatherTag!=='none'){wList.push(['matches-now','Matches Now ('+(W_LBL[lib.activeWeatherTag]||lib.activeWeatherTag)+')']);}W_OPTS.forEach(function(p){wList.push([p[0],'Weather: '+p[1]]);});wList.forEach(function(p){var o=document.createElement('option');o.value=p[0];o.textContent=p[1];wSel.appendChild(o);});wF=wList.some(function(p){return p[0]===prevW;})?prevW:'all';wSel.value=wF;
+var c=stageCounts();var sDefs=[['all','All'],['kept','Kept'],['unkept','Unkept'],['pending','Pending ('+c.tot+')']];stabs.innerHTML='';sDefs.forEach(function(d){var b=document.createElement('button');b.type='button';b.className='stab'+(statF===d[0]?' on':'');b.textContent=d[1];b.onclick=function(){statF=d[0];renderAll();};stabs.appendChild(b);});}
+function filteredItems(){var q=qF.toLowerCase().trim();return (lib.items||[]).filter(function(it){if(catF.indexOf('album:')===0){if(normAlbKey(effAlbum(it))!==catF.slice(6))return false;}else if(catF==='local-album'){if(it.sourceType!=='local-album')return false;}else if(catF==='custom-urls'){if(it.sourceType!=='custom-urls')return false;}else if(catF!=='all'){if(it.sourceType!=='curated'||it.category!==catF)return false;}var tgs=effTags(it);if(wF==='matches-now'){var aw=lib.activeWeatherTag;if(aw&&aw!=='none'&&tgs.indexOf(aw)<0&&tgs.indexOf('none')<0)return false;}else if(wF!=='all'){if(tgs.indexOf(wF)<0)return false;}if(statF==='kept'&&!effKept(it))return false;if(statF==='unkept'&&effKept(it))return false;if(statF==='pending'&&!hasPending(it))return false;if(q){var hay=(effTitle(it)+' '+effCreator(it)+' '+effAlbum(it)+' '+it.categoryLabel).toLowerCase();if(hay.indexOf(q)<0)return false;}return true;});}
+function updateBar(){var c=stageCounts();if(c.tot===0){bar.className='bar';return;}var parts=[];if(c.kp)parts.push(c.kp+' Keep');if(c.uk)parts.push(c.uk+' Unkeep');if(c.dl)parts.push(c.dl+' Delete');if(c.ed)parts.push(c.ed+' Edit');barT.textContent=c.tot+(c.tot===1?' change staged':' changes staged');barS.textContent=parts.join(' · ');bar.className='bar vis';}
+function renderGrid(){var list=filteredItems();hsub.textContent=(lib.items||[]).length+' loaded · '+list.length+' shown';grid.className='grid'+(compact2?' cols2':'');grid.innerHTML='';if(!list.length){var em=document.createElement('div');em.className='empty';em.textContent='No images match these filters.';grid.appendChild(em);return;}
+list.forEach(function(it){var card=document.createElement('div');var isDel=!!stDel[it.id],isEd=!!stEd[it.id],kept=effKept(it),chgKeep=stKeep[it.id]!==undefined;
+card.className='card'+(isDel?' c-del':isEd?' c-edit':kept?' c-keep':'');
+var th=document.createElement('div');th.className='thumb';
+var img=document.createElement('img');img.loading='lazy';img.referrerPolicy='no-referrer';img.alt=effTitle(it);
+var retry=0;img.onerror=function(){if(it.thumbKey&&retry<3){retry++;setTimeout(function(){img.src=thumbSrc(it)+'?t='+Date.now();},900);return;}img.style.display='none';var fb=document.createElement('div');fb.className='fb';fb.textContent='Preview unavailable';th.appendChild(fb);};img.src=thumbSrc(it);th.appendChild(img);
+if(it.isActive){var b1=document.createElement('span');b1.className='bdg act';b1.textContent='Active on TV';th.appendChild(b1);}
+if(isDel){var b2=document.createElement('span');b2.className='bdg dl';b2.textContent='Delete';th.appendChild(b2);}
+else if(isEd){var b3=document.createElement('span');b3.className='bdg ed';b3.textContent='Edited';th.appendChild(b3);}
+else if(kept){var b4=document.createElement('span');b4.className='bdg kp';b4.textContent='Kept';th.appendChild(b4);}
+else if(chgKeep&&!kept){var b5=document.createElement('span');b5.className='bdg uk';b5.textContent='Unkept';th.appendChild(b5);}
+var cb=document.createElement('div');cb.className='cbody';
+var tEl=document.createElement('div');tEl.className='ctit';tEl.textContent=effTitle(it);
+var alb=effAlbum(it),mParts=[it.categoryLabel];if(alb)mParts.push(alb);mParts.push(effCreator(it));
+var mEl=document.createElement('div');mEl.className='cmeta';mEl.textContent=mParts.join(' · ');
+var wEl=document.createElement('div');wEl.className='cwth';wEl.textContent='Weather: '+effTags(it).map(function(t){return W_LBL[t]||t;}).join(', ');
+cb.appendChild(tEl);cb.appendChild(mEl);cb.appendChild(wEl);
+var ca=document.createElement('div');ca.className='cact';
+var bK=document.createElement('button');bK.type='button';bK.className='abtn'+(kept&&!isDel?' keep-on':chgKeep&&!kept?' keep-un':'');bK.textContent=kept&&!isDel?'✓ Kept':(chgKeep&&!kept?'Unkeep':'Keep');
+bK.onclick=function(){delete stDel[it.id];var nextK=!kept;if(nextK===!!it.locked)delete stKeep[it.id];else stKeep[it.id]=nextK;renderAll();};
+var bD=document.createElement('button');bD.type='button';bD.className='abtn'+(isDel?' del-on':'');bD.textContent=isDel?'✓ Delete':'Delete';
+bD.onclick=function(){if(stDel[it.id]){delete stDel[it.id];}else{stDel[it.id]=true;delete stKeep[it.id];}renderAll();};
+var bE=document.createElement('button');bE.type='button';bE.className='abtn'+(isEd?' ed-on':'');bE.textContent=isEd?'✓ Edited':'Edit';
+bE.onclick=function(){openEditSheet(it.id);};
+ca.appendChild(bK);ca.appendChild(bD);ca.appendChild(bE);
+card.appendChild(th);card.appendChild(cb);card.appendChild(ca);grid.appendChild(card);});}
+function renderAll(){renderFilters();renderGrid();updateBar();}
+function openEditSheet(id){var it=getItem(id);if(!it)return;editingId=id;draftEd={title:effTitle(it),creator:effCreator(it),album:effAlbum(it),weatherTags:effTags(it).slice()};renderEditBody(it);edSh.className='sheet-bg open';}
+function closeEditSheet(){edSh.className='sheet-bg';editingId=null;draftEd=null;}
+function renderEditBody(it){edBody.innerHTML='';
+var row=document.createElement('div');row.className='rrow';row.style.borderBottom='none';var im=document.createElement('img');im.className='rth';im.style.width='84px';im.style.height='47px';im.referrerPolicy='no-referrer';im.src=thumbSrc(it);var tx=document.createElement('div');tx.className='rtxt';var s1=document.createElement('strong');s1.textContent=it.title;var s2=document.createElement('span');s2.textContent=it.categoryLabel+(it.isActive?' · Active on TV':'');tx.appendChild(s1);tx.appendChild(s2);row.appendChild(im);row.appendChild(tx);edBody.appendChild(row);
+if(it.editableMeta){
+var d1=document.createElement('div');d1.innerHTML='<label class="lbl" for="edT">Title</label><input id="edT" class="fld" maxlength="80">';var iT=d1.querySelector('input');iT.value=draftEd.title;iT.oninput=function(){draftEd.title=iT.value;};edBody.appendChild(d1);
+var d2=document.createElement('div');d2.innerHTML='<label class="lbl" for="edC">Author</label><input id="edC" class="fld" maxlength="64">';var iC=d2.querySelector('input');iC.value=draftEd.creator;iC.oninput=function(){draftEd.creator=iC.value;};edBody.appendChild(d2);
+var d3=document.createElement('div');d3.innerHTML='<label class="lbl" for="edA">Album (optional)</label><input id="edA" class="fld" maxlength="48" placeholder="e.g. Autumn, Holiday">';var iA=d3.querySelector('input');iA.value=draftEd.album;iA.oninput=function(){draftEd.album=iA.value;renderChips();};
+var chWrap=document.createElement('div');chWrap.className='chips';d3.appendChild(chWrap);edBody.appendChild(d3);
+function renderChips(){chWrap.innerHTML='';var albs=buildAlbums();if(cleanTxt(draftEd.album,48)){var cb=document.createElement('button');cb.type='button';cb.className='chip';cb.textContent='Clear Album';cb.onclick=function(){draftEd.album='';iA.value='';renderChips();};chWrap.appendChild(cb);}albs.forEach(function(a){var act=normAlbKey(draftEd.album)===a.key;var b=document.createElement('button');b.type='button';b.className='chip'+(act?' on':'');b.textContent=a.label+' ('+a.count+')';b.onclick=function(){draftEd.album=act?'':a.label;iA.value=draftEd.album;renderChips();};chWrap.appendChild(b);});}renderChips();
+}else{var nt=document.createElement('div');nt.className='ssec';nt.style.fontSize='12px';nt.style.color='rgba(248,250,252,.72)';nt.textContent='Archive items keep their built-in title and author. You can customize Weather Mood tags below.';edBody.appendChild(nt);}
+var d4=document.createElement('div');var l4=document.createElement('span');l4.className='lbl';l4.textContent='Weather Mood Tags';d4.appendChild(l4);var tWrap=document.createElement('div');tWrap.className='chips';d4.appendChild(tWrap);edBody.appendChild(d4);
+function renderWChips(){tWrap.innerHTML='';W_OPTS.forEach(function(o){var on=draftEd.weatherTags.indexOf(o[0])>=0;var b=document.createElement('button');b.type='button';b.className='chip'+(on?' on':'');b.textContent=(on?'✓ ':'')+o[1];b.onclick=function(){if(o[0]==='none'){draftEd.weatherTags=['none'];}else{var arr=draftEd.weatherTags.filter(function(x){return x!=='none';});var ix=arr.indexOf(o[0]);if(ix>=0)arr.splice(ix,1);else arr.push(o[0]);draftEd.weatherTags=arr.length?arr:['none'];}renderWChips();};tWrap.appendChild(b);});}renderWChips();
+edReset.style.display=stEd[it.id]?'inline-block':'none';}
+edReset.onclick=function(){if(!editingId)return;delete stEd[editingId];closeEditSheet();renderAll();};
+edSave.onclick=function(){if(!editingId||!draftEd)return;var it=getItem(editingId);if(!it){closeEditSheet();return;}var out={id:it.id},changed=false;
+if(it.editableMeta){var nt=cleanTxt(draftEd.title,80)||(it.sourceType==='local-album'?'Local Album Photo':'Custom Backdrop'),nc=cleanTxt(draftEd.creator,64)||(it.sourceType==='local-album'?'Device Album':'Web Image'),na=cleanTxt(draftEd.album,48);
+if(nt!==it.title){out.hasTitle=true;out.title=nt;changed=true;}if(nc!==it.creator){out.hasCreator=true;out.creator=nc;changed=true;}if(na!==(it.album||'')){out.hasAlbum=true;out.album=na;changed=true;}}
+var origT=(it.weatherTags&&it.weatherTags.length?it.weatherTags:['none']).slice().sort().join(','),newT=draftEd.weatherTags.slice().sort().join(',');
+if(origT!==newT){out.hasWeatherTags=true;out.weatherTags=draftEd.weatherTags.slice();changed=true;}
+if(changed)stEd[it.id]=out;else delete stEd[it.id];closeEditSheet();renderAll();};
+document.getElementById('edX').onclick=closeEditSheet;
+edSh.onclick=function(e){if(e.target===edSh)closeEditSheet();};
+function openReview(){renderReviewBody();revSh.className='sheet-bg open';}
+function closeReview(){if(applying)return;revSh.className='sheet-bg';}
+function renderReviewBody(){revBody.innerHTML='';var keeps=[],unkeeps=[],dels=[],eds=[];(lib.items||[]).forEach(function(it){if(stDel[it.id]){dels.push(it);return;}if(stKeep[it.id]===true&&!it.locked)keeps.push(it);else if(stKeep[it.id]===false&&it.locked)unkeeps.push(it);if(stEd[it.id])eds.push({it:it,ed:stEd[it.id]});});
+function addSec(title,rows,makeSub,onUndo){if(!rows.length)return;var sc=document.createElement('div');sc.className='ssec';var h=document.createElement('h3');h.textContent=title+' ('+rows.length+')';sc.appendChild(h);rows.forEach(function(r){var it=r.it||r;var rw=document.createElement('div');rw.className='rrow';var im=document.createElement('img');im.className='rth';im.referrerPolicy='no-referrer';im.src=thumbSrc(it);var tx=document.createElement('div');tx.className='rtxt';var s1=document.createElement('strong');s1.textContent=it.title;var s2=document.createElement('span');s2.textContent=makeSub(r);tx.appendChild(s1);tx.appendChild(s2);var ub=document.createElement('button');ub.type='button';ub.className='ibtn';ub.textContent='Undo';ub.onclick=function(){onUndo(it);renderAll();if(stageCounts().tot===0)closeReview();else renderReviewBody();};rw.appendChild(im);rw.appendChild(tx);rw.appendChild(ub);sc.appendChild(rw);});revBody.appendChild(sc);}
+addSec('Delete Queue',dels,function(it){return it.isActive?'Currently shown on TV · TV will switch automatically':it.categoryLabel;},function(it){delete stDel[it.id];});
+addSec('Mark Keep',keeps,function(it){return 'Protect from purge · '+it.categoryLabel;},function(it){delete stKeep[it.id];});
+addSec('Remove Keep',unkeeps,function(it){return it.categoryLabel;},function(it){delete stKeep[it.id];});
+addSec('Edited Details',eds,function(r){var p=[],e=r.ed;if(e.hasAlbum)p.push('Album: '+(e.album||'Untagged'));if(e.hasWeatherTags)p.push('Weather: '+e.weatherTags.map(function(t){return W_LBL[t]||t;}).join(', '));if(e.hasTitle)p.push('Title updated');if(e.hasCreator)p.push('Author updated');return p.join(' · ');},function(it){delete stEd[it.id];});
+if(!revBody.children.length){var em=document.createElement('div');em.className='empty';em.textContent='No changes staged.';revBody.appendChild(em);}}
+document.getElementById('revX').onclick=closeReview;
+document.getElementById('revBack').onclick=closeReview;
+revSh.onclick=function(e){if(e.target===revSh)closeReview();};
+document.getElementById('bRev').onclick=openReview;
+document.getElementById('bClr').onclick=function(){stKeep={};stDel={};stEd={};renderAll();};
+bView.onclick=function(){compact2=!compact2;bView.textContent=compact2?'2-Up':'1-Up';bView.className='ibtn'+(compact2?' on':'');renderGrid();};
+bFlt.onclick=function(){fltOpen=!fltOpen;fltBox.className='flt'+(fltOpen?'':' hid');bFlt.className='ibtn'+(fltOpen?' on':'');};
+catSel.onchange=function(){catF=catSel.value;renderAll();};
+wSel.onchange=function(){wF=wSel.value;renderAll();};
+qInp.oninput=function(){qF=qInp.value||'';qClr.style.display=qF?'inline-flex':'none';renderGrid();};
+qClr.onclick=function(){qF='';qInp.value='';qClr.style.display='none';renderGrid();};
+function applyState(nextSt){lib=nextSt||lib;if(!initApplied){initApplied=true;catF=lib.initialCategoryFilter||'all';wF=lib.initialWeatherFilter||'all';}renderAll();}
+function fetchState(){return fetch(BASE+'/state.json',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status===403||r.status===404||r.status===410?'closed':'net');return r.json();}).then(function(s){applyState(s);return s;});}
+bRef.onclick=function(){bRef.textContent='...';fetchState().then(function(){bRef.textContent='Sync';showMsg('Library synced with TV.','ok');}).catch(function(er){bRef.textContent='Sync';showMsg(er.message==='closed'?'TV dialog closed. Scan a new QR code on your TV if needed.':'Could not reach TV. Check Wi-Fi.','err');});};
+revGo.onclick=function(){if(applying)return;var keepIds=[],unkeepIds=[],deleteIds=[],edits=[];
+Object.keys(stDel).forEach(function(id){if(stDel[id])deleteIds.push(id);});
+Object.keys(stKeep).forEach(function(id){if(stDel[id])return;if(stKeep[id]===true)keepIds.push(id);else if(stKeep[id]===false)unkeepIds.push(id);});
+Object.keys(stEd).forEach(function(id){if(!stDel[id]&&stEd[id])edits.push(stEd[id]);});
+var totalN=keepIds.length+unkeepIds.length+deleteIds.length+edits.length;if(!totalN)return;
+applying=true;revGo.disabled=true;revGo.textContent='Applying to TV...';
+fetch(BASE+'/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keepIds:keepIds,unkeepIds:unkeepIds,deleteIds:deleteIds,edits:edits})})
+.then(function(r){return r.json().then(function(d){return{ok:r.ok,status:r.status,d:d};});})
+.then(function(res){if(!res.ok||!res.d||!res.d.ok){throw new Error((res.d&&res.d.error)||(res.status===403||res.status===410?'TV session closed.':'Apply failed.'));}
+if(res.d.synced&&res.d.state){return res.d.state;}
+var seq=res.d.batchSeq||0,tries=0;
+return new Promise(function(resolve){function poll(){tries++;fetchState().then(function(s){if((s&&s.ackBatchSeq>=seq)||tries>=12){resolve(s);}else{setTimeout(poll,350);}}).catch(function(){resolve(null);});}setTimeout(poll,300);});})
+.then(function(fresh){stKeep={};stDel={};stEd={};applying=false;revGo.disabled=false;revGo.textContent='Apply to TV';if(fresh)applyState(fresh);closeReview();showMsg('Applied '+totalN+(totalN===1?' change':' changes')+' to your TV! Ready for more edits.','ok');})
+.catch(function(err){applying=false;revGo.disabled=false;revGo.textContent='Apply to TV';showMsg(err&&err.message?err.message:'Could not reach TV. Your changes are still saved here — retry when ready.','err');});};
+fetchState().catch(function(){hsub.textContent='Could not load TV library.';showMsg('Could not connect to TV. Check that your phone is on the same Wi-Fi.','err');});
+</script>
+</body>
+</html>

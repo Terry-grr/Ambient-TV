@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="148dp"
+    android:height="148dp"
+    android:viewportWidth="350"
+    android:viewportHeight="350">
+    <group
+        android:translateX="-90"
+        android:translateY="-78">
+{{LOGO_SHAPES_XML}}
+    </group>
+</vector>

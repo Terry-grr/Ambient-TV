@@ -1,0 +1,10 @@
+{
+  "name": "TV Launcher",
+  "description": "Minimalist Google TV launcher with translucent selection, custom local album backgrounds, ambient QR attribution, live 4-hour weather warnings, and GitHub Actions APK packaging.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

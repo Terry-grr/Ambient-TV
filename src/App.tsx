@@ -1,0 +1,3987 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Settings,
+} from 'lucide-react';
+import {
+  CURATED_WALLPAPERS,
+  DEFAULT_APPS,
+  DEFAULT_MANUAL_CITY,
+  DEFAULT_SETTINGS,
+  DEFAULT_SLIDESHOW_POOLS,
+  DEFAULT_TV_INPUTS,
+  SLIDESHOW_POOL_LABELS,
+} from './data/defaults';
+import {
+  AnimationQuality,
+  AppItem,
+  BluetoothDevice,
+  CuratedCategory,
+  LauncherScreen,
+  LauncherSettings,
+  ManualCityOption,
+  ModalOverlay,
+  SlideshowPoolKey,
+  TvInputDevice,
+  WallpaperItem,
+  WeatherState,
+  WeatherTag,
+  WifiStatusSnapshot,
+} from './types/launcher';
+import {
+  clearLocalAlbumPhotos,
+  deletePolyHavenCrop,
+  ensurePolyHavenCropResolved,
+  getAlbumPoolKey,
+  hydratePolyHavenCrops,
+  loadLocalAlbumWallpapers,
+  LocalAlbumUploadMeta,
+  normalizeAlbumName,
+  releaseUnusedFullResUrls,
+  removeLocalAlbumPhoto,
+  resolveWallpaperDisplayUrl,
+  sanitizeWallpaperText,
+  saveLocalAlbumFiles,
+  setFullResLruLimit,
+  updateLocalAlbumMetadata,
+} from './utils/albumStorage';
+import { resolveScaledRuntimeProfile } from './utils/deviceTier';
+import {
+  getActiveDialog,
+  getDialogFocusables,
+  getDialogFocusedElement,
+  moveDialogFocus,
+  setDialogFocusedElement,
+} from './utils/tvDialogFocus';
+import {
+  fetchFourHourForecast,
+  mapWeatherToTag,
+  resolveDeviceLocation,
+} from './services/weatherService';
+import {
+  clearDeviceImageCaches,
+  ensureSeedCatalogLoaded,
+  filterWallpapersByWeather,
+  getEffectiveWeatherTags,
+  getPurgedRemoteCatalogItems,
+  isBuiltinCuratedWallpaperId,
+  loadMergedCuratedCatalog,
+  purgeRemoteCatalogItems,
+  refreshOpenArchiveCatalog,
+  removePurgedRemoteCatalogItems,
+  restoreSelectedRemoteCatalogItems,
+  toggleItemWeatherTag,
+} from './services/wallpaperCatalogService';
+import {
+  getNativeBluetoothState,
+  getNativeTvInputs,
+  getNativeWifiStatus,
+  openAndroidBluetoothSettings,
+  openAndroidInputSettings,
+  openAndroidSystemSettings,
+  openAndroidWifiSettings,
+  QrManageApplyPayload,
+  requestNativeBluetoothPermission,
+  requestNativeWifiPermission,
+  setNativeKeepScreenOn,
+  switchNativeTvInput,
+  toggleNativeBluetooth,
+} from './services/systemSettings';
+import {
+  consumeBootTransientOverlayReset,
+  getDiagnosticAlbumTab,
+  recordDiagnosticEvent,
+  setDiagnosticsMemoryEnabled,
+  startForegroundFrameMonitor,
+  syncDiagnosticsEnabledToPlatform,
+} from './services/diagnosticsLog';
+import {
+  activateTextInputEdit,
+  armTextInputBorderOnly,
+  isActivelyEditingTextElement,
+  isTextInputElement,
+  syncTextInputPassthrough,
+  unlockTextInputOnPointerDown,
+} from './utils/tvTextInput';
+import {
+  fetchNativeInstalledApps,
+  isNativeAndroidPlatform,
+  launchNativeApp,
+  openNativeAppDetails,
+  uninstallNativeApp,
+} from './services/nativeApps';
+import {
+  isSafeHttpUrl,
+  normalizeSafeHttpsFeedUrl,
+  parseGithubRepoSlug,
+  sanitizeWallpaperImageUrl,
+} from './utils/urlValidation';
+import {
+  extractPolyHavenSlug,
+  isPolyHavenCropRef,
+  isPolyHavenSphereRenderUrl,
+  isPolyHavenTonemappedUrl,
+  makePolyHavenCropRef,
+  parsePolyHavenCropSlug,
+} from './utils/equirectCrop';
+import { BackdropCanvas } from './components/BackdropCanvas';
+import { FerrofluidAura } from './components/FerrofluidAura';
+import { AppTile } from './components/AppTile';
+import { LauncherClock } from './components/LauncherClock';
+import { WeatherWidget } from './components/WeatherWidget';
+import { AmbientView } from './components/AmbientView';
+import {
+  QuickSettingsDrawer,
+  QuickSettingsHandle,
+} from './components/QuickSettingsDrawer';
+import { AppsDrawer } from './components/AppsDrawer';
+import { TouchRemote } from './components/TouchRemote';
+import {
+  AppActionHandle,
+  AppActionModal,
+  SystemAppInfoHandle,
+  SystemAppInfoModal,
+} from './components/AppActionAndInfoModals';
+import {
+  AlbumPickerHandle,
+  AlbumPickerModal,
+  QrDetailModal,
+} from './components/AlbumAndWeatherModals';
+import { WeatherDrawer, WeatherDrawerFocus } from './components/WeatherDrawer';
+import {
+  FullSettingsHandle,
+  FullSettingsModal,
+} from './components/FullSettingsModal';
+import {
+  WifiShareQrHandle,
+  WifiShareQrModal,
+} from './components/WifiShareQrModal';
+
+const STORAGE_KEYS = {
+  apps: 'ambient_tv_apps_v1',
+  packageOrder: 'ambient_tv_package_order_v1',
+  settings: 'ambient_tv_settings_v1',
+  customUrls: 'ambient_tv_custom_urls_v1',
+  activeWallpaperId: 'ambient_tv_active_wallpaper_v1',
+  activeWallpaperSnapshot: 'ambient_tv_active_wallpaper_snapshot_v1',
+  weatherPrefs: 'ambient_tv_weather_prefs_v1',
+};
+
+function getInitialWeatherDrawerFocus(weather: {
+  activeAlerts: unknown[];
+  hourly24Hours: unknown[];
+  daily7Days: unknown[];
+}): WeatherDrawerFocus {
+  if (weather.activeAlerts.length > 0) return { section: 'alert', index: 0 };
+  if (weather.hourly24Hours.length > 0) return { section: 'hourly', index: 0 };
+  if (weather.daily7Days.length > 0) return { section: 'daily', index: 0 };
+  return { section: 'controls', index: 0 };
+}
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function shuffleIds(ids: string[], avoidFirstId?: string): string[] {
+  const arr = [...ids];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  if (arr.length > 1 && avoidFirstId && arr[0] === avoidFirstId) {
+    const swapIdx = 1 + Math.floor(Math.random() * (arr.length - 1));
+    [arr[0], arr[swapIdx]] = [arr[swapIdx], arr[0]];
+  }
+  return arr;
+}
+
+export default function App() {
+  // Core launcher screen & focus state
+  const [screen, setScreen] = useState<LauncherScreen>('default');
+  const [modal, setModal] = useState<ModalOverlay>(null);
+  const [homeFocusIndex, setHomeFocusIndex] = useState<number>(0); // Defaults to App 1
+  const [drawerFocusIndex, setDrawerFocusIndex] = useState<number>(0);
+  const [qsFocusIndex, setQsFocusIndex] = useState<number | null>(0);
+  const quickSettingsRef = useRef<QuickSettingsHandle | null>(null);
+  const fullSettingsRef = useRef<FullSettingsHandle | null>(null);
+  const albumPickerRef = useRef<AlbumPickerHandle | null>(null);
+  const appActionRef = useRef<AppActionHandle | null>(null);
+  const systemAppInfoRef = useRef<SystemAppInfoHandle | null>(null);
+  const wifiQrRef = useRef<WifiShareQrHandle | null>(null);
+  const [touchRemoteSuppressed, setTouchRemoteSuppressed] = useState<boolean>(false);
+  const [weatherFocus, setWeatherFocus] = useState<WeatherDrawerFocus>({
+    section: 'hourly',
+    index: 0,
+  });
+  const [weatherActivateSignal, setWeatherActivateSignal] = useState<number>(0);
+  const [ambientRevealSignal, setAmbientRevealSignal] = useState<number>(0);
+  const [movingAppId, setMovingAppId] = useState<string | null>(null);
+  const [btPermissionRequired, setBtPermissionRequired] = useState<boolean>(false);
+  const [btLoading, setBtLoading] = useState<boolean>(false);
+  const btRefreshInFlightRef = useRef(false);
+  const [nativeWifiStatus, setNativeWifiStatus] = useState<WifiStatusSnapshot | null>(null);
+  const [wifiLoading, setWifiLoading] = useState<boolean>(false);
+  const wifiRefreshInFlightRef = useRef(false);
+  const [inputsLoading, setInputsLoading] = useState<boolean>(false);
+  const inputsRefreshInFlightRef = useRef(false);
+
+  const isNativeAndroid = isNativeAndroidPlatform();
+  const [webviewVisible, setWebviewVisible] = useState<boolean>(
+    () => typeof window === 'undefined' || !window.AmbientHomeGuard
+  );
+  const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible'
+  );
+  const [tvInputs, setTvInputs] = useState<TvInputDevice[]>(() =>
+    isNativeAndroid ? [] : DEFAULT_TV_INPUTS
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncVisibility = () => {
+      setIsPageVisible(document.visibilityState === 'visible');
+    };
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => document.removeEventListener('visibilitychange', syncVisibility);
+  }, []);
+
+  useEffect(() => {
+    window.__notifyAmbientTvReady__?.();
+    if (!window.AmbientHomeGuard) {
+      setWebviewVisible(true);
+      return;
+    }
+    const handleVisible = () => {
+      document.documentElement.classList.remove('tv-launching');
+      setWebviewVisible(true);
+    };
+    window.addEventListener('tv-webview-visible', handleVisible);
+    const safetyTimer = window.setTimeout(handleVisible, 1200);
+    return () => {
+      window.removeEventListener('tv-webview-visible', handleVisible);
+      window.clearTimeout(safetyTimer);
+    };
+  }, []);
+
+  // Apps & Settings persisted locally (web preview uses DEFAULT_APPS; Android TV loads real apps)
+  const [apps, setApps] = useState<AppItem[]>(() =>
+    isNativeAndroid
+      ? []
+      : readJsonStorage<AppItem[]>(STORAGE_KEYS.apps, DEFAULT_APPS)
+  );
+  const [nativeAppsError, setNativeAppsError] = useState<string | null>(null);
+  const [nativeAppsLoading, setNativeAppsLoading] = useState<boolean>(false);
+  const nativeRefreshInFlightRef = useRef(false);
+  const [settings, setSettings] = useState<LauncherSettings>(() => {
+    const stored = readJsonStorage<Partial<LauncherSettings>>(STORAGE_KEYS.settings, {});
+    const rawCustomAlbumPools =
+      stored.customAlbumPools &&
+      typeof stored.customAlbumPools === 'object' &&
+      !Array.isArray(stored.customAlbumPools)
+        ? stored.customAlbumPools
+        : {};
+    const customAlbumPools: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(rawCustomAlbumPools)) {
+      const cleanKey = getAlbumPoolKey(k);
+      if (cleanKey && typeof v === 'boolean') {
+        customAlbumPools[cleanKey] = v;
+      }
+    }
+    const rawSavedWifi =
+      stored.savedWifiPasswords &&
+      typeof stored.savedWifiPasswords === 'object' &&
+      !Array.isArray(stored.savedWifiPasswords)
+        ? stored.savedWifiPasswords
+        : {};
+    const savedWifiPasswords: Record<string, string> = {};
+    for (const [ssidKey, passVal] of Object.entries(rawSavedWifi)) {
+      if (ssidKey.trim() && typeof passVal === 'string') {
+        savedWifiPasswords[ssidKey.trim()] = passVal;
+      }
+    }
+    const animationQuality: AnimationQuality =
+      stored.animationQuality === 'basic' ||
+      stored.animationQuality === 'smooth' ||
+      stored.animationQuality === 'polished' ||
+      stored.animationQuality === 'fluid' ||
+      stored.animationQuality === 'spotlight'
+        ? stored.animationQuality
+        : DEFAULT_SETTINGS.animationQuality;
+
+    const slideshowIntervalSec =
+      typeof stored.slideshowIntervalSec === 'number' &&
+      Number.isFinite(stored.slideshowIntervalSec)
+        ? stored.slideshowIntervalSec <= 0
+          ? 0
+          : Math.round(stored.slideshowIntervalSec)
+        : DEFAULT_SETTINGS.slideshowIntervalSec;
+    const autoStartAmbientMode =
+      typeof stored.autoStartAmbientMode === 'boolean'
+        ? stored.autoStartAmbientMode
+        : DEFAULT_SETTINGS.autoStartAmbientMode;
+    const preventStockAmbientMode =
+      typeof stored.preventStockAmbientMode === 'boolean'
+        ? stored.preventStockAmbientMode
+        : DEFAULT_SETTINGS.preventStockAmbientMode;
+    const troubleshootingLogEnabled =
+      typeof stored.troubleshootingLogEnabled === 'boolean'
+        ? stored.troubleshootingLogEnabled
+        : DEFAULT_SETTINGS.troubleshootingLogEnabled;
+    const ambientInactivitySec =
+      typeof stored.ambientInactivitySec === 'number' &&
+      Number.isFinite(stored.ambientInactivitySec)
+        ? Math.min(86400, Math.max(10, Math.round(stored.ambientInactivitySec)))
+        : DEFAULT_SETTINGS.ambientInactivitySec;
+    const ambientSlideshowIntervalSec =
+      typeof stored.ambientSlideshowIntervalSec === 'number' &&
+      Number.isFinite(stored.ambientSlideshowIntervalSec)
+        ? Math.max(0, Math.round(stored.ambientSlideshowIntervalSec))
+        : DEFAULT_SETTINGS.ambientSlideshowIntervalSec;
+    const ambientUiHideSec =
+      typeof stored.ambientUiHideSec === 'number' &&
+      Number.isFinite(stored.ambientUiHideSec)
+        ? Math.min(3600, Math.max(1, Math.round(stored.ambientUiHideSec)))
+        : DEFAULT_SETTINGS.ambientUiHideSec;
+    const pinnedWallpaperId =
+      typeof stored.pinnedWallpaperId === 'string' && stored.pinnedWallpaperId.trim()
+        ? stored.pinnedWallpaperId
+        : null;
+
+    return {
+      ...DEFAULT_SETTINGS,
+      ...stored,
+      animationQuality,
+      slideshowIntervalSec,
+      pinnedWallpaperId,
+      autoStartAmbientMode,
+      preventStockAmbientMode,
+      troubleshootingLogEnabled,
+      ambientInactivitySec,
+      ambientSlideshowIntervalSec,
+      ambientUiHideSec,
+      savedWifiPasswords,
+      slideshowPools: {
+        ...DEFAULT_SLIDESHOW_POOLS,
+        ...(stored.slideshowPools ?? {}),
+      },
+      customAlbumPools,
+      wallpaperWeatherTags: stored.wallpaperWeatherTags ?? {},
+      hiddenWallpaperIds: Array.isArray(stored.hiddenWallpaperIds)
+        ? stored.hiddenWallpaperIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      dismissedRestoreIds: Array.isArray(stored.dismissedRestoreIds)
+        ? stored.dismissedRestoreIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      lockedWallpaperIds: Array.isArray(stored.lockedWallpaperIds)
+        ? stored.lockedWallpaperIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      publicReleaseRepo:
+        typeof stored.publicReleaseRepo === 'string' &&
+        parseGithubRepoSlug(stored.publicReleaseRepo)
+          ? parseGithubRepoSlug(stored.publicReleaseRepo)!
+          : DEFAULT_SETTINGS.publicReleaseRepo,
+      customCapFeedUrl:
+        typeof stored.customCapFeedUrl === 'string' &&
+        normalizeSafeHttpsFeedUrl(stored.customCapFeedUrl)
+          ? normalizeSafeHttpsFeedUrl(stored.customCapFeedUrl)!
+          : '',
+    };
+  });
+
+  const animationQuality: AnimationQuality = settings.animationQuality ?? 'smooth';
+  const useLiteMode =
+    animationQuality === 'basic' ||
+    (isNativeAndroid &&
+      animationQuality !== 'polished' &&
+      animationQuality !== 'fluid' &&
+      animationQuality !== 'spotlight');
+
+  const runtimeProfile = useMemo(
+    () => resolveScaledRuntimeProfile(animationQuality, isNativeAndroid),
+    [animationQuality, isNativeAndroid]
+  );
+
+  const runtimeProfileRef = useRef(runtimeProfile);
+  runtimeProfileRef.current = runtimeProfile;
+
+  useEffect(() => {
+    setFullResLruLimit(runtimeProfile.fullResLruLimit);
+  }, [runtimeProfile.fullResLruLimit]);
+
+  useEffect(() => {
+    setDiagnosticsMemoryEnabled(Boolean(settings.troubleshootingLogEnabled));
+    void syncDiagnosticsEnabledToPlatform(Boolean(settings.troubleshootingLogEnabled));
+  }, [settings.troubleshootingLogEnabled]);
+
+  useEffect(() => {
+    const recoveredFromFreeze = consumeBootTransientOverlayReset();
+    if (recoveredFromFreeze) {
+      setModal(null);
+      setMovingAppId(null);
+      setScreen('default');
+      recordDiagnosticEvent(
+        'info',
+        'ui',
+        'freeze_recovered_home',
+        { tier: runtimeProfileRef.current.tier },
+        true
+      );
+    } else {
+      recordDiagnosticEvent('info', 'ui', 'app_mounted', {
+        tier: runtimeProfileRef.current.tier,
+        native: isNativeAndroid,
+      });
+    }
+  }, [isNativeAndroid]);
+
+  useEffect(() => {
+    const interactive = Boolean(
+      modal ||
+        movingAppId ||
+        screen === 'weather' ||
+        screen === 'apps-drawer' ||
+        screen === 'quick-settings'
+    );
+    try {
+      window.AmbientHomeGuard?.setUiActivityActive?.(interactive);
+    } catch {
+      // Ignore native bridge call errors
+    }
+  }, [modal, movingAppId, screen]);
+
+  const prevScreenLogRef = useRef<LauncherScreen>(screen);
+  useEffect(() => {
+    if (prevScreenLogRef.current === screen) return;
+    prevScreenLogRef.current = screen;
+    recordDiagnosticEvent('info', 'ui', 'screen_view', { screen });
+  }, [screen]);
+
+  const prevModalSigRef = useRef<string>('none');
+  useEffect(() => {
+    const sig = !modal
+      ? 'none'
+      : modal.type === 'full-settings'
+      ? `full-settings:${modal.tab}`
+      : modal.type;
+    if (prevModalSigRef.current === sig) return;
+    prevModalSigRef.current = sig;
+    if (!modal) {
+      recordDiagnosticEvent('info', 'ui', 'modal_close');
+    } else {
+      recordDiagnosticEvent('info', 'ui', 'modal_open', {
+        modal: modal.type,
+        ...(modal.type === 'full-settings' ? { tab: modal.tab } : {}),
+      });
+    }
+  }, [modal]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('tv-anim-basic', animationQuality === 'basic');
+    root.classList.toggle('tv-perf', useLiteMode);
+    return () => {
+      root.classList.remove('tv-anim-basic');
+      root.classList.remove('tv-perf');
+    };
+  }, [animationQuality, useLiteMode]);
+
+  useEffect(() => {
+    document.documentElement.dataset.auraIntensity = settings.ferrofluidIntensity;
+  }, [settings.ferrofluidIntensity]);
+
+  // Wallpapers & Albums
+  const [curatedWallpapers, setCuratedWallpapers] = useState<WallpaperItem[]>(() =>
+    loadMergedCuratedCatalog()
+  );
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+  const [purgedRemoteItems, setPurgedRemoteItems] = useState<WallpaperItem[]>(() =>
+    getPurgedRemoteCatalogItems()
+  );
+  const [localWallpapers, setLocalWallpapers] = useState<WallpaperItem[]>([]);
+  const [customUrlWallpapers, setCustomUrlWallpapers] = useState<WallpaperItem[]>(() =>
+    readJsonStorage<WallpaperItem[]>(STORAGE_KEYS.customUrls, []).filter((item) => {
+      if (!item?.id || !item?.imageUrl) return false;
+      if (isPolyHavenSphereRenderUrl(item.imageUrl)) return false;
+      const safeImg = sanitizeWallpaperImageUrl(item.imageUrl);
+      if (!safeImg) return false;
+      item.imageUrl = safeImg;
+      item.sourceUrl = isSafeHttpUrl(item.sourceUrl)
+        ? item.sourceUrl
+        : isSafeHttpUrl(safeImg)
+        ? safeImg
+        : '';
+      const cleanAlbum = normalizeAlbumName(item.album);
+      if (cleanAlbum) {
+        item.album = cleanAlbum;
+      } else {
+        delete item.album;
+      }
+      return true;
+    })
+  );
+  const [activeWallpaperSnapshot] = useState<WallpaperItem | null>(() => {
+    const snap = readJsonStorage<WallpaperItem | null>(
+      STORAGE_KEYS.activeWallpaperSnapshot,
+      null
+    );
+    if (!snap?.id || !snap?.imageUrl) return null;
+    if (isPolyHavenSphereRenderUrl(snap.imageUrl)) return null;
+    return snap;
+  });
+  const [activeWallpaperId, setActiveWallpaperId] = useState<string>(() => {
+    const stored = readJsonStorage<string | null>(STORAGE_KEYS.activeWallpaperId, null);
+    if (stored) return stored;
+    const randIdx = Math.floor(Math.random() * CURATED_WALLPAPERS.length);
+    return CURATED_WALLPAPERS[randIdx]?.id ?? CURATED_WALLPAPERS[0].id;
+  });
+  const [brokenImageIds, setBrokenImageIds] = useState<Record<string, boolean>>({});
+
+  // Load seed catalog chunk, local album metadata/thumbs, and cropped panorama index after first paint
+  useEffect(() => {
+    let active = true;
+    void loadLocalAlbumWallpapers().then((loaded) => {
+      if (active) setLocalWallpapers(loaded);
+    });
+    void Promise.all([ensureSeedCatalogLoaded(), hydratePolyHavenCrops()]).then(
+      async ([mergedSeedCatalog]) => {
+        if (!active) return;
+        setCuratedWallpapers(mergedSeedCatalog);
+        setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+        const missingSlugs: string[] = [];
+        const seen = new Set<string>();
+        for (const item of [...mergedSeedCatalog, ...customUrlWallpapers]) {
+          if (
+            isPolyHavenCropRef(item.imageUrl) &&
+            !resolveWallpaperDisplayUrl(item.imageUrl)
+          ) {
+            const slug = parsePolyHavenCropSlug(item.imageUrl);
+            if (slug && !seen.has(slug)) {
+              seen.add(slug);
+              missingSlugs.push(slug);
+            }
+          }
+        }
+        for (const slug of missingSlugs.slice(0, 4)) {
+          if (!active) break;
+          await ensurePolyHavenCropResolved(slug);
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const hiddenWallpaperSet = useMemo(
+    () => new Set(settings.hiddenWallpaperIds),
+    [settings.hiddenWallpaperIds]
+  );
+
+  const visibleCuratedWallpapers = useMemo(
+    () => curatedWallpapers.filter((w) => !hiddenWallpaperSet.has(w.id)),
+    [curatedWallpapers, hiddenWallpaperSet]
+  );
+
+  const allWallpapers = useMemo(
+    () => [...visibleCuratedWallpapers, ...localWallpapers, ...customUrlWallpapers],
+    [visibleCuratedWallpapers, localWallpapers, customUrlWallpapers]
+  );
+
+  const restorableWallpapers = useMemo(() => {
+    const dismissedSet = new Set(settings.dismissedRestoreIds ?? []);
+    const hiddenBuiltin = curatedWallpapers.filter(
+      (w) => hiddenWallpaperSet.has(w.id) && !dismissedSet.has(w.id)
+    );
+    const seen = new Set(hiddenBuiltin.map((w) => w.id));
+    const merged = [...hiddenBuiltin];
+    for (const item of purgedRemoteItems) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [
+    curatedWallpapers,
+    hiddenWallpaperSet,
+    settings.dismissedRestoreIds,
+    purgedRemoteItems,
+  ]);
+
+  const handleRefreshCatalog = useCallback(
+    async (category?: CuratedCategory) => {
+      setRefreshingCatalog(true);
+      try {
+        const updated = await refreshOpenArchiveCatalog(
+          category,
+          runtimeProfile.catalogRefreshDelayMs
+        );
+        setCuratedWallpapers(updated);
+        setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+      } catch (err) {
+        recordDiagnosticEvent('warn', 'wallpaper', 'catalog_error', {
+          category: category ?? 'all',
+          message: err instanceof Error ? err.message : 'refresh_failed',
+        });
+        throw err;
+      } finally {
+        setRefreshingCatalog(false);
+      }
+    },
+    [runtimeProfile.catalogRefreshDelayMs]
+  );
+
+  const handleToggleImageWeatherTag = useCallback(
+    (wallpaperId: string, clickedTag: WeatherTag) => {
+      const item = allWallpapers.find((w) => w.id === wallpaperId);
+      if (!item) return;
+      setSettings((s) => {
+        const current = getEffectiveWeatherTags(item, s.wallpaperWeatherTags);
+        const next = toggleItemWeatherTag(current, clickedTag);
+        return {
+          ...s,
+          wallpaperWeatherTags: {
+            ...s.wallpaperWeatherTags,
+            [wallpaperId]: next,
+          },
+        };
+      });
+    },
+    [allWallpapers]
+  );
+
+  const curatedWallpapersRef = useRef(curatedWallpapers);
+  curatedWallpapersRef.current = curatedWallpapers;
+  const visibleCuratedRef = useRef(visibleCuratedWallpapers);
+  visibleCuratedRef.current = visibleCuratedWallpapers;
+  const localWallpapersRef = useRef(localWallpapers);
+  localWallpapersRef.current = localWallpapers;
+  const customUrlWallpapersRef = useRef(customUrlWallpapers);
+  customUrlWallpapersRef.current = customUrlWallpapers;
+
+  const handleApplyPhoneManageBatch = useCallback(
+    async (payload: QrManageApplyPayload) => {
+      const deleteSet = new Set(payload.deleteIds ?? []);
+      const keepSet = new Set(
+        (payload.keepIds ?? []).filter((id) => !deleteSet.has(id))
+      );
+      const unkeepSet = new Set(payload.unkeepIds ?? []);
+      const editMap = new Map(
+        (payload.edits ?? [])
+          .filter((e) => e && e.id && !deleteSet.has(e.id))
+          .map((e) => [e.id, e] as const)
+      );
+
+      const curVisibleCurated = visibleCuratedRef.current;
+      const curAllCurated = curatedWallpapersRef.current;
+      const curLocal = localWallpapersRef.current;
+      const curCustom = customUrlWallpapersRef.current;
+
+      const localDeleteIds = curLocal
+        .filter((w) => deleteSet.has(w.id))
+        .map((w) => w.id);
+      const customDeleteIds = new Set(
+        curCustom.filter((w) => deleteSet.has(w.id)).map((w) => w.id)
+      );
+      const curatedToDelete = curAllCurated.filter((w) => deleteSet.has(w.id));
+      const builtinDeleteIds = curatedToDelete
+        .filter((w) => isBuiltinCuratedWallpaperId(w.id))
+        .map((w) => w.id);
+      const remoteDeleteItems = curatedToDelete.filter(
+        (w) => !isBuiltinCuratedWallpaperId(w.id)
+      );
+
+      if (localDeleteIds.length > 0) {
+        await Promise.all(localDeleteIds.map((id) => removeLocalAlbumPhoto(id)));
+      }
+
+      const cropUrlsToCheck = curCustom
+        .filter((w) => customDeleteIds.has(w.id) && w.imageUrl.startsWith('ph-crop://'))
+        .map((w) => w.imageUrl);
+
+      const nextCustomWallpapers = curCustom
+        .filter((w) => !customDeleteIds.has(w.id))
+        .map((w) => {
+          const ed = editMap.get(w.id);
+          if (!ed) return w;
+          const nextTitle = ed.hasTitle
+            ? sanitizeWallpaperText(ed.title, 80) || 'Custom Backdrop'
+            : w.title;
+          const nextCreator = ed.hasCreator
+            ? sanitizeWallpaperText(ed.creator, 64) || 'Web Image'
+            : w.creator;
+          const nextAlbum = ed.hasAlbum ? normalizeAlbumName(ed.album) : w.album;
+          const updated: WallpaperItem = {
+            ...w,
+            title: nextTitle,
+            creator: nextCreator,
+          };
+          if (nextAlbum) {
+            updated.album = nextAlbum;
+          } else {
+            delete updated.album;
+          }
+          return updated;
+        });
+
+      const nextLocalWallpapers = curLocal
+        .filter((w) => !deleteSet.has(w.id))
+        .map((w) => {
+          const ed = editMap.get(w.id);
+          if (!ed) return w;
+          const nextTitle = ed.hasTitle
+            ? sanitizeWallpaperText(ed.title, 80) || 'Local Album Photo'
+            : w.title;
+          const nextCreator = ed.hasCreator
+            ? sanitizeWallpaperText(ed.creator, 64) || 'Device Album'
+            : w.creator;
+          const nextAlbum = ed.hasAlbum ? normalizeAlbumName(ed.album) : w.album;
+          if (ed.hasTitle || ed.hasCreator || ed.hasAlbum) {
+            void updateLocalAlbumMetadata(w.id, nextTitle, nextCreator, nextAlbum);
+          }
+          const updated: WallpaperItem = {
+            ...w,
+            title: nextTitle,
+            creator: nextCreator,
+          };
+          if (nextAlbum) {
+            updated.album = nextAlbum;
+          } else {
+            delete updated.album;
+          }
+          return updated;
+        });
+
+      let nextCuratedWallpapers = curAllCurated;
+      if (remoteDeleteItems.length > 0) {
+        nextCuratedWallpapers = purgeRemoteCatalogItems(remoteDeleteItems);
+        setCuratedWallpapers(nextCuratedWallpapers);
+        setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+      }
+
+      if (cropUrlsToCheck.length > 0) {
+        for (const refUrl of new Set(cropUrlsToCheck)) {
+          const stillReferenced =
+            nextCuratedWallpapers.some((w) => w.imageUrl === refUrl) ||
+            nextCustomWallpapers.some((w) => w.imageUrl === refUrl);
+          if (!stillReferenced) {
+            void deletePolyHavenCrop(refUrl);
+          }
+        }
+      }
+
+      if (localDeleteIds.length > 0 || editMap.size > 0) {
+        setLocalWallpapers(nextLocalWallpapers);
+      }
+      if (customDeleteIds.size > 0 || editMap.size > 0) {
+        setCustomUrlWallpapers(nextCustomWallpapers);
+      }
+
+      const newlyAssignedAlbumKeys: string[] = [];
+      for (const ed of editMap.values()) {
+        if (ed.hasAlbum && ed.album) {
+          const ak = getAlbumPoolKey(ed.album);
+          if (ak) newlyAssignedAlbumKeys.push(ak);
+        }
+      }
+
+      setSettings((s) => {
+        const nextLocked = s.lockedWallpaperIds.filter(
+          (id) => !deleteSet.has(id) && !unkeepSet.has(id)
+        );
+        const lockedSeen = new Set(nextLocked);
+        for (const kid of keepSet) {
+          if (!lockedSeen.has(kid)) {
+            nextLocked.push(kid);
+            lockedSeen.add(kid);
+          }
+        }
+
+        const builtinSet = new Set(builtinDeleteIds);
+        const nextHidden =
+          builtinDeleteIds.length > 0
+            ? Array.from(new Set([...s.hiddenWallpaperIds, ...builtinDeleteIds]))
+            : s.hiddenWallpaperIds;
+        const nextDismissed =
+          builtinDeleteIds.length > 0
+            ? (s.dismissedRestoreIds ?? []).filter((id) => !builtinSet.has(id))
+            : s.dismissedRestoreIds;
+
+        const nextWeatherMap = { ...s.wallpaperWeatherTags };
+        for (const id of localDeleteIds) {
+          delete nextWeatherMap[id];
+        }
+        for (const id of customDeleteIds) {
+          delete nextWeatherMap[id];
+        }
+        for (const [id, ed] of editMap.entries()) {
+          if (ed.hasWeatherTags && Array.isArray(ed.weatherTags)) {
+            const cleanTags = ed.weatherTags.filter((t) => t !== 'none');
+            nextWeatherMap[id] = cleanTags.length > 0 ? cleanTags : ['none'];
+          }
+        }
+
+        const nextCustomAlbumPools = { ...s.customAlbumPools };
+        for (const ak of newlyAssignedAlbumKeys) {
+          if (nextCustomAlbumPools[ak] === undefined) {
+            nextCustomAlbumPools[ak] = true;
+          }
+        }
+
+        return {
+          ...s,
+          lockedWallpaperIds: nextLocked,
+          hiddenWallpaperIds: nextHidden,
+          dismissedRestoreIds: nextDismissed,
+          wallpaperWeatherTags: nextWeatherMap,
+          customAlbumPools: nextCustomAlbumPools,
+        };
+      });
+
+      if (deleteSet.has(activeWallpaperId) || (settings.pinnedWallpaperId && deleteSet.has(settings.pinnedWallpaperId))) {
+        const remainingCurated = curVisibleCurated.filter(
+          (w) => !deleteSet.has(w.id)
+        );
+        const remaining = [
+          ...remainingCurated,
+          ...nextLocalWallpapers,
+          ...nextCustomWallpapers,
+        ];
+        if (remaining[0]) {
+          if (deleteSet.has(activeWallpaperId)) {
+            setActiveWallpaperId(remaining[0].id);
+          }
+          if (settings.pinnedWallpaperId && deleteSet.has(settings.pinnedWallpaperId)) {
+            setSettings((s) => ({ ...s, pinnedWallpaperId: remaining[0].id }));
+          }
+        }
+      }
+
+      if (deleteSet.size > 0) {
+        void clearDeviceImageCaches();
+      }
+    },
+    [activeWallpaperId, settings.pinnedWallpaperId]
+  );
+
+  const appsSignatureRef = useRef<string | null>(null);
+  const refreshNativeApps = useCallback(
+    async (forceFull = false) => {
+      if (!isNativeAndroid || nativeRefreshInFlightRef.current) return;
+      nativeRefreshInFlightRef.current = true;
+      setNativeAppsLoading(true);
+      setNativeAppsError(null);
+      const savedOrder = readJsonStorage<string[]>(STORAGE_KEYS.packageOrder, []);
+      try {
+        const result = await fetchNativeInstalledApps(
+          savedOrder,
+          forceFull ? undefined : appsSignatureRef.current ?? undefined
+        );
+        if (result) {
+          if (result.signature) {
+            appsSignatureRef.current = result.signature;
+          }
+          if (!result.unchanged) {
+            setApps(result.apps);
+            setHomeFocusIndex((i) =>
+              result.apps.length === 0
+                ? 0
+                : Math.min(i, Math.min(4, result.apps.length - 1))
+            );
+            setDrawerFocusIndex((i) =>
+              result.apps.length === 0
+                ? 0
+                : Math.min(i, result.apps.length - 1)
+            );
+          }
+        }
+      } catch (err) {
+        setNativeAppsError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to query installed Android TV packages.'
+        );
+      } finally {
+        nativeRefreshInFlightRef.current = false;
+        setNativeAppsLoading(false);
+      }
+    },
+    [isNativeAndroid]
+  );
+
+  // Query real Android TV installed apps on mount & only when returning from another app
+  const wasHiddenForAppsRef = useRef<boolean>(false);
+  const lastAppsRefreshAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    lastAppsRefreshAtRef.current = Date.now();
+    void refreshNativeApps();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        wasHiddenForAppsRef.current = true;
+        return;
+      }
+      if (!wasHiddenForAppsRef.current) return;
+      wasHiddenForAppsRef.current = false;
+      const nowMs = Date.now();
+      if (nowMs - lastAppsRefreshAtRef.current < 2000) return;
+      lastAppsRefreshAtRef.current = nowMs;
+      void refreshNativeApps();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isNativeAndroid, refreshNativeApps]);
+
+  const refreshNativeBluetooth = useCallback(async () => {
+    if (!isNativeAndroid || btRefreshInFlightRef.current) return;
+    btRefreshInFlightRef.current = true;
+    setBtLoading(true);
+    try {
+      const snapshot = await getNativeBluetoothState();
+      if (snapshot) {
+        setBtPermissionRequired(snapshot.permissionRequired);
+        setSettings((s) => ({
+          ...s,
+          bluetoothEnabled: snapshot.enabled,
+          bluetoothDevices: snapshot.permissionRequired
+            ? s.bluetoothDevices
+            : snapshot.devices,
+        }));
+      }
+    } finally {
+      btRefreshInFlightRef.current = false;
+      setBtLoading(false);
+    }
+  }, [isNativeAndroid]);
+
+  const refreshNativeTvInputs = useCallback(async () => {
+    if (!isNativeAndroid || inputsRefreshInFlightRef.current) return;
+    inputsRefreshInFlightRef.current = true;
+    setInputsLoading(true);
+    try {
+      const snapshot = await getNativeTvInputs();
+      if (snapshot) {
+        setTvInputs(snapshot.inputs);
+        if (snapshot.inputs.length > 0) {
+          setSettings((s) => {
+            if (snapshot.inputs.some((inp) => inp.name === s.activeInput)) {
+              return s;
+            }
+            const preferred =
+              snapshot.inputs.find((inp) => inp.state === 'connected') ?? snapshot.inputs[0];
+            return preferred ? { ...s, activeInput: preferred.name } : s;
+          });
+        }
+      }
+    } finally {
+      inputsRefreshInFlightRef.current = false;
+      setInputsLoading(false);
+    }
+  }, [isNativeAndroid]);
+
+  const refreshNativeWifi = useCallback(async () => {
+    if (!isNativeAndroid || wifiRefreshInFlightRef.current) return;
+    wifiRefreshInFlightRef.current = true;
+    setWifiLoading(true);
+    try {
+      const snapshot = await getNativeWifiStatus();
+      if (snapshot) {
+        setNativeWifiStatus(snapshot);
+        const activeSsid = snapshot.connected
+          ? snapshot.network?.ssid
+          : snapshot.strongestAvailable?.ssid;
+        setSettings((s) => ({
+          ...s,
+          wifiEnabled: snapshot.wifiEnabled,
+          ...(activeSsid ? { wifiNetwork: activeSsid } : {}),
+        }));
+      }
+    } finally {
+      wifiRefreshInFlightRef.current = false;
+      setWifiLoading(false);
+    }
+  }, [isNativeAndroid]);
+
+  useEffect(() => {
+    if (!isNativeAndroid || screen !== 'quick-settings') return;
+    void refreshNativeBluetooth();
+    void refreshNativeTvInputs();
+    void refreshNativeWifi();
+
+    let wasHiddenInQs = false;
+    const onResume = () => {
+      if (document.visibilityState !== 'visible') {
+        wasHiddenInQs = true;
+        return;
+      }
+      if (!wasHiddenInQs) return;
+      wasHiddenInQs = false;
+      void refreshNativeBluetooth();
+      void refreshNativeTvInputs();
+      void refreshNativeWifi();
+    };
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [
+    isNativeAndroid,
+    screen,
+    refreshNativeBluetooth,
+    refreshNativeTvInputs,
+    refreshNativeWifi,
+  ]);
+
+  // Persist apps (web preview) & package order (Android TV), settings, wallpaper preferences
+  useEffect(() => {
+    if (isNativeAndroid) {
+      if (apps.length > 0) {
+        localStorage.setItem(
+          STORAGE_KEYS.packageOrder,
+          JSON.stringify(apps.map((a) => a.packageName))
+        );
+      }
+      return;
+    }
+    localStorage.setItem(STORAGE_KEYS.apps, JSON.stringify(apps));
+  }, [apps, isNativeAndroid]);
+
+  const latestSettingsRef = useRef(settings);
+  latestSettingsRef.current = settings;
+  useEffect(() => {
+    const writeNow = () => {
+      try {
+        localStorage.setItem(
+          STORAGE_KEYS.settings,
+          JSON.stringify(latestSettingsRef.current)
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    const timer = window.setTimeout(writeNow, 220);
+    window.addEventListener('pagehide', writeNow);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', writeNow);
+    };
+  }, [settings]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.customUrls, JSON.stringify(customUrlWallpapers));
+  }, [customUrlWallpapers]);
+
+  useEffect(() => {
+    localStorage.setItem(
+      STORAGE_KEYS.activeWallpaperId,
+      JSON.stringify(activeWallpaperId)
+    );
+  }, [activeWallpaperId]);
+
+  // Weather state & live 4-hour forecast
+  const [weather, setWeather] = useState<WeatherState>(() => {
+    const savedWeatherPrefs = readJsonStorage<{
+      enabled: boolean;
+      locationMode: 'gps' | 'manual';
+      manualCity: ManualCityOption;
+    }>(STORAGE_KEYS.weatherPrefs, {
+      enabled: true,
+      locationMode: 'gps',
+      manualCity: DEFAULT_MANUAL_CITY,
+    });
+    return {
+      enabled: savedWeatherPrefs.enabled,
+      locationMode: savedWeatherPrefs.locationMode,
+      manualCity: savedWeatherPrefs.manualCity,
+      activeLocationLabel: savedWeatherPrefs.manualCity.name,
+      usingGpsFallback: false,
+      loading: false,
+      error: null,
+      current: null,
+      nextFourHours: [],
+      hourly24Hours: [],
+      daily7Days: [],
+      activeAlerts: [],
+      hasWarning: false,
+      warningHeadline: null,
+      extendedWarningHeadline: null,
+      badWeatherChanceMax: 0,
+      lastUpdated: null,
+    };
+  });
+
+  useEffect(() => {
+    localStorage.setItem(
+      STORAGE_KEYS.weatherPrefs,
+      JSON.stringify({
+        enabled: weather.enabled,
+        locationMode: weather.locationMode,
+        manualCity: weather.manualCity,
+      })
+    );
+  }, [weather.enabled, weather.locationMode, weather.manualCity]);
+
+  const refreshWeather = useCallback(
+    async (mode: 'gps' | 'manual', manualCity: ManualCityOption) => {
+      setWeather((prev) => ({ ...prev, loading: true, error: null }));
+      let lat = manualCity.latitude;
+      let lon = manualCity.longitude;
+      let label = manualCity.name;
+      let regionHint = mode === 'manual' ? manualCity.region : undefined;
+      let countryHint = mode === 'manual' ? manualCity.country : undefined;
+      let fallbackUsed = false;
+
+      if (mode === 'gps') {
+        try {
+          const loc = await resolveDeviceLocation();
+          lat = loc.latitude;
+          lon = loc.longitude;
+          label = loc.city;
+          regionHint = undefined;
+          countryHint = undefined;
+        } catch {
+          fallbackUsed = true;
+          regionHint = manualCity.region;
+          countryHint = manualCity.country;
+        }
+      }
+
+      try {
+        const forecast = await fetchFourHourForecast(lat, lon, label, {
+          regionHint,
+          countryHint,
+          customCapFeedUrl: settings.customCapFeedUrl,
+        });
+        setWeather((prev) => ({
+          ...prev,
+          loading: false,
+          error: null,
+          activeLocationLabel: label,
+          usingGpsFallback: fallbackUsed,
+          current: forecast.current,
+          nextFourHours: forecast.nextFourHours,
+          hourly24Hours: forecast.hourly24Hours,
+          daily7Days: forecast.daily7Days,
+          activeAlerts: forecast.activeAlerts,
+          hasWarning: forecast.hasWarning,
+          warningHeadline: forecast.warningHeadline,
+          extendedWarningHeadline: forecast.extendedWarningHeadline,
+          badWeatherChanceMax: forecast.badWeatherChanceMax,
+          lastUpdated: Date.now(),
+        }));
+      } catch {
+        setWeather((prev) => ({
+          ...prev,
+          loading: false,
+          error: 'Could not reach forecast feed',
+          activeLocationLabel: label,
+          usingGpsFallback: fallbackUsed,
+        }));
+      }
+    },
+    [settings.customCapFeedUrl]
+  );
+
+  const lastWeatherFetchAtRef = useRef<number>(0);
+  const lastWeatherKeyRef = useRef<string>('');
+  useEffect(() => {
+    if ((!weather.enabled && !settings.syncBackgroundToWeather) || !isPageVisible) {
+      return;
+    }
+    const fetchKey = `${weather.locationMode}|${weather.manualCity.name}|${weather.manualCity.latitude}|${weather.manualCity.longitude}|${settings.customCapFeedUrl}`;
+    const nowMs = Date.now();
+    if (
+      lastWeatherKeyRef.current !== fetchKey ||
+      nowMs - lastWeatherFetchAtRef.current >= 1000 * 60 * 15
+    ) {
+      lastWeatherKeyRef.current = fetchKey;
+      lastWeatherFetchAtRef.current = nowMs;
+      void refreshWeather(weather.locationMode, weather.manualCity);
+    }
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      lastWeatherFetchAtRef.current = Date.now();
+      void refreshWeather(weather.locationMode, weather.manualCity);
+    }, 1000 * 60 * 15);
+    return () => window.clearInterval(interval);
+  }, [
+    weather.enabled,
+    settings.syncBackgroundToWeather,
+    settings.customCapFeedUrl,
+    weather.locationMode,
+    weather.manualCity,
+    isPageVisible,
+    refreshWeather,
+  ]);
+
+  const activeWeatherTag = useMemo<WeatherTag | null>(() => {
+    if (!weather.current) return null;
+    return mapWeatherToTag(weather.current.weatherCode, weather.current.windGustKmh);
+  }, [weather.current]);
+
+  const { activeSlideshowPool, usedWeatherFallback } = useMemo(() => {
+    const pools = settings.slideshowPools;
+    const customAlbums = settings.customAlbumPools;
+    const curatedMatches = visibleCuratedWallpapers.filter(
+      (item) => item.category && pools[item.category]
+    );
+    const localMatches = localWallpapers.filter((item) => {
+      const albumKey = getAlbumPoolKey(item.album);
+      if (albumKey) {
+        return customAlbums[albumKey] !== false;
+      }
+      return Boolean(pools['local-album']);
+    });
+    const customMatches = customUrlWallpapers.filter((item) => {
+      const albumKey = getAlbumPoolKey(item.album);
+      if (albumKey) {
+        return customAlbums[albumKey] !== false;
+      }
+      return Boolean(pools['custom-urls']);
+    });
+    const combined = [...curatedMatches, ...localMatches, ...customMatches];
+    const fallbackPool =
+      allWallpapers.length > 0 ? allWallpapers : CURATED_WALLPAPERS;
+    const basePool = combined.length > 0 ? combined : fallbackPool;
+    const healthyPool = basePool.filter((w) => !brokenImageIds[w.id]);
+    const poolToFilter = healthyPool.length > 0 ? healthyPool : fallbackPool;
+
+    const filtered = filterWallpapersByWeather(
+      poolToFilter,
+      settings.syncBackgroundToWeather,
+      activeWeatherTag,
+      settings.wallpaperWeatherTags
+    );
+    return {
+      activeSlideshowPool: filtered.items,
+      usedWeatherFallback: filtered.usedFallback,
+    };
+  }, [
+    settings.slideshowPools,
+    settings.customAlbumPools,
+    settings.syncBackgroundToWeather,
+    settings.wallpaperWeatherTags,
+    visibleCuratedWallpapers,
+    localWallpapers,
+    customUrlWallpapers,
+    allWallpapers,
+    brokenImageIds,
+    activeWeatherTag,
+  ]);
+
+  const activeWallpaper = useMemo(() => {
+    return (
+      allWallpapers.find((w) => w.id === activeWallpaperId) ??
+      (activeWallpaperSnapshot?.id === activeWallpaperId
+        ? activeWallpaperSnapshot
+        : null) ??
+      activeSlideshowPool[0] ??
+      CURATED_WALLPAPERS[0]
+    );
+  }, [
+    allWallpapers,
+    activeSlideshowPool,
+    activeWallpaperId,
+    activeWallpaperSnapshot,
+  ]);
+
+  useEffect(() => {
+    const resolved = allWallpapers.find((w) => w.id === activeWallpaperId);
+    if (!resolved) return;
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.activeWallpaperSnapshot,
+        JSON.stringify(resolved)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [allWallpapers, activeWallpaperId]);
+
+  useEffect(() => {
+    if (!isPageVisible) {
+      releaseUnusedFullResUrls(activeWallpaper ? [activeWallpaper.imageUrl] : []);
+    }
+  }, [isPageVisible, activeWallpaper]);
+
+  const pinnedWallpaper = useMemo(() => {
+    if (settings.pinnedWallpaperId) {
+      const match = allWallpapers.find((w) => w.id === settings.pinnedWallpaperId);
+      if (match) return match;
+    }
+    return activeWallpaper;
+  }, [allWallpapers, settings.pinnedWallpaperId, activeWallpaper]);
+
+  const selectMainWallpaper = useCallback((id: string) => {
+    setActiveWallpaperId(id);
+    setSettings((s) =>
+      s.slideshowIntervalSec <= 0 ? { ...s, pinnedWallpaperId: id } : s
+    );
+  }, []);
+
+  // If weather sync is active and weather shifts or sync turns on, align current background if mismatched
+  // Skip automatic swaps on Home when main slideshow timing is Off (0) so pinned wallpaper stays locked.
+  useEffect(() => {
+    if (
+      !settings.syncBackgroundToWeather ||
+      (settings.slideshowIntervalSec <= 0 && screen !== 'ambient') ||
+      activeSlideshowPool.length === 0
+    ) {
+      return;
+    }
+    const stillMatches = activeSlideshowPool.some((w) => w.id === activeWallpaper.id);
+    if (!stillMatches) {
+      setActiveWallpaperId(activeSlideshowPool[0].id);
+    }
+  }, [
+    settings.syncBackgroundToWeather,
+    settings.slideshowIntervalSec,
+    screen,
+    activeWeatherTag,
+    activeSlideshowPool,
+    activeWallpaper.id,
+  ]);
+
+  // Shuffled non-repeating slideshow queue across active pool
+  const shuffledQueueRef = useRef<string[]>([]);
+  const wallpaperHistoryRef = useRef<string[]>([]);
+  const [nextSlideshowWallpaperId, setNextSlideshowWallpaperId] = useState<string | null>(null);
+  const activePoolSignature = useMemo(
+    () => activeSlideshowPool.map((w) => w.id).join('\u0000'),
+    [activeSlideshowPool]
+  );
+  const activeWallpaperIdRef = useRef(activeWallpaperId);
+  activeWallpaperIdRef.current = activeWallpaperId;
+  const activePoolCountRef = useRef(activeSlideshowPool.length);
+  activePoolCountRef.current = activeSlideshowPool.length;
+  const movingAppIdRef = useRef(movingAppId);
+  movingAppIdRef.current = movingAppId;
+
+  useEffect(() => {
+    return startForegroundFrameMonitor(() => ({
+      screen: screenRef.current,
+      modal: modalRef.current?.type ?? 'none',
+      albumTab: getDiagnosticAlbumTab(),
+      tier: runtimeProfileRef.current.tier,
+      poolCount: activePoolCountRef.current,
+      localPhotoCount: localWallpapersRef.current.length,
+      interactiveActive: Boolean(
+        modalRef.current ||
+          movingAppIdRef.current ||
+          screenRef.current === 'weather' ||
+          screenRef.current === 'apps-drawer' ||
+          screenRef.current === 'quick-settings'
+      ),
+    }));
+  }, []);
+
+  useEffect(() => {
+    const ids = activeSlideshowPool.map((w) => w.id);
+    const curId = activeWallpaperIdRef.current;
+    const rest = ids.length > 1 ? ids.filter((id) => id !== curId) : ids;
+    const nextQueue = shuffleIds(rest, curId);
+    shuffledQueueRef.current = nextQueue;
+    setNextSlideshowWallpaperId(nextQueue[0] ?? null);
+    wallpaperHistoryRef.current = [];
+  }, [activePoolSignature, activeSlideshowPool]);
+
+  const handleNextWallpaper = useCallback(() => {
+    if (activeSlideshowPool.length <= 1) return;
+    const poolIds = activeSlideshowPool.map((w) => w.id);
+    const poolSet = new Set(poolIds);
+    const curId = activeWallpaper.id;
+
+    let queue = shuffledQueueRef.current.filter(
+      (id) => poolSet.has(id) && id !== curId
+    );
+    if (queue.length === 0) {
+      const rest = poolIds.filter((id) => id !== curId);
+      queue = shuffleIds(rest.length > 0 ? rest : poolIds, curId);
+    }
+
+    const [nextId, ...remaining] = queue;
+    shuffledQueueRef.current = remaining;
+    setNextSlideshowWallpaperId(remaining[0] ?? null);
+    if (nextId) {
+      wallpaperHistoryRef.current = [
+        ...wallpaperHistoryRef.current.slice(-59),
+        curId,
+      ];
+      setActiveWallpaperId(nextId);
+      if (screen !== 'ambient' && settings.slideshowIntervalSec <= 0) {
+        setSettings((s) =>
+          s.slideshowIntervalSec <= 0 ? { ...s, pinnedWallpaperId: nextId } : s
+        );
+      }
+    }
+  }, [activeSlideshowPool, activeWallpaper.id, screen, settings.slideshowIntervalSec]);
+
+  useEffect(() => {
+    void setNativeKeepScreenOn(settings.preventStockAmbientMode);
+  }, [settings.preventStockAmbientMode]);
+
+  const handlePrevWallpaper = useCallback(() => {
+    if (activeSlideshowPool.length <= 1) return;
+    const poolIds = activeSlideshowPool.map((w) => w.id);
+    const poolSet = new Set(poolIds);
+    const curId = activeWallpaper.id;
+
+    const history = [...wallpaperHistoryRef.current];
+    let prevId: string | undefined;
+    while (history.length > 0) {
+      const candidate = history.pop();
+      if (candidate && poolSet.has(candidate) && candidate !== curId) {
+        prevId = candidate;
+        break;
+      }
+    }
+    wallpaperHistoryRef.current = history;
+
+    if (prevId) {
+      const nextQueue = [
+        curId,
+        ...shuffledQueueRef.current.filter((id) => id !== curId && id !== prevId),
+      ];
+      shuffledQueueRef.current = nextQueue;
+      setNextSlideshowWallpaperId(nextQueue[0] ?? null);
+      setActiveWallpaperId(prevId);
+      return;
+    }
+
+    const fallbackQueue = shuffledQueueRef.current.filter(
+      (id) => poolSet.has(id) && id !== curId
+    );
+    const candidate =
+      fallbackQueue.pop() ?? poolIds.find((id) => id !== curId);
+    if (candidate) {
+      const nextQueue = [
+        curId,
+        ...fallbackQueue.filter((id) => id !== curId),
+      ];
+      shuffledQueueRef.current = nextQueue;
+      setNextSlideshowWallpaperId(nextQueue[0] ?? null);
+      setActiveWallpaperId(candidate);
+    }
+  }, [activeSlideshowPool, activeWallpaper.id]);
+
+  const nextWallpaper = useMemo(() => {
+    if (activeSlideshowPool.length <= 1) return null;
+    if (nextSlideshowWallpaperId) {
+      const queued = activeSlideshowPool.find(
+        (w) => w.id === nextSlideshowWallpaperId
+      );
+      if (queued && queued.id !== activeWallpaper.id) return queued;
+    }
+    const curIdx = activeSlideshowPool.findIndex((w) => w.id === activeWallpaper.id);
+    if (curIdx >= 0) {
+      return activeSlideshowPool[(curIdx + 1) % activeSlideshowPool.length] ?? null;
+    }
+    return activeSlideshowPool.find((w) => w.id !== activeWallpaper.id) ?? null;
+  }, [activeSlideshowPool, nextSlideshowWallpaperId, activeWallpaper.id]);
+
+  // Slideshow timer (independent rate when Ambient Mode is active)
+  const effectiveSlideshowSec =
+    screen === 'ambient'
+      ? settings.ambientSlideshowIntervalSec
+      : settings.slideshowIntervalSec;
+
+  useEffect(() => {
+    if (!isPageVisible || effectiveSlideshowSec <= 0 || activeSlideshowPool.length <= 1) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        handleNextWallpaper();
+      }
+    }, effectiveSlideshowSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [isPageVisible, effectiveSlideshowSec, activeSlideshowPool.length, handleNextWallpaper]);
+
+  // Enter / Exit Ambient Mode (restoring pinned background if Main Auto-Advance is Off)
+  const preAmbientWallpaperIdRef = useRef<string | null>(null);
+  const activeWallpaperRef = useRef(activeWallpaper);
+  activeWallpaperRef.current = activeWallpaper;
+  const pinnedWallpaperRef = useRef(pinnedWallpaper);
+  pinnedWallpaperRef.current = pinnedWallpaper;
+  const slideshowIntervalSecRef = useRef(settings.slideshowIntervalSec);
+  slideshowIntervalSecRef.current = settings.slideshowIntervalSec;
+
+  const enterAmbientMode = useCallback(() => {
+    if (screen === 'ambient') return;
+    const mainId =
+      slideshowIntervalSecRef.current <= 0
+        ? pinnedWallpaperRef.current.id
+        : activeWallpaperRef.current.id;
+    preAmbientWallpaperIdRef.current = mainId;
+    setAmbientRevealSignal((n) => n + 1);
+    setScreen('ambient');
+  }, [screen]);
+
+  const enterAmbientModeRef = useRef(enterAmbientMode);
+  enterAmbientModeRef.current = enterAmbientMode;
+
+  const exitAmbientMode = useCallback(() => {
+    if (slideshowIntervalSecRef.current <= 0) {
+      const restoreId =
+        settings.pinnedWallpaperId ?? preAmbientWallpaperIdRef.current;
+      if (restoreId && allWallpapers.some((w) => w.id === restoreId)) {
+        setActiveWallpaperId(restoreId);
+      }
+    }
+    preAmbientWallpaperIdRef.current = null;
+    setScreen('default');
+  }, [allWallpapers, settings.pinnedWallpaperId]);
+  const exitAmbientModeRef = useRef(exitAmbientMode);
+  exitAmbientModeRef.current = exitAmbientMode;
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+
+  // Home inactivity timer for Auto-Start Ambient Mode (main screen only, no active modal)
+  const resetInactivityTimerRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!settings.autoStartAmbientMode || screen !== 'default' || modal !== null) {
+      return;
+    }
+    let timeoutId: number | null = null;
+    let pollId: number | null = null;
+    const delayMs =
+      Math.min(86400, Math.max(10, settings.ambientInactivitySec)) * 1000;
+    let deadlineAt = Date.now() + delayMs;
+    let triggered = false;
+
+    const triggerIfReady = () => {
+      if (triggered || document.visibilityState !== 'visible') return;
+      if (Date.now() >= deadlineAt) {
+        triggered = true;
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        if (pollId !== null) {
+          window.clearInterval(pollId);
+          pollId = null;
+        }
+        enterAmbientModeRef.current();
+      }
+    };
+
+    const schedule = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (pollId !== null) {
+        window.clearInterval(pollId);
+        pollId = null;
+      }
+      triggered = false;
+      if (document.visibilityState !== 'visible') return;
+      deadlineAt = Date.now() + delayMs;
+      timeoutId = window.setTimeout(triggerIfReady, delayMs);
+      pollId = window.setInterval(triggerIfReady, 1000);
+    };
+
+    resetInactivityTimerRef.current = schedule;
+    schedule();
+
+    const onUserActivity = () => {
+      schedule();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        schedule();
+      } else {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        if (pollId !== null) {
+          window.clearInterval(pollId);
+          pollId = null;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onUserActivity, true);
+    window.addEventListener('pointerdown', onUserActivity, true);
+    window.addEventListener('touchstart', onUserActivity, true);
+    window.addEventListener('wheel', onUserActivity, true);
+    window.addEventListener('focus', onUserActivity);
+    window.addEventListener('tv-hardware-dpad', onUserActivity);
+    window.addEventListener('tv-hardware-back', onUserActivity);
+    window.addEventListener('tv-hardware-home', onUserActivity);
+    window.addEventListener('tv-hardware-settings', onUserActivity);
+    window.addEventListener('tv-hardware-ok-longpress', onUserActivity);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      resetInactivityTimerRef.current = () => {};
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (pollId !== null) window.clearInterval(pollId);
+      window.removeEventListener('keydown', onUserActivity, true);
+      window.removeEventListener('pointerdown', onUserActivity, true);
+      window.removeEventListener('touchstart', onUserActivity, true);
+      window.removeEventListener('wheel', onUserActivity, true);
+      window.removeEventListener('focus', onUserActivity);
+      window.removeEventListener('tv-hardware-dpad', onUserActivity);
+      window.removeEventListener('tv-hardware-back', onUserActivity);
+      window.removeEventListener('tv-hardware-home', onUserActivity);
+      window.removeEventListener('tv-hardware-settings', onUserActivity);
+      window.removeEventListener('tv-hardware-ok-longpress', onUserActivity);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [
+    settings.autoStartAmbientMode,
+    settings.ambientInactivitySec,
+    screen,
+    modal,
+  ]);
+
+  // Launch & system settings feedback toast
+  const [launchToast, setLaunchToast] = useState<{ title: string; detail: string } | null>(null);
+  const launchTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (launchTimerRef.current) window.clearTimeout(launchTimerRef.current);
+    };
+  }, []);
+  const showStatusToast = useCallback((title: string, detail: string) => {
+    setLaunchToast({ title, detail });
+    if (launchTimerRef.current) window.clearTimeout(launchTimerRef.current);
+    launchTimerRef.current = window.setTimeout(() => {
+      setLaunchToast(null);
+    }, 2600);
+  }, []);
+
+  const suppressOkLaunchUntilRef = useRef<number>(0);
+
+  const openAppActionModal = useCallback(
+    (appId: string, from: 'default' | 'drawer', suppressLaunch = true) => {
+      if (suppressLaunch) {
+        suppressOkLaunchUntilRef.current = performance.now() + 500;
+      }
+      setModal({ type: 'app-action', appId, from });
+    },
+    []
+  );
+
+  const handleLaunchApp = useCallback(
+    (app: AppItem) => {
+      if (performance.now() < suppressOkLaunchUntilRef.current) {
+        return;
+      }
+      resetInactivityTimerRef.current();
+      setModal(null);
+      if (isNativeAndroid) {
+        void launchNativeApp(app.packageName).then((res) => {
+          if (!res.launched) {
+            showStatusToast(`Unable to open ${app.name}`, app.packageName);
+          }
+        });
+        return;
+      }
+      showStatusToast(`Opening ${app.name}`, app.packageName);
+    },
+    [isNativeAndroid, showStatusToast]
+  );
+
+  const handleOpenSystemSettings = useCallback(async () => {
+    const res = await openAndroidSystemSettings();
+    if (!res.launched) {
+      if (res.reason === 'web-preview') {
+        showStatusToast(
+          'Android TV System Settings',
+          'Launches com.android.tv.settings (fallback: Settings.ACTION_SETTINGS) in APK'
+        );
+      } else {
+        showStatusToast(
+          'System Settings Unavailable',
+          'Could not start Settings activity on this device'
+        );
+      }
+    }
+  }, [showStatusToast]);
+
+  const handleOpenBluetoothSettings = useCallback(async () => {
+    const res = await openAndroidBluetoothSettings();
+    if (!res.launched) {
+      if (res.reason === 'web-preview') {
+        showStatusToast(
+          'Android TV Bluetooth Settings',
+          'Opens Settings.ACTION_BLUETOOTH_SETTINGS to pair new devices on TV'
+        );
+      } else {
+        showStatusToast(
+          'Bluetooth Settings Unavailable',
+          'Could not open Android TV Bluetooth settings'
+        );
+      }
+    }
+  }, [showStatusToast]);
+
+  const handleToggleBluetoothRadio = useCallback(async () => {
+    const targetEnable = !settings.bluetoothEnabled;
+    if (!isNativeAndroid) {
+      setSettings((s) => ({ ...s, bluetoothEnabled: targetEnable }));
+      return;
+    }
+
+    const res = await toggleNativeBluetooth(targetEnable);
+    if (res.openedSettings) {
+      showStatusToast(
+        'Android TV Bluetooth Settings',
+        'Android 13+ toggles Bluetooth radio in system settings'
+      );
+      return;
+    }
+    if (res.changed) {
+      setSettings((s) => ({ ...s, bluetoothEnabled: res.enabled }));
+      void refreshNativeBluetooth();
+    } else {
+      void handleOpenBluetoothSettings();
+    }
+  }, [
+    settings.bluetoothEnabled,
+    isNativeAndroid,
+    showStatusToast,
+    refreshNativeBluetooth,
+    handleOpenBluetoothSettings,
+  ]);
+
+  const handleToggleBluetoothDevice = useCallback(
+    async (device: BluetoothDevice) => {
+      if (!isNativeAndroid) {
+        setSettings((s) => ({
+          ...s,
+          bluetoothDevices: s.bluetoothDevices.map((d) =>
+            d.id === device.id ? { ...d, connected: !d.connected } : d
+          ),
+        }));
+        return;
+      }
+
+      await handleOpenBluetoothSettings();
+    },
+    [isNativeAndroid, handleOpenBluetoothSettings]
+  );
+
+  const handleRequestBluetoothPermission = useCallback(async () => {
+    await requestNativeBluetoothPermission();
+    await refreshNativeBluetooth();
+  }, [refreshNativeBluetooth]);
+
+  const handleOpenWifiSettings = useCallback(async () => {
+    const res = await openAndroidWifiSettings();
+    if (!res.launched) {
+      if (res.reason === 'web-preview') {
+        if (!settings.wifiEnabled) {
+          setSettings((s) => ({ ...s, wifiEnabled: true }));
+        }
+        showStatusToast(
+          'Android TV Wi-Fi Settings',
+          'Opens Settings.ACTION_WIFI_SETTINGS on TV to connect to a network'
+        );
+      } else {
+        showStatusToast(
+          'Wi-Fi Settings Unavailable',
+          'Could not open Android TV Wi-Fi settings'
+        );
+      }
+    }
+  }, [settings.wifiEnabled, showStatusToast]);
+
+  const handleRequestWifiPermission = useCallback(async () => {
+    await requestNativeWifiPermission();
+    await refreshNativeWifi();
+  }, [refreshNativeWifi]);
+
+  const effectiveWifiStatus = useMemo<WifiStatusSnapshot>(() => {
+    if (isNativeAndroid && nativeWifiStatus) {
+      return nativeWifiStatus;
+    }
+    if (!settings.wifiEnabled) {
+      return {
+        wifiEnabled: false,
+        connected: false,
+        permissionRequired: false,
+        network: null,
+        strongestAvailable: null,
+      };
+    }
+    if (isNativeAndroid) {
+      return {
+        wifiEnabled: true,
+        connected: false,
+        permissionRequired: false,
+        network: null,
+        strongestAvailable: null,
+      };
+    }
+    return {
+      wifiEnabled: true,
+      connected: true,
+      permissionRequired: false,
+      network: {
+        ssid: settings.wifiNetwork || 'LivingRoom_5GHz',
+        signalLabel: 'Excellent',
+        rssiDbm: -48,
+        secured: true,
+        securityType: 'WPA',
+        frequencyMhz: 5180,
+        ipAddress: '192.168.1.42',
+      },
+      strongestAvailable: null,
+    };
+  }, [isNativeAndroid, nativeWifiStatus, settings.wifiEnabled, settings.wifiNetwork]);
+
+  const handleOpenInputSettings = useCallback(async () => {
+    const res = await openAndroidInputSettings();
+    if (!res.launched) {
+      if (res.reason === 'web-preview') {
+        showStatusToast(
+          'Android TV Input Settings',
+          'Opens Android TV Inputs / Display settings in APK'
+        );
+      } else {
+        showStatusToast(
+          'TV Input Settings Unavailable',
+          'Could not open Android TV input settings'
+        );
+      }
+    }
+  }, [showStatusToast]);
+
+  const handleSelectTvInput = useCallback(
+    async (input: TvInputDevice) => {
+      setSettings((s) => ({ ...s, activeInput: input.name }));
+      if (!isNativeAndroid) {
+        showStatusToast(`Switched input to ${input.name}`, input.detail || 'Preview');
+        return;
+      }
+
+      const res = await switchNativeTvInput(input.id);
+      if (!res.switched) {
+        showStatusToast(
+          `Unable to switch directly to ${input.name}`,
+          'Opening TV Input Settings instead'
+        );
+        await handleOpenInputSettings();
+      }
+    },
+    [isNativeAndroid, showStatusToast, handleOpenInputSettings]
+  );
+
+  // Reorder / Uninstall handlers
+  const handleSwapOrMoveApp = useCallback(
+    (targetIndex: number) => {
+      if (!movingAppId) return;
+      setApps((prev) => {
+        const fromIdx = prev.findIndex((a) => a.id === movingAppId);
+        if (fromIdx === -1 || fromIdx === targetIndex) return prev;
+        const copy = [...prev];
+        const [moved] = copy.splice(fromIdx, 1);
+        copy.splice(targetIndex, 0, moved);
+        return copy;
+      });
+      setDrawerFocusIndex(targetIndex);
+    },
+    [movingAppId]
+  );
+
+  const handleUninstallApp = useCallback(
+    (appId: string) => {
+      if (isNativeAndroid) {
+        const target = apps.find((a) => a.id === appId);
+        setMovingAppId(null);
+        setModal(null);
+        if (target) {
+          void uninstallNativeApp(target.packageName);
+        }
+        return;
+      }
+      setApps((prev) => {
+        if (prev.length <= 5) return prev;
+        const next = prev.filter((a) => a.id !== appId);
+        return next;
+      });
+      setMovingAppId(null);
+      setModal(null);
+      setHomeFocusIndex(0);
+      setDrawerFocusIndex((i) => Math.max(0, i - 1));
+    },
+    [apps, isNativeAndroid]
+  );
+
+  const handleClearCache = useCallback((appId: string) => {
+    setApps((prev) =>
+      prev.map((a) => (a.id === appId ? { ...a, cacheMb: 0 } : a))
+    );
+  }, []);
+
+  // Refs for Home Dock Selection Aura
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const dockTileRefs = useRef<Record<string, HTMLElement | null>>({});
+  const getDockTileEl = useCallback(
+    (key: string) => dockTileRefs.current[key] ?? null,
+    []
+  );
+
+  const pinnedApps = useMemo(() => apps.slice(0, 5), [apps]);
+  const activeHomeKey =
+    pinnedApps[homeFocusIndex]?.id ?? pinnedApps[0]?.id ?? null;
+
+  // Responsive grid column calculation for D-pad navigation in Apps Drawer
+  const getDrawerCols = () => (window.innerWidth >= 640 ? 5 : 2);
+
+  // Auto-focus first control & keep modal/drawer text inputs border-only until OK/tap
+  useEffect(() => {
+    const dialogOverlayActive = modal !== null || screen === 'weather';
+    if (!dialogOverlayActive) {
+      syncTextInputPassthrough(false);
+      return;
+    }
+    let subTimer: number | null = null;
+    const armIdleInputs = (dialog: HTMLElement) => {
+      const inputs = dialog.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+        'input, textarea'
+      );
+      inputs.forEach((el) => {
+        if (!isTextInputElement(el)) return;
+        if (
+          el === document.activeElement ||
+          el.dataset.tvActivating === 'true' ||
+          el.dataset.tvTextEditing === 'true'
+        ) {
+          return;
+        }
+        armTextInputBorderOnly(el);
+      });
+    };
+
+    const focusModalEntry = () => {
+      const dialog = getActiveDialog();
+      if (!dialog) return;
+      armIdleInputs(dialog);
+      syncTextInputPassthrough();
+      if (!modal || dialog.dataset.reactFocusManaged === 'true') {
+        return;
+      }
+      const focusables = getDialogFocusables(dialog);
+      if (focusables.length === 0) return;
+      const existingFocused = getDialogFocusedElement(dialog, focusables);
+      if (existingFocused) {
+        if (document.activeElement !== existingFocused) {
+          setDialogFocusedElement(dialog, existingFocused);
+        }
+        return;
+      }
+      const preferred =
+        focusables.find((el) => el.dataset.autofocus === 'true') ??
+        focusables.find((el) => !el.getAttribute('aria-label')?.startsWith('Close')) ??
+        focusables[0];
+      if (!preferred) return;
+      setDialogFocusedElement(dialog, preferred);
+      preferred.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+        behavior: isNativeAndroid ? 'auto' : 'smooth',
+      });
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      syncTextInputPassthrough();
+      if (!modal) return;
+      const dialog = getActiveDialog();
+      if (!dialog || !(e.target instanceof HTMLElement) || !dialog.contains(e.target)) return;
+      if (dialog.dataset.reactFocusManaged === 'true') return;
+      const focusables = getDialogFocusables(dialog);
+      if (!focusables.includes(e.target)) return;
+      dialog
+        .querySelectorAll<HTMLElement>('[data-tv-focus="true"]')
+        .forEach((prev) => {
+          if (prev !== e.target) delete prev.dataset.tvFocus;
+        });
+      e.target.dataset.tvFocus = 'true';
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      const dialog = getActiveDialog();
+      if (!dialog || !(e.target instanceof Node) || !dialog.contains(e.target)) return;
+      if (isTextInputElement(e.target)) {
+        unlockTextInputOnPointerDown(e.target);
+      }
+    };
+
+    const onInputClick = (e: MouseEvent) => {
+      const dialog = getActiveDialog();
+      if (!dialog || !(e.target instanceof Node) || !dialog.contains(e.target)) return;
+      if (isTextInputElement(e.target)) {
+        activateTextInputEdit(e.target, { fromPointer: true });
+      }
+    };
+
+    const onFocusOut = (e: FocusEvent) => {
+      if (isTextInputElement(e.target)) {
+        if (e.target.dataset.tvActivating === 'true') return;
+        armTextInputBorderOnly(e.target);
+      } else if (e.target instanceof HTMLElement && e.target.tagName === 'SELECT') {
+        window.setTimeout(() => syncTextInputPassthrough(), 0);
+      }
+    };
+
+    const rafId = window.requestAnimationFrame(focusModalEntry);
+    const timer = window.setTimeout(focusModalEntry, 25);
+    const observer = new MutationObserver(() => {
+      if (subTimer) window.clearTimeout(subTimer);
+      subTimer = window.setTimeout(focusModalEntry, 20);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('click', onInputClick, true);
+    document.addEventListener('focusout', onFocusOut, true);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timer);
+      if (subTimer) window.clearTimeout(subTimer);
+      observer.disconnect();
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('click', onInputClick, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+      syncTextInputPassthrough(false);
+    };
+  }, [modal, screen, isNativeAndroid]);
+
+  // Unified D-Pad Direction Handler (Keyboard + Touch Remote + Modal Spatial Navigation)
+  const handleDirection = useCallback(
+    (dir: 'up' | 'down' | 'left' | 'right') => {
+      if (modal) {
+        if (modal.type === 'full-settings' && fullSettingsRef.current?.moveFocus(dir)) {
+          return;
+        }
+        if (modal.type === 'album-picker' && albumPickerRef.current?.moveFocus(dir)) {
+          return;
+        }
+        if (modal.type === 'app-action' && appActionRef.current?.moveFocus(dir)) {
+          return;
+        }
+        if (modal.type === 'app-info' && systemAppInfoRef.current?.moveFocus(dir)) {
+          return;
+        }
+        if (modal.type === 'wifi-qr' && wifiQrRef.current?.moveFocus(dir)) {
+          return;
+        }
+        moveDialogFocus(dir, useLiteMode);
+        return;
+      }
+
+      if (screen === 'default') {
+        if (dir === 'left') {
+          if (homeFocusIndex > 0) {
+            setHomeFocusIndex((i) => i - 1);
+          } else {
+            setQsFocusIndex(0);
+            setScreen('quick-settings');
+          }
+        } else if (dir === 'right') {
+          if (homeFocusIndex < pinnedApps.length - 1) {
+            setHomeFocusIndex((i) => i + 1);
+          } else {
+            setWeatherFocus(getInitialWeatherDrawerFocus(weather));
+            setScreen('weather');
+          }
+        } else if (dir === 'up') {
+          enterAmbientMode();
+        } else if (dir === 'down') {
+          setDrawerFocusIndex(homeFocusIndex);
+          setScreen('apps-drawer');
+        }
+        return;
+      }
+
+      if (screen === 'ambient') {
+        if (dir === 'down') {
+          exitAmbientMode();
+        } else if (dir === 'up') {
+          setAmbientRevealSignal((n) => n + 1);
+        } else if (dir === 'right') {
+          handleNextWallpaper();
+        } else if (dir === 'left') {
+          handlePrevWallpaper();
+        }
+        return;
+      }
+
+      if (screen === 'quick-settings') {
+        const handled = quickSettingsRef.current?.moveFocus(dir) ?? false;
+        if (!handled && dir === 'right') {
+          setScreen('default');
+        }
+        return;
+      }
+
+      if (screen === 'weather') {
+        const allResults = Array.from(
+          document.querySelectorAll<HTMLElement>('[data-weather-result]')
+        );
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl?.hasAttribute('data-weather-result')) {
+          const idx = allResults.indexOf(activeEl);
+          if (dir === 'down') {
+            if (idx >= 0 && idx < allResults.length - 1) {
+              allResults[idx + 1].focus();
+              allResults[idx + 1].scrollIntoView({ block: 'nearest' });
+              return;
+            }
+            activeEl.blur();
+            setWeatherFocus({ section: 'controls', index: 3 });
+            return;
+          }
+          if (dir === 'up') {
+            if (idx > 0) {
+              allResults[idx - 1].focus();
+              allResults[idx - 1].scrollIntoView({ block: 'nearest' });
+              return;
+            }
+            activeEl.blur();
+            setWeatherFocus({ section: 'controls', index: 1 });
+            return;
+          }
+          if (dir === 'left') {
+            activeEl.blur();
+            setScreen('default');
+            return;
+          }
+          return;
+        }
+
+        const hasHourly = weather.hourly24Hours.length > 0;
+        const hasDaily = weather.daily7Days.length > 0;
+        const hourMax = Math.max(0, weather.hourly24Hours.length - 1);
+        const dayMax = Math.max(0, weather.daily7Days.length - 1);
+        const hasAlerts = weather.activeAlerts.length > 0;
+
+        if (weatherFocus.section === 'header') {
+          if (dir === 'left') {
+            if (weatherFocus.index > 0) {
+              setWeatherFocus({ section: 'header', index: 0 });
+            } else {
+              setScreen('default');
+            }
+          } else if (dir === 'right') {
+            setWeatherFocus({ section: 'header', index: 1 });
+          } else if (dir === 'down') {
+            setWeatherFocus(
+              hasAlerts
+                ? { section: 'alert', index: 0 }
+                : hasHourly
+                ? { section: 'hourly', index: 0 }
+                : hasDaily
+                ? { section: 'daily', index: 0 }
+                : { section: 'controls', index: 0 }
+            );
+          }
+          return;
+        }
+
+        if (weatherFocus.section === 'alert') {
+          if (dir === 'left') {
+            setScreen('default');
+          } else if (dir === 'up') {
+            setWeatherFocus({ section: 'header', index: 1 });
+          } else if (dir === 'down') {
+            setWeatherFocus(
+              hasHourly
+                ? { section: 'hourly', index: 0 }
+                : hasDaily
+                ? { section: 'daily', index: 0 }
+                : { section: 'controls', index: 0 }
+            );
+          }
+          return;
+        }
+
+        if (weatherFocus.section === 'hourly') {
+          if (dir === 'left') {
+            if (weatherFocus.index > 0) {
+              setWeatherFocus((f) => ({ ...f, index: f.index - 1 }));
+            } else {
+              setScreen('default');
+            }
+          } else if (dir === 'right') {
+            setWeatherFocus((f) => ({
+              ...f,
+              index: Math.min(hourMax, f.index + 1),
+            }));
+          } else if (dir === 'up') {
+            setWeatherFocus(
+              hasAlerts ? { section: 'alert', index: 0 } : { section: 'header', index: 1 }
+            );
+          } else if (dir === 'down') {
+            setWeatherFocus(
+              hasDaily
+                ? { section: 'daily', index: Math.min(dayMax, weatherFocus.index % 7) }
+                : { section: 'controls', index: 0 }
+            );
+          }
+          return;
+        }
+
+        if (weatherFocus.section === 'daily') {
+          if (dir === 'left') {
+            if (weatherFocus.index > 0) {
+              setWeatherFocus((f) => ({ ...f, index: f.index - 1 }));
+            } else {
+              setScreen('default');
+            }
+          } else if (dir === 'right') {
+            setWeatherFocus((f) => ({
+              ...f,
+              index: Math.min(dayMax, f.index + 1),
+            }));
+          } else if (dir === 'up') {
+            setWeatherFocus(
+              hasHourly
+                ? { section: 'hourly', index: Math.min(hourMax, weatherFocus.index) }
+                : hasAlerts
+                ? { section: 'alert', index: 0 }
+                : { section: 'header', index: 1 }
+            );
+          } else if (dir === 'down') {
+            setWeatherFocus({ section: 'controls', index: 0 });
+          }
+          return;
+        }
+
+        // weatherFocus.section === 'controls'
+        // 0: Auto Location, 1: Search input, 2: Search button, 3: Sync Wallpaper, 4: Home Widget
+        if (dir === 'left') {
+          if (weatherFocus.index === 2) {
+            setWeatherFocus({ section: 'controls', index: 1 });
+          } else if (weatherFocus.index === 4) {
+            setWeatherFocus({ section: 'controls', index: 3 });
+          } else {
+            setScreen('default');
+          }
+        } else if (dir === 'right') {
+          if (weatherFocus.index === 1) {
+            setWeatherFocus({ section: 'controls', index: 2 });
+          } else if (weatherFocus.index === 3) {
+            setWeatherFocus({ section: 'controls', index: 4 });
+          }
+        } else if (dir === 'down') {
+          if (weatherFocus.index === 0) {
+            setWeatherFocus({ section: 'controls', index: 1 });
+          } else if (weatherFocus.index === 1 || weatherFocus.index === 2) {
+            if (allResults.length > 0) {
+              allResults[0].focus();
+              allResults[0].scrollIntoView({ block: 'nearest' });
+            } else {
+              setWeatherFocus({ section: 'controls', index: 3 });
+            }
+          } else if (weatherFocus.index === 3) {
+            setWeatherFocus({ section: 'controls', index: 4 });
+          }
+        } else if (dir === 'up') {
+          if (weatherFocus.index === 0) {
+            setWeatherFocus(
+              hasDaily
+                ? { section: 'daily', index: 0 }
+                : hasHourly
+                ? { section: 'hourly', index: 0 }
+                : hasAlerts
+                ? { section: 'alert', index: 0 }
+                : { section: 'header', index: 1 }
+            );
+          } else if (weatherFocus.index === 1 || weatherFocus.index === 2) {
+            setWeatherFocus({ section: 'controls', index: 0 });
+          } else if (weatherFocus.index === 3 || weatherFocus.index === 4) {
+            if (allResults.length > 0) {
+              const lastResult = allResults[allResults.length - 1];
+              lastResult.focus();
+              lastResult.scrollIntoView({ block: 'nearest' });
+            } else {
+              setWeatherFocus({ section: 'controls', index: 1 });
+            }
+          }
+        }
+        return;
+      }
+
+      if (screen === 'apps-drawer') {
+        const cols = getDrawerCols();
+        let nextIndex = drawerFocusIndex;
+
+        if (dir === 'left') {
+          nextIndex = Math.max(0, drawerFocusIndex - 1);
+        } else if (dir === 'right') {
+          nextIndex = Math.min(apps.length - 1, drawerFocusIndex + 1);
+        } else if (dir === 'down') {
+          nextIndex = Math.min(apps.length - 1, drawerFocusIndex + cols);
+        } else if (dir === 'up') {
+          if (drawerFocusIndex < cols && !movingAppId) {
+            setHomeFocusIndex(Math.min(drawerFocusIndex, pinnedApps.length - 1));
+            setScreen('default');
+            return;
+          }
+          nextIndex = Math.max(0, drawerFocusIndex - cols);
+        }
+
+        if (movingAppId) {
+          handleSwapOrMoveApp(nextIndex);
+        } else {
+          setDrawerFocusIndex(nextIndex);
+        }
+      }
+    },
+    [
+      modal,
+      screen,
+      homeFocusIndex,
+      pinnedApps.length,
+      drawerFocusIndex,
+      apps.length,
+      movingAppId,
+      weather,
+      weatherFocus,
+      handleSwapOrMoveApp,
+      handleNextWallpaper,
+      handlePrevWallpaper,
+      enterAmbientMode,
+      exitAmbientMode,
+      useLiteMode,
+    ]
+  );
+
+  const handleOkTap = useCallback(() => {
+    if (modal) {
+      if (modal.type === 'full-settings' && fullSettingsRef.current?.activateFocused()) {
+        return;
+      }
+      if (modal.type === 'album-picker' && albumPickerRef.current?.activateFocused()) {
+        return;
+      }
+      if (modal.type === 'app-action' && appActionRef.current?.activateFocused()) {
+        return;
+      }
+      if (modal.type === 'app-info' && systemAppInfoRef.current?.activateFocused()) {
+        return;
+      }
+      if (modal.type === 'wifi-qr' && wifiQrRef.current?.activateFocused()) {
+        return;
+      }
+      const dialog = getActiveDialog();
+      const focusables = dialog ? getDialogFocusables(dialog) : [];
+      const target =
+        (dialog ? getDialogFocusedElement(dialog, focusables) : null) ??
+        focusables[0] ??
+        null;
+      if (target) {
+        if (isTextInputElement(target)) {
+          activateTextInputEdit(target);
+        } else {
+          target.click();
+        }
+      }
+      return;
+    }
+    if (screen === 'default') {
+      const app = pinnedApps[homeFocusIndex];
+      if (app) handleLaunchApp(app);
+    } else if (screen === 'ambient') {
+      setModal({ type: 'qr-detail' });
+    } else if (screen === 'weather') {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl?.hasAttribute('data-weather-result')) {
+        activeEl.click();
+        return;
+      }
+      if (
+        weatherFocus.section === 'header' ||
+        weatherFocus.section === 'alert' ||
+        weatherFocus.section === 'hourly' ||
+        weatherFocus.section === 'daily' ||
+        weatherFocus.section === 'controls'
+      ) {
+        setWeatherActivateSignal((n) => n + 1);
+      }
+    } else if (screen === 'apps-drawer') {
+      if (movingAppId) {
+        setMovingAppId(null);
+      } else {
+        const app = apps[drawerFocusIndex];
+        if (app) {
+          handleLaunchApp(app);
+        }
+      }
+    } else if (screen === 'quick-settings') {
+      quickSettingsRef.current?.activateFocused();
+    }
+  }, [
+    modal,
+    screen,
+    pinnedApps,
+    homeFocusIndex,
+    apps,
+    drawerFocusIndex,
+    movingAppId,
+    weatherFocus.section,
+    handleLaunchApp,
+  ]);
+
+  const handleOkLongPress = useCallback(() => {
+    if (modal) return;
+    if (screen === 'default') {
+      const app = pinnedApps[homeFocusIndex];
+      if (app) {
+        openAppActionModal(app.id, 'default', true);
+        suppressOkLaunchUntilRef.current = performance.now() + 2000;
+      }
+    } else if (screen === 'apps-drawer') {
+      const app = apps[drawerFocusIndex];
+      if (app) {
+        openAppActionModal(app.id, 'drawer', true);
+        suppressOkLaunchUntilRef.current = performance.now() + 2000;
+      }
+    }
+  }, [modal, screen, pinnedApps, homeFocusIndex, apps, drawerFocusIndex, openAppActionModal]);
+
+  const handleBack = useCallback(() => {
+    if (modal) {
+      const subEvent = new CustomEvent('tv-modal-subback', { cancelable: true });
+      if (!window.dispatchEvent(subEvent)) {
+        return;
+      }
+      setModal(null);
+      return;
+    }
+    if (movingAppId) {
+      setMovingAppId(null);
+      return;
+    }
+    if (screen === 'weather') {
+      const subEvent = new CustomEvent('tv-weather-subback', { cancelable: true });
+      if (!window.dispatchEvent(subEvent)) {
+        return;
+      }
+    }
+    if (screen !== 'default') {
+      if (screen === 'ambient') {
+        exitAmbientMode();
+      } else {
+        setScreen('default');
+      }
+    }
+  }, [modal, movingAppId, screen, exitAmbientMode]);
+
+  // Keyboard D-pad & Android TV Hardware Back / OK long-press listener
+  const enterHoldTimerRef = useRef<number | null>(null);
+  const enterDidHoldRef = useRef(false);
+  const enterHeldActiveRef = useRef(false);
+  const pendingModalTextEditRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const handleDirectionRef = useRef(handleDirection);
+  handleDirectionRef.current = handleDirection;
+  const lastDpadDispatchRef = useRef<number>(0);
+  const lastDpadDirRef = useRef<'up' | 'down' | 'left' | 'right' | null>(null);
+  const dispatchDirectionDebounced = useCallback(
+    (
+      dir: 'up' | 'down' | 'left' | 'right',
+      options?: { isRepeat?: boolean }
+    ) => {
+      const isRepeat = Boolean(options?.isRepeat);
+      const now = performance.now();
+      const elapsed = now - lastDpadDispatchRef.current;
+      if (isRepeat) {
+        if (elapsed < 130) {
+          return;
+        }
+      } else if (elapsed < 25 && dir === lastDpadDirRef.current) {
+        return;
+      }
+      lastDpadDispatchRef.current = now;
+      lastDpadDirRef.current = dir;
+      handleDirectionRef.current(dir);
+    },
+    []
+  );
+  const dispatchDirectionRef = useRef(dispatchDirectionDebounced);
+  dispatchDirectionRef.current = dispatchDirectionDebounced;
+  const handleBackRef = useRef(handleBack);
+  handleBackRef.current = handleBack;
+  const handleGoHome = useCallback(() => {
+    setTouchRemoteSuppressed(true);
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (isTextInputElement(activeEl) && isActivelyEditingTextElement(activeEl)) {
+      armTextInputBorderOnly(activeEl);
+      activeEl.blur();
+    }
+    setModal(null);
+    setMovingAppId(null);
+    if (screenRef.current === 'ambient') {
+      exitAmbientModeRef.current();
+    } else {
+      setScreen('default');
+    }
+  }, []);
+  const handleGoHomeRef = useRef(handleGoHome);
+  handleGoHomeRef.current = handleGoHome;
+  const handleRemoteSettings = useCallback(() => {
+    setTouchRemoteSuppressed(true);
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (isTextInputElement(activeEl) && isActivelyEditingTextElement(activeEl)) {
+      armTextInputBorderOnly(activeEl);
+      activeEl.blur();
+    }
+    if (movingAppId) {
+      setMovingAppId(null);
+    }
+    if (screenRef.current === 'ambient') {
+      exitAmbientModeRef.current();
+    }
+    setModal((prev) =>
+      prev?.type === 'full-settings' ? null : { type: 'full-settings', tab: 'display' }
+    );
+  }, [movingAppId]);
+  const handleRemoteSettingsRef = useRef(handleRemoteSettings);
+  handleRemoteSettingsRef.current = handleRemoteSettings;
+  const handleOkTapRef = useRef(handleOkTap);
+  handleOkTapRef.current = handleOkTap;
+  const handleOkLongPressRef = useRef(handleOkLongPress);
+  handleOkLongPressRef.current = handleOkLongPress;
+  const modalRef = useRef(modal);
+  modalRef.current = modal;
+
+  useEffect(() => {
+    const isOkRemoteKey = (e: KeyboardEvent) =>
+      e.key === 'Enter' ||
+      e.key === 'NumpadEnter' ||
+      e.key === 'Select' ||
+      e.key === 'Accept' ||
+      e.code === 'Enter' ||
+      e.code === 'NumpadEnter' ||
+      e.keyCode === 13 ||
+      e.keyCode === 23 ||
+      e.keyCode === 66 ||
+      e.keyCode === 160;
+
+    const getRemoteDirection = (
+      e: KeyboardEvent
+    ): 'up' | 'down' | 'left' | 'right' | null => {
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'Up' ||
+        e.key === 'DPadUp' ||
+        e.code === 'ArrowUp' ||
+        e.keyCode === 19 ||
+        e.keyCode === 38
+      ) {
+        return 'up';
+      }
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'Down' ||
+        e.key === 'DPadDown' ||
+        e.code === 'ArrowDown' ||
+        e.keyCode === 20 ||
+        e.keyCode === 40
+      ) {
+        return 'down';
+      }
+      if (
+        e.key === 'ArrowLeft' ||
+        e.key === 'Left' ||
+        e.key === 'DPadLeft' ||
+        e.code === 'ArrowLeft' ||
+        e.keyCode === 21 ||
+        e.keyCode === 37
+      ) {
+        return 'left';
+      }
+      if (
+        e.key === 'ArrowRight' ||
+        e.key === 'Right' ||
+        e.key === 'DPadRight' ||
+        e.code === 'ArrowRight' ||
+        e.keyCode === 22 ||
+        e.keyCode === 39
+      ) {
+        return 'right';
+      }
+      return null;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      const isTextInput = isTextInputElement(targetEl);
+      if (
+        !isNativeAndroidPlatform() &&
+        isTextInput &&
+        targetEl.dataset.tvTextEditing !== 'true' &&
+        e.key.length === 1 &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        targetEl.readOnly = false;
+        targetEl.dataset.tvTextEditing = 'true';
+      }
+      const isActivelyEditingTextInput = isActivelyEditingTextElement(targetEl);
+      const dir = getRemoteDirection(e);
+      if (dir) {
+        try {
+          window.AmbientHomeGuard?.notifyDpadHandled?.();
+        } catch {
+          // Ignore bridge ack failures
+        }
+      }
+
+      if (
+        e.key === 'Escape' ||
+        e.key === 'GoBack' ||
+        e.key === 'BrowserBack' ||
+        e.keyCode === 4 ||
+        (e.key === 'Backspace' && !isActivelyEditingTextInput)
+      ) {
+        e.preventDefault();
+        setTouchRemoteSuppressed(true);
+        if (isActivelyEditingTextInput && isTextInput && targetEl) {
+          armTextInputBorderOnly(targetEl);
+          if (!modalRef.current) {
+            targetEl.blur();
+          }
+          return;
+        }
+        handleBackRef.current();
+        return;
+      }
+
+      if (
+        !isActivelyEditingTextInput &&
+        (e.key === 'Home' || e.code === 'Home' || e.keyCode === 3)
+      ) {
+        e.preventDefault();
+        if (e.repeat) return;
+        handleGoHomeRef.current();
+        return;
+      }
+
+      if (
+        e.key === 'Settings' ||
+        e.code === 'Settings' ||
+        e.keyCode === 176 ||
+        (!isActivelyEditingTextInput &&
+          (e.key === 'ContextMenu' ||
+            e.code === 'ContextMenu' ||
+            e.key === 'Menu' ||
+            e.keyCode === 82))
+      ) {
+        e.preventDefault();
+        if (e.repeat) return;
+        handleRemoteSettingsRef.current();
+        return;
+      }
+
+      if (dir === 'up' || dir === 'down') {
+        if (tag === 'SELECT') return;
+        e.preventDefault();
+        setTouchRemoteSuppressed(true);
+        if (isActivelyEditingTextInput && isTextInput && targetEl) {
+          armTextInputBorderOnly(targetEl);
+          if (!modalRef.current) targetEl.blur();
+        }
+        dispatchDirectionRef.current(dir, { isRepeat: e.repeat });
+        return;
+      }
+
+      if (isActivelyEditingTextInput && isTextInput && targetEl) {
+        if (dir === 'left' || dir === 'right') {
+          let selStart: number | null = null;
+          let selEnd: number | null = null;
+          try {
+            selStart = targetEl.selectionStart;
+            selEnd = targetEl.selectionEnd;
+          } catch {
+            selStart = null;
+            selEnd = null;
+          }
+          const atStart = selStart === null || (selStart === 0 && selEnd === 0);
+          const atEnd =
+            selStart === null ||
+            (selStart === targetEl.value.length && selEnd === targetEl.value.length);
+          if (dir === 'left' && atStart) {
+            e.preventDefault();
+            setTouchRemoteSuppressed(true);
+            armTextInputBorderOnly(targetEl);
+            if (!modalRef.current) targetEl.blur();
+            dispatchDirectionRef.current('left', { isRepeat: e.repeat });
+            return;
+          }
+          if (dir === 'right' && atEnd) {
+            e.preventDefault();
+            setTouchRemoteSuppressed(true);
+            armTextInputBorderOnly(targetEl);
+            if (!modalRef.current) targetEl.blur();
+            dispatchDirectionRef.current('right', { isRepeat: e.repeat });
+            return;
+          }
+        }
+        return;
+      }
+
+      if (dir === 'left' || dir === 'right') {
+        e.preventDefault();
+        setTouchRemoteSuppressed(true);
+        dispatchDirectionRef.current(dir, { isRepeat: e.repeat });
+      } else if (isOkRemoteKey(e)) {
+        if (tag === 'SELECT') return;
+        if (isActivelyEditingTextInput) return;
+        e.preventDefault();
+        if (e.repeat) {
+          return;
+        }
+        setTouchRemoteSuppressed(true);
+        if (modalRef.current) {
+          if (performance.now() < suppressOkLaunchUntilRef.current) {
+            return;
+          }
+          const dialog = getActiveDialog();
+          const focusables = dialog ? getDialogFocusables(dialog) : [];
+          const modalTarget =
+            (dialog ? getDialogFocusedElement(dialog, focusables) : null) ??
+            focusables[0] ??
+            null;
+          if (isTextInputElement(modalTarget)) {
+            pendingModalTextEditRef.current = modalTarget;
+            return;
+          }
+          pendingModalTextEditRef.current = null;
+          handleOkTapRef.current();
+          return;
+        }
+        enterDidHoldRef.current = false;
+        enterHeldActiveRef.current = true;
+        if (enterHoldTimerRef.current) {
+          window.clearTimeout(enterHoldTimerRef.current);
+        }
+        enterHoldTimerRef.current = window.setTimeout(() => {
+          enterDidHoldRef.current = true;
+          handleOkLongPressRef.current();
+        }, 420);
+      }
+    };
+
+    const onKeyPress = (e: KeyboardEvent) => {
+      if (!isOkRemoteKey(e)) return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      const isActivelyEditingTextInput = isActivelyEditingTextElement(targetEl);
+      if (!isActivelyEditingTextInput && tag !== 'SELECT') {
+        e.preventDefault();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (!isOkRemoteKey(e)) return;
+      const pendingEditInput = pendingModalTextEditRef.current;
+      pendingModalTextEditRef.current = null;
+      if (pendingEditInput) {
+        e.preventDefault();
+        if (pendingEditInput.isConnected) {
+          activateTextInputEdit(pendingEditInput);
+        }
+        return;
+      }
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      const isActivelyEditingTextInput = isActivelyEditingTextElement(targetEl);
+      if (isActivelyEditingTextInput || tag === 'SELECT') return;
+
+      e.preventDefault();
+      if (enterHoldTimerRef.current) {
+        window.clearTimeout(enterHoldTimerRef.current);
+        enterHoldTimerRef.current = null;
+      }
+
+      if (enterDidHoldRef.current) {
+        suppressOkLaunchUntilRef.current = performance.now() + 250;
+        enterDidHoldRef.current = false;
+        enterHeldActiveRef.current = false;
+        return;
+      }
+
+      if (enterHeldActiveRef.current) {
+        enterHeldActiveRef.current = false;
+        if (!modalRef.current && performance.now() >= suppressOkLaunchUntilRef.current) {
+          handleOkTapRef.current();
+        }
+      }
+    };
+
+    const onCaptureClick = (e: MouseEvent) => {
+      if (enterDidHoldRef.current || performance.now() < suppressOkLaunchUntilRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const onCapturePointerUp = () => {
+      if (suppressOkLaunchUntilRef.current > performance.now() + 220) {
+        suppressOkLaunchUntilRef.current = performance.now() + 220;
+      }
+    };
+
+    const onHardwareBack = () => {
+      setTouchRemoteSuppressed(true);
+      handleBackRef.current();
+    };
+
+    const onHardwareHome = () => {
+      handleGoHomeRef.current();
+    };
+
+    const onHardwareSettings = () => {
+      handleRemoteSettingsRef.current();
+    };
+
+    const onHardwareDpad = (e: Event) => {
+      const raw = (
+        e as CustomEvent<
+          | 'up'
+          | 'down'
+          | 'left'
+          | 'right'
+          | { dir?: string; repeat?: boolean; seq?: number }
+        >
+      ).detail;
+      const dir = typeof raw === 'string' ? raw : raw?.dir;
+      const isRepeat =
+        typeof raw === 'object' && raw !== null ? Boolean(raw.repeat) : false;
+      if (
+        dir !== 'up' &&
+        dir !== 'down' &&
+        dir !== 'left' &&
+        dir !== 'right'
+      ) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl?.tagName === 'SELECT') return;
+      if (isActivelyEditingTextElement(activeEl) && isTextInputElement(activeEl)) {
+        if (dir === 'up' || dir === 'down') {
+          armTextInputBorderOnly(activeEl);
+          if (!modalRef.current) activeEl.blur();
+        } else {
+          return;
+        }
+      }
+      setTouchRemoteSuppressed(true);
+      dispatchDirectionRef.current(dir, { isRepeat });
+    };
+
+    const onHardwareOkLongPress = () => {
+      setTouchRemoteSuppressed(true);
+      if (enterHoldTimerRef.current) {
+        window.clearTimeout(enterHoldTimerRef.current);
+        enterHoldTimerRef.current = null;
+      }
+      enterDidHoldRef.current = true;
+      enterHeldActiveRef.current = false;
+      suppressOkLaunchUntilRef.current = performance.now() + 2000;
+      handleOkLongPressRef.current();
+    };
+
+    const onHardwareOkLongPressEnd = () => {
+      if (enterHoldTimerRef.current) {
+        window.clearTimeout(enterHoldTimerRef.current);
+        enterHoldTimerRef.current = null;
+      }
+      enterDidHoldRef.current = false;
+      enterHeldActiveRef.current = false;
+      suppressOkLaunchUntilRef.current = performance.now() + 250;
+    };
+
+    const onSuppressTouchRemoteWake = () => {
+      suppressTouchWakeUntilRef.current = performance.now() + 900;
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keypress', onKeyPress, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('click', onCaptureClick, true);
+    window.addEventListener('pointerup', onCapturePointerUp, true);
+    window.addEventListener('tv-hardware-back', onHardwareBack);
+    window.addEventListener('tv-hardware-home', onHardwareHome);
+    window.addEventListener('tv-hardware-settings', onHardwareSettings);
+    window.addEventListener('tv-hardware-dpad', onHardwareDpad);
+    window.addEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
+    window.addEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
+    window.addEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keypress', onKeyPress, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('click', onCaptureClick, true);
+      window.removeEventListener('pointerup', onCapturePointerUp, true);
+      window.removeEventListener('tv-hardware-back', onHardwareBack);
+      window.removeEventListener('tv-hardware-home', onHardwareHome);
+      window.removeEventListener('tv-hardware-settings', onHardwareSettings);
+      window.removeEventListener('tv-hardware-dpad', onHardwareDpad);
+      window.removeEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
+      window.removeEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
+      window.removeEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
+      if (enterHoldTimerRef.current) window.clearTimeout(enterHoldTimerRef.current);
+    };
+  }, []);
+
+  // Touch swipe navigation between Default / Ambient / Quick Settings / Apps Drawer
+  const suppressTouchWakeUntilRef = useRef<number>(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (performance.now() >= suppressTouchWakeUntilRef.current) {
+      setTouchRemoteSuppressed(false);
+    }
+    if (modal || e.touches.length !== 1) return;
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
+  const onTouchEnd = (e: React.TouchEvent) => {
+    if (!touchStartRef.current || modal) return;
+    const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+    const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
+
+    if (Math.abs(dx) < 55 && Math.abs(dy) < 55) return;
+
+    if (Math.abs(dx) > Math.abs(dy)) {
+      if (dx > 60 && screen === 'default') {
+        setQsFocusIndex(0);
+        setScreen('quick-settings');
+      } else if (dx < -60 && screen === 'default') {
+        setWeatherFocus(getInitialWeatherDrawerFocus(weather));
+        setScreen('weather');
+      } else if (dx < -60 && screen === 'quick-settings') {
+        setScreen('default');
+      } else if (dx > 60 && screen === 'weather') {
+        setScreen('default');
+      } else if (dx < -55 && screen === 'ambient') {
+        handleNextWallpaper();
+      } else if (dx > 55 && screen === 'ambient') {
+        handlePrevWallpaper();
+      }
+    } else {
+      if (dy > 65 && screen === 'default') {
+        enterAmbientMode();
+      } else if (dy < -65 && screen === 'default') {
+        setDrawerFocusIndex(homeFocusIndex);
+        setScreen('apps-drawer');
+      } else if (dy < -65 && screen === 'ambient') {
+        exitAmbientMode();
+      } else if (dy > 55 && screen === 'ambient') {
+        setAmbientRevealSignal((n) => n + 1);
+      }
+    }
+  };
+
+  // Modal helpers
+  const modalApp =
+    modal && (modal.type === 'app-action' || modal.type === 'app-info')
+      ? apps.find((a) => a.id === modal.appId) ?? null
+      : null;
+
+  const brokenImageIdsRef = useRef(brokenImageIds);
+  brokenImageIdsRef.current = brokenImageIds;
+
+  const handleBackdropImageError = useCallback(
+    (failedId: string) => {
+      setBrokenImageIds((prev) => {
+        if (prev[failedId]) return prev;
+        return { ...prev, [failedId]: true };
+      });
+      const fallbackNext = activeSlideshowPool.find(
+        (w) => w.id !== failedId && !brokenImageIdsRef.current[w.id]
+      );
+      if (fallbackNext && failedId === activeWallpaper.id) {
+        setActiveWallpaperId(fallbackNext.id);
+      }
+    },
+    [activeSlideshowPool, activeWallpaper.id]
+  );
+
+  return (
+    <main
+      onTouchStart={onTouchStart}
+      onTouchEnd={onTouchEnd}
+      className="relative h-dvh w-screen overflow-hidden bg-[#07080A] text-white"
+    >
+      {/* Full-bleed Wallpaper Background Canvas with Smooth Cross-Dissolve */}
+      <BackdropCanvas
+        wallpaper={activeWallpaper}
+        nextWallpaper={nextWallpaper}
+        scrimOpacity={settings.scrimOpacity}
+        isAmbient={screen === 'ambient'}
+        isVisible={isPageVisible}
+        animationQuality={animationQuality}
+        fastTransition={useLiteMode}
+        preloadDelayMs={runtimeProfile.preloadNextDelayMs}
+        allowPreDecode={runtimeProfile.allowImagePreDecode}
+        onImageError={handleBackdropImageError}
+      />
+
+      {/* SCREEN 1: DEFAULT HOME VIEW ("Default after on") */}
+      {screen !== 'ambient' && screen !== 'apps-drawer' && (
+        <div className="relative z-10 flex h-full w-full flex-col justify-between px-5 pt-5 pb-0 sm:px-14 sm:pt-10 sm:pb-0">
+          {/* Top Row: Optional 12h Local Clock (left) & Weather Forecast (right) */}
+          <header className="flex items-start justify-between gap-4">
+            <div className="flex flex-col items-start">
+              {settings.showClock && (
+                <LauncherClock
+                  format={settings.clockFormat}
+                  isPageVisible={isPageVisible}
+                  className="font-display text-3xl font-light tracking-tight text-white tabular-nums sm:text-5xl"
+                />
+              )}
+              <button
+                type="button"
+                onClick={enterAmbientMode}
+                aria-label="Enter Ambient artwork view"
+                className={`${
+                  settings.showClock ? 'mt-1.5' : ''
+                } inline-flex min-h-[38px] items-center gap-1 rounded-xl px-2 text-xs text-white/65 transition-colors hover:bg-white/10 hover:text-white/95`}
+              >
+                <ChevronUp size={14} aria-hidden="true" />
+                <span>Ambient view</span>
+              </button>
+            </div>
+
+            <WeatherWidget
+              weather={weather}
+              onOpenDetail={() => {
+                setWeatherFocus(getInitialWeatherDrawerFocus(weather));
+                setScreen('weather');
+              }}
+            />
+          </header>
+
+          {/* Bottom Dock: 5 Pinned 16:9 Apps (bottom distance == left/right edge distance on TV) + chevrons centered inside that gap */}
+          <footer className="flex w-full flex-col items-center">
+            {/* 5 Pinned App Slots symmetrically aligned to container edges */}
+            <div
+              ref={dockRef}
+              className="relative grid w-full grid-cols-5 gap-2 overflow-visible sm:gap-5"
+            >
+              {webviewVisible && isPageVisible && (
+                <FerrofluidAura
+                  containerRef={dockRef}
+                  activeKey={activeHomeKey}
+                  getElementByKey={getDockTileEl}
+                  intensity={settings.ferrofluidIntensity}
+                  animationQuality={animationQuality}
+                  borderRadius={12}
+                  variant="tile"
+                  liteMode={useLiteMode}
+                />
+              )}
+
+              {pinnedApps.map((app, idx) => (
+                <AppTile
+                  key={app.id}
+                  app={app}
+                  compact
+                  isFocused={homeFocusIndex === idx}
+                  onFocus={() => setHomeFocusIndex(idx)}
+                  onSelect={() => handleLaunchApp(app)}
+                  onLongPress={() => openAppActionModal(app.id, 'default', true)}
+                  tileRef={(el) => {
+                    dockTileRefs.current[app.id] = el;
+                  }}
+                />
+              ))}
+            </div>
+
+            {/* Bottom gap: Quick Settings chevron (left) & Down chevron (center) placed inside the bottom margin */}
+            <div className="grid h-10 w-full grid-cols-3 items-center sm:h-14">
+              <div className="flex justify-start">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQsFocusIndex(0);
+                    setScreen('quick-settings');
+                  }}
+                  aria-label="Open Quick Settings"
+                  className="group flex h-9 items-center justify-center gap-1 rounded-full px-2 text-white/70 transition-all hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:scale-95 sm:h-11 sm:px-2.5"
+                >
+                  <ChevronLeft
+                    size={16}
+                    className="transition-transform group-hover:-translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                  <Settings size={19} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerFocusIndex(homeFocusIndex);
+                    setScreen('apps-drawer');
+                  }}
+                  aria-label="Open all apps drawer"
+                  className="flex h-9 min-w-[76px] items-center justify-center rounded-full text-white/80 transition-all hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:scale-95 sm:h-11 sm:min-w-[84px]"
+                >
+                  <ChevronDown size={24} />
+                </button>
+              </div>
+
+              <div aria-hidden="true" />
+            </div>
+          </footer>
+        </div>
+      )}
+
+      {/* SCREEN 2: AMBIENT BACKDROP VIEW ("Dpad up from Default view") */}
+      {screen === 'ambient' && (
+        <div className="relative z-10 h-full w-full">
+          <AmbientView
+            wallpaper={activeWallpaper}
+            revealSignal={ambientRevealSignal}
+            uiHideDelaySec={settings.ambientUiHideSec}
+            onExitAmbient={exitAmbientMode}
+            onPrevWallpaper={handlePrevWallpaper}
+            onNextWallpaper={handleNextWallpaper}
+            onOpenQrDetail={() => setModal({ type: 'qr-detail' })}
+          />
+        </div>
+      )}
+
+      {/* SCREEN 3: ALL APPS DRAWER ("Dpad down from default view") */}
+      {screen === 'apps-drawer' && (
+        <div className="relative z-20 h-full w-full">
+          <AppsDrawer
+            apps={apps}
+            focusedIndex={drawerFocusIndex}
+            movingAppId={movingAppId}
+            showClock={settings.showClock}
+            clockFormat={settings.clockFormat}
+            isPageVisible={isPageVisible}
+            weather={weather}
+            ferrofluidIntensity={settings.ferrofluidIntensity}
+            animationQuality={animationQuality}
+            liteMode={useLiteMode}
+            onFocusIndex={setDrawerFocusIndex}
+            onSelectApp={(app, idx) => {
+              if (movingAppId) {
+                if (app.id === movingAppId) {
+                  setMovingAppId(null);
+                } else {
+                  handleSwapOrMoveApp(idx);
+                }
+              } else {
+                handleLaunchApp(app);
+              }
+            }}
+            onLongPressApp={(app) => openAppActionModal(app.id, 'drawer', true)}
+            onDoneMoving={() => setMovingAppId(null)}
+            onOpenWeatherDetail={() => {
+              setMovingAppId(null);
+              setWeatherFocus(getInitialWeatherDrawerFocus(weather));
+              setScreen('weather');
+            }}
+            onBackHome={() => {
+              setMovingAppId(null);
+              setScreen('default');
+            }}
+          />
+        </div>
+      )}
+
+      {/* SCREEN 4: QUICK SETTINGS SLIDE-OUT DRAWER ("Dpad left to Quick Settings") */}
+      <QuickSettingsDrawer
+        ref={quickSettingsRef}
+        isOpen={screen === 'quick-settings'}
+        hasModalOverlay={modal !== null}
+        focusedIndex={qsFocusIndex}
+        onFocusIndex={setQsFocusIndex}
+        settings={settings}
+        weather={weather}
+        isNativeAndroid={isNativeAndroid}
+        tvInputs={tvInputs}
+        inputsLoading={inputsLoading}
+        onExpandInputs={() => void refreshNativeTvInputs()}
+        onSelectTvInput={(inp) => void handleSelectTvInput(inp)}
+        onOpenInputSettings={() => void handleOpenInputSettings()}
+        btPermissionRequired={btPermissionRequired}
+        btLoading={btLoading}
+        onExpandBluetooth={() => void refreshNativeBluetooth()}
+        onToggleBluetoothRadio={() => void handleToggleBluetoothRadio()}
+        onToggleBluetoothDevice={(device) => void handleToggleBluetoothDevice(device)}
+        onOpenBluetoothSettings={() => void handleOpenBluetoothSettings()}
+        onRequestBluetoothPermission={() => void handleRequestBluetoothPermission()}
+        wifiStatus={effectiveWifiStatus}
+        wifiLoading={wifiLoading}
+        onExpandWifi={() => void refreshNativeWifi()}
+        onRefreshWifi={() => void refreshNativeWifi()}
+        onRequestWifiPermission={() => void handleRequestWifiPermission()}
+        onConnectWifi={() => void handleOpenWifiSettings()}
+        onOpenWifiQrModal={() => setModal({ type: 'wifi-qr' })}
+        onUpdateSettings={(patch) => {
+          if (patch.showTouchRemote) setTouchRemoteSuppressed(false);
+          setSettings((s) => ({ ...s, ...patch }));
+        }}
+        onToggleWeather={() =>
+          setWeather((w) => ({ ...w, enabled: !w.enabled }))
+        }
+        onOpenFullSettings={(tab = 'display') =>
+          setModal({ type: 'full-settings', tab })
+        }
+        onOpenSystemSettings={() => void handleOpenSystemSettings()}
+        onOpenAlbumPicker={() => setModal({ type: 'album-picker' })}
+        onNextWallpaper={handleNextWallpaper}
+        onClose={() => setScreen('default')}
+        liteMode={useLiteMode}
+      />
+
+      {/* SCREEN 5: WEATHER SLIDE-OUT DRAWER ("Dpad right past last app") */}
+      <WeatherDrawer
+        isOpen={screen === 'weather'}
+        weather={weather}
+        syncBackgroundToWeather={settings.syncBackgroundToWeather}
+        focus={weatherFocus}
+        onFocusChange={(next) =>
+          setWeatherFocus((prev) =>
+            prev.section === next.section && prev.index === next.index ? prev : next
+          )
+        }
+        activateSignal={weatherActivateSignal}
+        onUseGps={() => setWeather((w) => ({ ...w, locationMode: 'gps' }))}
+        onSelectManualCity={(city) =>
+          setWeather((w) => ({
+            ...w,
+            locationMode: 'manual',
+            manualCity: city,
+            activeLocationLabel: city.name,
+          }))
+        }
+        onToggleEnabled={() =>
+          setWeather((w) => ({ ...w, enabled: !w.enabled }))
+        }
+        onToggleSyncBackground={() =>
+          setSettings((s) => ({
+            ...s,
+            syncBackgroundToWeather: !s.syncBackgroundToWeather,
+          }))
+        }
+        onRefresh={() =>
+          void refreshWeather(weather.locationMode, weather.manualCity)
+        }
+        onClose={() => setScreen('default')}
+        liteMode={useLiteMode}
+      />
+
+      {/* Optional On-Screen Touch D-Pad Remote (auto-hides on hardware D-pad input) */}
+      <TouchRemote
+        visible={settings.showTouchRemote && !touchRemoteSuppressed}
+        onDirection={dispatchDirectionDebounced}
+        onOkTap={handleOkTap}
+        onOkLongPress={handleOkLongPress}
+        onBack={handleBack}
+        onHome={handleGoHome}
+        onHide={() => setSettings((s) => ({ ...s, showTouchRemote: false }))}
+      />
+
+      {/* App Launch / System Settings Toast Banner */}
+      {launchToast && (
+        <div
+          role="status"
+          className="fixed top-6 left-1/2 z-50 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-white/20 bg-[#10141E]/90 px-5 py-3 text-sm text-white shadow-2xl backdrop-blur-xl sm:text-base"
+        >
+          <span>{launchToast.title}</span>
+          <span className="text-xs text-white/60 sm:text-sm">{launchToast.detail}</span>
+        </div>
+      )}
+
+      {/* Modals */}
+      {modal?.type === 'app-action' && modalApp && (
+        <AppActionModal
+          ref={appActionRef}
+          app={modalApp}
+          from={modal.from}
+          canUninstall={isNativeAndroid || apps.length > 5}
+          isNativeAndroid={isNativeAndroid}
+          onLaunch={handleLaunchApp}
+          onOpenInfo={(appId) => setModal({ type: 'app-info', appId })}
+          onStartMove={(appId) => {
+            const idx = apps.findIndex((a) => a.id === appId);
+            setMovingAppId(appId);
+            if (idx >= 0) setDrawerFocusIndex(idx);
+            setModal(null);
+            setScreen('apps-drawer');
+          }}
+          onUninstall={handleUninstallApp}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'app-info' && modalApp && (
+        <SystemAppInfoModal
+          ref={systemAppInfoRef}
+          app={modalApp}
+          canUninstall={isNativeAndroid || apps.length > 5}
+          isNativeAndroid={isNativeAndroid}
+          onLaunch={handleLaunchApp}
+          onClearCache={handleClearCache}
+          onOpenNativeDetails={
+            isNativeAndroid
+              ? (pkg) => {
+                  setModal(null);
+                  void openNativeAppDetails(pkg);
+                }
+              : undefined
+          }
+          onUninstall={handleUninstallApp}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'album-picker' && (
+        <AlbumPickerModal
+          ref={albumPickerRef}
+          curatedWallpapers={visibleCuratedWallpapers}
+          localWallpapers={localWallpapers}
+          customUrlWallpapers={customUrlWallpapers}
+          activeWallpaperId={activeWallpaper.id}
+          slideshowIntervalSec={settings.slideshowIntervalSec}
+          autoStartAmbientMode={settings.autoStartAmbientMode}
+          preventStockAmbientMode={settings.preventStockAmbientMode}
+          ambientInactivitySec={settings.ambientInactivitySec}
+          ambientSlideshowIntervalSec={settings.ambientSlideshowIntervalSec}
+          ambientUiHideSec={settings.ambientUiHideSec}
+          slideshowPools={settings.slideshowPools}
+          customAlbumPools={settings.customAlbumPools}
+          syncBackgroundToWeather={settings.syncBackgroundToWeather}
+          activeWeatherTag={activeWeatherTag}
+          weatherTagsMap={settings.wallpaperWeatherTags}
+          activePoolCount={activeSlideshowPool.length}
+          usedWeatherFallback={usedWeatherFallback}
+          refreshingCatalog={refreshingCatalog}
+          removedCuratedCount={restorableWallpapers.length}
+          restorableWallpapers={restorableWallpapers}
+          lockedWallpaperIds={settings.lockedWallpaperIds}
+          isNativeAndroid={isNativeAndroid}
+          onToggleLockWallpaper={(id) =>
+            setSettings((s) => ({
+              ...s,
+              lockedWallpaperIds: s.lockedWallpaperIds.includes(id)
+                ? s.lockedWallpaperIds.filter((x) => x !== id)
+                : [...s.lockedWallpaperIds, id],
+            }))
+          }
+          onPurgeOldestWallpapers={(category) => {
+            const lockedSet = new Set(settings.lockedWallpaperIds);
+            const candidates = visibleCuratedWallpapers.filter((w) => {
+              if (w.sourceType !== 'curated') return false;
+              if (w.id === activeWallpaper.id) return false;
+              if (lockedSet.has(w.id)) return false;
+              if (category && w.category !== category) return false;
+              return true;
+            });
+            const toPurge = candidates.slice(0, 25);
+            if (toPurge.length > 0) {
+              const builtinIds = toPurge
+                .filter((w) => isBuiltinCuratedWallpaperId(w.id))
+                .map((w) => w.id);
+              const remoteItems = toPurge.filter(
+                (w) => !isBuiltinCuratedWallpaperId(w.id)
+              );
+              if (builtinIds.length > 0) {
+                const builtinSet = new Set(builtinIds);
+                setSettings((s) => ({
+                  ...s,
+                  hiddenWallpaperIds: Array.from(
+                    new Set([...s.hiddenWallpaperIds, ...builtinIds])
+                  ),
+                  dismissedRestoreIds: (s.dismissedRestoreIds ?? []).filter(
+                    (id) => !builtinSet.has(id)
+                  ),
+                }));
+              }
+              if (remoteItems.length > 0) {
+                const updatedCatalog = purgeRemoteCatalogItems(remoteItems);
+                setCuratedWallpapers(updatedCatalog);
+                setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+              }
+            }
+            void clearDeviceImageCaches();
+          }}
+          onToggleSlideshowPool={(poolKey: SlideshowPoolKey) =>
+            setSettings((s) => ({
+              ...s,
+              slideshowPools: {
+                ...s.slideshowPools,
+                [poolKey]: !s.slideshowPools[poolKey],
+              },
+            }))
+          }
+          onToggleCustomAlbumPool={(albumKey: string) =>
+            setSettings((s) => ({
+              ...s,
+              customAlbumPools: {
+                ...s.customAlbumPools,
+                [albumKey]: s.customAlbumPools[albumKey] === false,
+              },
+            }))
+          }
+          onSetAllSlideshowPools={(enabled, albumKeys) =>
+            setSettings((s) => {
+              const nextPools = { ...s.slideshowPools };
+              (Object.keys(SLIDESHOW_POOL_LABELS) as SlideshowPoolKey[]).forEach((k) => {
+                nextPools[k] = enabled;
+              });
+              const nextCustomAlbums = { ...s.customAlbumPools };
+              albumKeys.forEach((ak) => {
+                nextCustomAlbums[ak] = enabled;
+              });
+              return {
+                ...s,
+                slideshowPools: nextPools,
+                customAlbumPools: nextCustomAlbums,
+              };
+            })
+          }
+          onToggleSyncWeather={() =>
+            setSettings((s) => ({
+              ...s,
+              syncBackgroundToWeather: !s.syncBackgroundToWeather,
+            }))
+          }
+          onToggleImageWeatherTag={handleToggleImageWeatherTag}
+          onRefreshCatalog={handleRefreshCatalog}
+          onRestoreSelectedWallpapers={(idsToRestore) => {
+            if (idsToRestore.length === 0) return;
+            const restoreSet = new Set(idsToRestore);
+            setSettings((s) => ({
+              ...s,
+              hiddenWallpaperIds: s.hiddenWallpaperIds.filter(
+                (id) => !restoreSet.has(id)
+              ),
+              dismissedRestoreIds: (s.dismissedRestoreIds ?? []).filter(
+                (id) => !restoreSet.has(id)
+              ),
+            }));
+            const remoteIds = idsToRestore.filter(
+              (id) => !isBuiltinCuratedWallpaperId(id)
+            );
+            if (remoteIds.length > 0) {
+              const updatedCatalog = restoreSelectedRemoteCatalogItems(remoteIds);
+              setCuratedWallpapers(updatedCatalog);
+              setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+            }
+          }}
+          onClearUntickedRestorable={(untickedIds) => {
+            if (untickedIds.length === 0) return;
+            const builtinUnticked = untickedIds.filter((id) =>
+              hiddenWallpaperSet.has(id)
+            );
+            const remoteUnticked = untickedIds.filter(
+              (id) => !isBuiltinCuratedWallpaperId(id)
+            );
+            if (builtinUnticked.length > 0) {
+              setSettings((s) => ({
+                ...s,
+                dismissedRestoreIds: Array.from(
+                  new Set([...(s.dismissedRestoreIds ?? []), ...builtinUnticked])
+                ),
+              }));
+            }
+            if (remoteUnticked.length > 0) {
+              removePurgedRemoteCatalogItems(remoteUnticked);
+              setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+            }
+          }}
+          onSelectWallpaper={selectMainWallpaper}
+          onUploadFiles={async (files, meta?: LocalAlbumUploadMeta) => {
+            const added = await saveLocalAlbumFiles(files, meta);
+            if (added.length > 0) {
+              setLocalWallpapers((prev) => [...prev, ...added]);
+              setSettings((s) => {
+                const nextCustom = { ...s.customAlbumPools };
+                let hasUntagged = false;
+                for (const item of added) {
+                  const key = getAlbumPoolKey(item.album);
+                  if (key) {
+                    nextCustom[key] = nextCustom[key] ?? true;
+                  } else {
+                    hasUntagged = true;
+                  }
+                }
+                return {
+                  ...s,
+                  customAlbumPools: nextCustom,
+                  slideshowPools: hasUntagged
+                    ? { ...s.slideshowPools, 'local-album': true }
+                    : s.slideshowPools,
+                };
+              });
+              selectMainWallpaper(added[0].id);
+            }
+          }}
+          onDeleteLocalPhoto={async (id) => {
+            await removeLocalAlbumPhoto(id);
+            const remaining = allWallpapers.filter((w) => w.id !== id);
+            setLocalWallpapers((prev) => prev.filter((p) => p.id !== id));
+            if (remaining[0]) {
+              if (activeWallpaperId === id) {
+                setActiveWallpaperId(remaining[0].id);
+              }
+              if (settings.pinnedWallpaperId === id) {
+                setSettings((s) => ({ ...s, pinnedWallpaperId: remaining[0].id }));
+              }
+            }
+          }}
+          onHideCuratedWallpaper={(id) => {
+            const item = curatedWallpapers.find((w) => w.id === id);
+            const remaining = allWallpapers.filter((w) => w.id !== id);
+            if (item && !isBuiltinCuratedWallpaperId(id)) {
+              const updatedCatalog = purgeRemoteCatalogItems([item]);
+              setCuratedWallpapers(updatedCatalog);
+              setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+            } else {
+              setSettings((s) => ({
+                ...s,
+                hiddenWallpaperIds: s.hiddenWallpaperIds.includes(id)
+                  ? s.hiddenWallpaperIds
+                  : [...s.hiddenWallpaperIds, id],
+                dismissedRestoreIds: (s.dismissedRestoreIds ?? []).filter(
+                  (entryId) => entryId !== id
+                ),
+              }));
+            }
+            if (remaining[0]) {
+              if (activeWallpaperId === id) {
+                setActiveWallpaperId(remaining[0].id);
+              }
+              if (settings.pinnedWallpaperId === id) {
+                setSettings((s) => ({ ...s, pinnedWallpaperId: remaining[0].id }));
+              }
+            }
+          }}
+          onClearLocalAlbum={async () => {
+            await clearLocalAlbumPhotos();
+            setLocalWallpapers([]);
+          }}
+          onAddCustomUrl={(url, title, creator, album) => {
+            if (!isSafeHttpUrl(url) || isPolyHavenSphereRenderUrl(url)) return;
+            const cleanTitle = sanitizeWallpaperText(title, 80) || 'Custom Backdrop';
+            const cleanCreator = sanitizeWallpaperText(creator, 64) || 'Web Image';
+            const cleanAlbum = normalizeAlbumName(album);
+            const albumKey = getAlbumPoolKey(cleanAlbum);
+            const item: WallpaperItem = {
+              id: `url-${Date.now()}`,
+              title: cleanTitle,
+              creator: cleanCreator,
+              ...(cleanAlbum ? { album: cleanAlbum } : {}),
+              sourceUrl: url,
+              imageUrl: url,
+              sourceType: 'custom-urls',
+              weatherTags: ['none'],
+            };
+            setCustomUrlWallpapers((prev) => [...prev, item]);
+            setSettings((s) => ({
+              ...s,
+              customAlbumPools: albumKey
+                ? {
+                    ...s.customAlbumPools,
+                    [albumKey]: s.customAlbumPools[albumKey] ?? true,
+                  }
+                : s.customAlbumPools,
+              slideshowPools: albumKey
+                ? s.slideshowPools
+                : { ...s.slideshowPools, 'custom-urls': true },
+            }));
+            selectMainWallpaper(item.id);
+          }}
+          onAddCustomUrlBatch={(items, album, weatherTags) => {
+            if (!Array.isArray(items) || items.length === 0) return;
+            const cleanAlbum = normalizeAlbumName(album);
+            const albumKey = getAlbumPoolKey(cleanAlbum);
+            const specificTags = (weatherTags ?? []).filter((t) => t !== 'none');
+            const finalTags: WeatherTag[] = specificTags.length > 0 ? specificTags : ['none'];
+            const existingUrls = new Set(customUrlWallpapers.map((w) => w.imageUrl));
+            const baseStamp = Date.now();
+            const created: WallpaperItem[] = [];
+            const pendingPanoramas: Array<{
+              slug: string;
+              rawUrl: string;
+              sourceUrl: string;
+              title: string;
+              creator: string;
+              idx: number;
+            }> = [];
+
+            items.forEach((entry, idx) => {
+              const rawUrl = (entry.url || '').trim();
+              if (!rawUrl || isPolyHavenSphereRenderUrl(rawUrl)) return;
+              const cleanTitle = sanitizeWallpaperText(entry.title, 80) || 'Custom Backdrop';
+              const baseCreator = sanitizeWallpaperText(entry.creator, 64) || 'Web Image';
+              const lic = sanitizeWallpaperText(entry.licenseLabel, 24);
+              const creatorWithLic =
+                lic && !baseCreator.toLowerCase().includes(lic.toLowerCase())
+                  ? sanitizeWallpaperText(`${baseCreator} · ${lic}`, 64) || baseCreator
+                  : baseCreator;
+              const safeSource =
+                entry.sourceUrl && isSafeHttpUrl(entry.sourceUrl)
+                  ? entry.sourceUrl
+                  : isSafeHttpUrl(rawUrl)
+                  ? rawUrl
+                  : '';
+
+              if (isPolyHavenTonemappedUrl(rawUrl)) {
+                const slug = extractPolyHavenSlug(rawUrl, safeSource);
+                if (!slug) return;
+                const cropRef = makePolyHavenCropRef(slug);
+                if (existingUrls.has(cropRef)) return;
+                existingUrls.add(cropRef);
+                pendingPanoramas.push({
+                  slug,
+                  rawUrl,
+                  sourceUrl: safeSource || `https://polyhaven.com/a/${encodeURIComponent(slug)}`,
+                  title: cleanTitle,
+                  creator: creatorWithLic,
+                  idx,
+                });
+                return;
+              }
+
+              if ((!isSafeHttpUrl(rawUrl) && !isPolyHavenCropRef(rawUrl)) || existingUrls.has(rawUrl)) {
+                return;
+              }
+              existingUrls.add(rawUrl);
+              created.push({
+                id: `url-${baseStamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+                title: cleanTitle,
+                creator: creatorWithLic,
+                ...(cleanAlbum ? { album: cleanAlbum } : {}),
+                sourceUrl: safeSource,
+                imageUrl: rawUrl,
+                sourceType: 'custom-urls',
+                weatherTags: finalTags,
+              });
+            });
+
+            if (created.length > 0) {
+              setCustomUrlWallpapers((prev) => [...prev, ...created]);
+              setSettings((s) => {
+                const nextWeatherMap = { ...s.wallpaperWeatherTags };
+                if (specificTags.length > 0) {
+                  for (const item of created) {
+                    nextWeatherMap[item.id] = finalTags;
+                  }
+                }
+                return {
+                  ...s,
+                  wallpaperWeatherTags: nextWeatherMap,
+                  customAlbumPools: albumKey
+                    ? {
+                        ...s.customAlbumPools,
+                        [albumKey]: s.customAlbumPools[albumKey] ?? true,
+                      }
+                    : s.customAlbumPools,
+                  slideshowPools: albumKey
+                    ? s.slideshowPools
+                    : { ...s.slideshowPools, 'custom-urls': true },
+                };
+              });
+              selectMainWallpaper(created[0].id);
+            }
+
+            if (pendingPanoramas.length > 0) {
+              void (async () => {
+                const resolvedItems: WallpaperItem[] = [];
+                for (let i = 0; i < pendingPanoramas.length; i += 2) {
+                  const slice = pendingPanoramas.slice(i, i + 2);
+                  const batchOut = await Promise.all(
+                    slice.map(async (p) => {
+                      const cropRef = await ensurePolyHavenCropResolved(p.slug, p.rawUrl);
+                      if (!cropRef) return null;
+                      const item: WallpaperItem = {
+                        id: `url-${baseStamp}-${p.idx}-${Math.random().toString(36).slice(2, 6)}`,
+                        title: p.title,
+                        creator: p.creator,
+                        ...(cleanAlbum ? { album: cleanAlbum } : {}),
+                        sourceUrl: p.sourceUrl,
+                        imageUrl: cropRef,
+                        sourceType: 'custom-urls',
+                        weatherTags: finalTags,
+                      };
+                      return item;
+                    })
+                  );
+                  for (const item of batchOut) {
+                    if (item) resolvedItems.push(item);
+                  }
+                }
+                if (resolvedItems.length === 0) return;
+                setCustomUrlWallpapers((prev) => {
+                  const urls = new Set(prev.map((w) => w.imageUrl));
+                  const fresh = resolvedItems.filter((w) => !urls.has(w.imageUrl));
+                  return fresh.length > 0 ? [...prev, ...fresh] : prev;
+                });
+                setSettings((s) => {
+                  const nextWeatherMap = { ...s.wallpaperWeatherTags };
+                  if (specificTags.length > 0) {
+                    for (const item of resolvedItems) {
+                      nextWeatherMap[item.id] = finalTags;
+                    }
+                  }
+                  return {
+                    ...s,
+                    wallpaperWeatherTags: nextWeatherMap,
+                    customAlbumPools: albumKey
+                      ? {
+                          ...s.customAlbumPools,
+                          [albumKey]: s.customAlbumPools[albumKey] ?? true,
+                        }
+                      : s.customAlbumPools,
+                    slideshowPools: albumKey
+                      ? s.slideshowPools
+                      : { ...s.slideshowPools, 'custom-urls': true },
+                  };
+                });
+                if (created.length === 0) {
+                  selectMainWallpaper(resolvedItems[0].id);
+                }
+              })();
+            }
+          }}
+          onRemoveCustomUrl={(id) => {
+            const target = customUrlWallpapers.find((u) => u.id === id);
+            if (target && isPolyHavenCropRef(target.imageUrl)) {
+              const refUrl = target.imageUrl;
+              const stillReferenced =
+                curatedWallpapers.some((w) => w.imageUrl === refUrl) ||
+                customUrlWallpapers.some((w) => w.id !== id && w.imageUrl === refUrl);
+              if (!stillReferenced) {
+                void deletePolyHavenCrop(refUrl);
+              }
+            }
+            const remaining = allWallpapers.filter((w) => w.id !== id);
+            setCustomUrlWallpapers((prev) => prev.filter((u) => u.id !== id));
+            if (remaining[0]) {
+              if (activeWallpaperId === id) {
+                setActiveWallpaperId(remaining[0].id);
+              }
+              if (settings.pinnedWallpaperId === id) {
+                setSettings((s) => ({ ...s, pinnedWallpaperId: remaining[0].id }));
+              }
+            }
+          }}
+          onChangeSlideshowInterval={(sec) => {
+            const normalized = sec <= 0 ? 0 : sec;
+            setSettings((s) => ({
+              ...s,
+              slideshowIntervalSec: normalized,
+              ...(normalized === 0 ? { pinnedWallpaperId: activeWallpaper.id } : {}),
+            }));
+          }}
+          onToggleAutoStartAmbient={() =>
+            setSettings((s) => ({
+              ...s,
+              autoStartAmbientMode: !s.autoStartAmbientMode,
+            }))
+          }
+          onTogglePreventStockAmbient={() =>
+            setSettings((s) => ({
+              ...s,
+              preventStockAmbientMode: !s.preventStockAmbientMode,
+            }))
+          }
+          onChangeAmbientInactivity={(sec) =>
+            setSettings((s) => ({
+              ...s,
+              ambientInactivitySec: Math.min(86400, Math.max(10, Math.round(sec))),
+            }))
+          }
+          onChangeAmbientSlideshowInterval={(sec) =>
+            setSettings((s) => ({
+              ...s,
+              ambientSlideshowIntervalSec: Math.max(0, Math.round(sec)),
+            }))
+          }
+          onChangeAmbientUiHide={(sec) =>
+            setSettings((s) => ({
+              ...s,
+              ambientUiHideSec: Math.min(3600, Math.max(1, Math.round(sec))),
+            }))
+          }
+          onUpdateWallpaperMeta={(id, title, creator, album) => {
+            const cleanTitle = sanitizeWallpaperText(title, 80);
+            const cleanCreator = sanitizeWallpaperText(creator, 64);
+            const cleanAlbum = normalizeAlbumName(album);
+            const nextAlbumKey = getAlbumPoolKey(cleanAlbum);
+
+            setLocalWallpapers((prev) => {
+              if (!prev.some((w) => w.id === id)) return prev;
+              const nextTitle = cleanTitle || 'Local Album Photo';
+              const nextCreator = cleanCreator || 'Device Album';
+              void updateLocalAlbumMetadata(id, nextTitle, nextCreator, cleanAlbum);
+              return prev.map((w) => {
+                if (w.id !== id) return w;
+                const updated: WallpaperItem = { ...w, title: nextTitle, creator: nextCreator };
+                if (cleanAlbum) {
+                  updated.album = cleanAlbum;
+                } else {
+                  delete updated.album;
+                }
+                return updated;
+              });
+            });
+            setCustomUrlWallpapers((prev) =>
+              prev.some((w) => w.id === id)
+                ? prev.map((w) => {
+                    if (w.id !== id) return w;
+                    const updated: WallpaperItem = {
+                      ...w,
+                      title: cleanTitle || 'Custom Backdrop',
+                      creator: cleanCreator || 'Web Image',
+                    };
+                    if (cleanAlbum) {
+                      updated.album = cleanAlbum;
+                    } else {
+                      delete updated.album;
+                    }
+                    return updated;
+                  })
+                : prev
+            );
+            if (nextAlbumKey) {
+              setSettings((s) =>
+                s.customAlbumPools[nextAlbumKey] === undefined
+                  ? {
+                      ...s,
+                      customAlbumPools: {
+                        ...s.customAlbumPools,
+                        [nextAlbumKey]: true,
+                      },
+                    }
+                  : s
+              );
+            }
+          }}
+          onApplyPhoneManageBatch={handleApplyPhoneManageBatch}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'qr-detail' && (
+        <QrDetailModal
+          wallpaper={activeWallpaper}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'wifi-qr' && (
+        <WifiShareQrModal
+          ref={wifiQrRef}
+          detectedSsid={
+            (effectiveWifiStatus.connected
+              ? effectiveWifiStatus.network?.ssid
+              : effectiveWifiStatus.strongestAvailable?.ssid) ||
+            settings.wifiNetwork ||
+            ''
+          }
+          detectedSecurity={
+            (effectiveWifiStatus.connected
+              ? effectiveWifiStatus.network?.securityType
+              : effectiveWifiStatus.strongestAvailable?.securityType) || 'WPA'
+          }
+          connected={effectiveWifiStatus.connected}
+          ipAddress={effectiveWifiStatus.network?.ipAddress}
+          savedPasswords={settings.savedWifiPasswords}
+          isNativeAndroid={isNativeAndroid}
+          onSavePassword={(ssid, password) =>
+            setSettings((s) => ({
+              ...s,
+              savedWifiPasswords: {
+                ...s.savedWifiPasswords,
+                [ssid]: password,
+              },
+            }))
+          }
+          onClearPassword={(ssid) =>
+            setSettings((s) => {
+              const next = { ...s.savedWifiPasswords };
+              delete next[ssid];
+              return { ...s, savedWifiPasswords: next };
+            })
+          }
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'full-settings' && (
+        <FullSettingsModal
+          ref={fullSettingsRef}
+          tab={modal.tab}
+          onTabChange={(nextTab) =>
+            setModal((prev) =>
+              prev?.type === 'full-settings' ? { ...prev, tab: nextTab } : prev
+            )
+          }
+          settings={settings}
+          weather={weather}
+          apps={apps}
+          activeWallpaper={activeWallpaper}
+          pinnedWallpaper={pinnedWallpaper}
+          onUpdateSettings={(patch) => {
+            if (patch.showTouchRemote) setTouchRemoteSuppressed(false);
+            setSettings((s) => ({ ...s, ...patch }));
+          }}
+          onToggleWeather={() =>
+            setWeather((w) => ({ ...w, enabled: !w.enabled }))
+          }
+          onOpenWeatherModal={() => {
+            setModal(null);
+            setWeatherFocus({
+              section: weather.activeAlerts.length > 0 ? 'alert' : 'hourly',
+              index: 0,
+            });
+            setScreen('weather');
+          }}
+          onOpenAlbumPicker={() => setModal({ type: 'album-picker' })}
+          onOpenAppsEditMode={() => {
+            setModal(null);
+            setMovingAppId(null);
+            setScreen('apps-drawer');
+          }}
+          onRestoreDefaultApps={() => {
+            setApps(DEFAULT_APPS);
+            setHomeFocusIndex(0);
+            setDrawerFocusIndex(0);
+          }}
+          isNativeAndroid={isNativeAndroid}
+          nativeAppsError={nativeAppsError}
+          nativeAppsLoading={nativeAppsLoading}
+          onRefreshNativeApps={() => void refreshNativeApps(true)}
+          onClose={() => setModal(null)}
+        />
+      )}
+    </main>
+  );
+}
