@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Info, X } from 'lucide-react';
+import { ExternalLink, Info, X } from 'lucide-react';
+import { openAndroidScreensaverSettings } from '../services/systemSettings';
 
 interface StockAmbientInfoModalProps {
   closeBtnRef: React.RefObject<HTMLButtonElement | null>;
@@ -12,6 +13,7 @@ export const StockAmbientInfoModal: React.FC<StockAmbientInfoModalProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [isScrollable, setIsScrollable] = useState(false);
+  const [settingsNote, setSettingsNote] = useState<string | null>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -39,6 +41,18 @@ export const StockAmbientInfoModal: React.FC<StockAmbientInfoModalProps> = ({
       window.removeEventListener('resize', onResize);
     };
   }, [closeBtnRef]);
+
+  const handleOpenScreensaverSettings = async () => {
+    setSettingsNote(null);
+    const result = await openAndroidScreensaverSettings();
+    if (!result.launched) {
+      setSettingsNote(
+        result.reason === 'web-preview'
+          ? 'Screen Saver settings can only be opened on an Android TV device.'
+          : 'Could not open Screen Saver settings directly on this device.'
+      );
+    }
+  };
 
   return (
     <div
@@ -78,25 +92,29 @@ export const StockAmbientInfoModal: React.FC<StockAmbientInfoModalProps> = ({
           className="mx-2 my-1.5 min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain rounded-xl border border-transparent px-3 py-2.5 text-xs leading-relaxed text-white/75 focus:border-white/55 focus:bg-white/[0.03] focus:outline-none"
         >
           <div>
-            <h4 className="font-semibold text-white">Why it still starts after long idle</h4>
+            <h4 className="font-semibold text-white">How Keep Screen Active works</h4>
             <p className="mt-1">
-              This toggle keeps the screen awake only while Ambient TV Launcher stays active in
-              the foreground. Android TV&apos;s built-in screensaver service is not disabled,
-              so after extended inactivity or once OS power saving puts the launcher to sleep,
-              the default screensaver can still launch.
+              When enabled, <span className="font-medium text-white">Prevent Stock On</span> holds
+              Android&apos;s keep-screen-on window flag while Ambient TV Launcher stays in the
+              foreground, so Android&apos;s built-in screensaver does not start over the launcher.
+              Only your TV&apos;s own hardware auto-standby/energy timer—or leaving another app
+              paused in the foreground—can still sleep the screen.
             </p>
           </div>
 
           <div className="border-t border-white/10 pt-3">
             <h4 className="font-semibold text-white">
-              Why the stock Ambient Mode menu doesn&apos;t work
+              Why the stock Ambient Mode menu bounces back
             </h4>
             <p className="mt-1">
-              Android TV&apos;s Settings &rarr; Ambient Mode menu is hardwired to internal
-              services and Google-signed system permissions inside Google&apos;s stock launcher.
-              A third-party launcher cannot impersonate that package or its signature, so
-              disabling the stock launcher via ADB leaves the system Ambient Mode menu unable to
-              open or load albums.
+              Google TV&apos;s <span className="font-medium text-white">Settings &rarr; Ambient mode</span>{' '}
+              menu is tied to Google&apos;s stock launcher/Backdrop permissions and can refuse to
+              open or immediately return to the Settings menu when a third-party launcher is active
+              or stock packages are disabled. Ambient TV does not block that menu—try{' '}
+              <span className="font-medium text-white">Open Screen Saver Settings</span> below to
+              jump directly to Android&apos;s underlying Screen Saver menu (where you can set{' '}
+              <span className="font-medium text-white">When to start &rarr; Never</span> if your TV
+              firmware exposes it).
             </p>
           </div>
 
@@ -104,25 +122,35 @@ export const StockAmbientInfoModal: React.FC<StockAmbientInfoModalProps> = ({
             <h4 className="font-semibold text-white">Built-in system &amp; ADB options</h4>
             <p className="mt-1">
               Android TV runs system-wide screensavers through its{' '}
-              <span className="font-medium text-white">DreamService</span> framework. To update
-              Google&apos;s Backdrop albums on an ADB setup, configure them from the Google Home
-              app on your phone or temporarily re-enable the stock launcher with ADB, apply
-              your choices, and disable it again. To disable the default screensaver globally or
-              switch providers, update{' '}
-              <span className="font-mono text-[11px] text-white/90">screensaver_enabled</span>{' '}
-              or{' '}
-              <span className="font-mono text-[11px] text-white/90">
-                screensaver_components
-              </span>{' '}
-              over ADB.
+              <span className="font-medium text-white">DreamService</span> framework. If both menus
+              are locked down by Google TV on your model, you can configure Ambient albums from the
+              Google Home app on your phone, or disable the global screensaver over ADB with{' '}
+              <span className="font-mono text-[11px] text-white/90">screensaver_enabled</span> /{' '}
+              <span className="font-mono text-[11px] text-white/90">screensaver_components</span>.
             </p>
           </div>
+
+          {settingsNote && (
+            <div className="rounded-xl border border-white/15 bg-black/35 px-3 py-2 text-xs text-white/80">
+              {settingsNote}
+            </div>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/10 px-5 py-3">
-          <span className="text-[11px] text-white/50">
-            {isScrollable ? 'Use Up / Down to scroll text' : ''}
-          </span>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-white/10 px-5 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleOpenScreensaverSettings()}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-medium text-white hover:bg-white/18"
+            >
+              <ExternalLink size={14} />
+              <span>Open Screen Saver Settings</span>
+            </button>
+            {isScrollable && (
+              <span className="text-[11px] text-white/50">Up / Down to scroll</span>
+            )}
+          </div>
           <button
             ref={closeBtnRef}
             type="button"

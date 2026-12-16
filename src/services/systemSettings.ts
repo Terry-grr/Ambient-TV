@@ -48,6 +48,7 @@ interface TvSystemSettingsPlugin {
   openWifiSettings(): Promise<{ target: string }>;
   openTvInputSettings(): Promise<{ target: string }>;
   openAccessibilitySettings(): Promise<{ target: string }>;
+  openScreensaverSettings(): Promise<{ target: string }>;
   getHomeInterceptStatus(): Promise<HomeInterceptStatus>;
   setHomeInterceptEnabled(options: { enabled: boolean }): Promise<HomeInterceptStatus>;
   getTvInputs(): Promise<{
@@ -391,6 +392,30 @@ export async function openAndroidAccessibilitySettings(): Promise<SystemSettings
     return {
       launched: false,
       target: 'android.settings.ACCESSIBILITY_SETTINGS',
+      reason: 'error',
+    };
+  }
+}
+
+export async function openAndroidScreensaverSettings(): Promise<SystemSettingsLaunchResult> {
+  if (!Capacitor.isNativePlatform()) {
+    return {
+      launched: false,
+      target: 'android.settings.DREAM_SETTINGS',
+      reason: 'web-preview',
+    };
+  }
+
+  try {
+    const result = await TvSystemSettings.openScreensaverSettings();
+    return {
+      launched: true,
+      target: result?.target || 'android.settings.DREAM_SETTINGS',
+    };
+  } catch {
+    return {
+      launched: false,
+      target: 'android.settings.DREAM_SETTINGS',
       reason: 'error',
     };
   }

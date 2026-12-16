@@ -1650,9 +1650,10 @@ export const FullSettingsModal = forwardRef<
                 </div>
 
                 <p className="mt-1 text-xs leading-relaxed text-white/65">
-                  Intercepts your remote&apos;s Home button and stock-launcher returns via
-                  Android Accessibility so Ambient TV opens without ADB. Double-press Home
-                  while on Ambient TV to open the stock launcher.
+                  Intercepts your remote&apos;s Home button, stock-launcher returns, and TV
+                  boot/wake-from-standby via Android Accessibility so Ambient TV opens
+                  without ADB. Double-press Home while on Ambient TV to open the stock
+                  launcher.
                 </p>
 
                 {isNativeAndroid &&

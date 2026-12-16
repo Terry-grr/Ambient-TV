@@ -316,6 +316,60 @@ public class TvSystemSettingsPlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void openScreensaverSettings(PluginCall call) {
+        PackageManager pm = getContext().getPackageManager();
+        Intent[] actionCandidates = new Intent[] {
+            new Intent(Settings.ACTION_DREAM_SETTINGS).setPackage("com.android.tv.settings"),
+            new Intent(Settings.ACTION_DREAM_SETTINGS),
+        };
+        for (Intent intent : actionCandidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(pm) != null) {
+                    getContext().startActivity(intent);
+                    JSObject result = new JSObject();
+                    result.put("target", "android.settings.DREAM_SETTINGS");
+                    call.resolve(result);
+                    return;
+                }
+            } catch (Throwable ignored) {
+                // Try next Dream/ScreenSaver target
+            }
+        }
+
+        String[][] knownDreamActivities = new String[][] {
+            new String[] { "com.android.tv.settings", "com.android.tv.settings.system.DreamSettingsActivity" },
+            new String[] { "com.android.tv.settings", "com.android.tv.settings.device.display.daydream.DaydreamActivity" },
+            new String[] { "com.android.settings", "com.android.settings.Settings$DreamSettingsActivity" },
+        };
+        for (String[] pair : knownDreamActivities) {
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(new ComponentName(pair[0], pair[1]));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (intent.resolveActivity(pm) != null) {
+                    getContext().startActivity(intent);
+                    JSObject result = new JSObject();
+                    result.put("target", pair[1]);
+                    call.resolve(result);
+                    return;
+                }
+            } catch (Throwable ignored) {
+                // Try next known activity
+            }
+        }
+
+        try {
+            String target = launchSettingsAction(Settings.ACTION_DISPLAY_SETTINGS);
+            JSObject result = new JSObject();
+            result.put("target", target);
+            call.resolve(result);
+        } catch (Exception ex) {
+            call.reject("Unable to open Screen Saver settings", ex);
+        }
+    }
+
     private JSObject buildHomeInterceptStatusPayload() {
         Context ctx = getContext();
         JSObject result = new JSObject();

@@ -51,6 +51,7 @@ const requiredPermissions = [
   { name: 'android.permission.BLUETOOTH_ADMIN', maxSdk: 30 },
   { name: 'android.permission.BLUETOOTH_CONNECT' },
   { name: 'android.permission.REQUEST_INSTALL_PACKAGES' },
+  { name: 'android.permission.RECEIVE_BOOT_COMPLETED' },
 ];
 
 for (const perm of requiredPermissions) {
@@ -93,6 +94,9 @@ const queriesBlock = `    <queries>
         </intent>
         <intent>
             <action android:name="android.settings.DISPLAY_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.DREAM_SETTINGS" />
         </intent>
         <intent>
             <action android:name="android.settings.ACCESSIBILITY_SETTINGS" />
@@ -242,8 +246,29 @@ if (existingA11yServicePattern.test(manifest)) {
   manifest = manifest.replace('</application>', `\n${accessibilityServiceBlock}\n    </application>`);
 }
 
+const bootReceiverBlock = `        <receiver
+            android:name=".BootLauncherReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>`;
+
+const existingBootReceiverPattern =
+  /[ \t]*<receiver\b[^>]*android:name="[^"]*\.BootLauncherReceiver"[^>]*>[\s\S]*?<\/receiver>\s*/;
+if (existingBootReceiverPattern.test(manifest)) {
+  manifest = manifest.replace(existingBootReceiverPattern, `${bootReceiverBlock}\n\n    `);
+} else {
+  manifest = manifest.replace('</application>', `\n${bootReceiverBlock}\n    </application>`);
+}
+
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('Patched AndroidManifest.xml with LAUNCHER/HOME filters, HomeButtonAccessibilityService, Package queries & permissions.');
+console.log('Patched AndroidManifest.xml with LAUNCHER/HOME filters, HomeButtonAccessibilityService, BootLauncherReceiver, Package queries & permissions.');
 
 // Enable Kotlin Android plugin in Gradle aligned with Capacitor 8 / Java 21
 const rootGradlePath = path.resolve(repoRoot, 'android/build.gradle');
@@ -416,6 +441,13 @@ if (fs.existsSync(javaPkgDir)) {
     'utf8'
   );
   console.log('Generated HomeButtonAccessibilityService.java.');
+
+  fs.writeFileSync(
+    path.join(javaPkgDir, 'BootLauncherReceiver.java'),
+    readTemplate('java/BootLauncherReceiver.java'),
+    'utf8'
+  );
+  console.log('Generated BootLauncherReceiver.java.');
 
   fs.writeFileSync(
     path.join(javaPkgDir, 'MainActivity.java'),

@@ -2,12 +2,17 @@ package com.ambient.tvlauncher;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -26,6 +31,9 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static final String LOG_TAG = "AmbientHomeA11y";
     private static final String PREFS_NAME = "ambient_tv_prefs";
     public static final String KEY_HOME_INTERCEPT_ENABLED = "home_intercept_enabled";
+    private static final String KEY_HAS_CONNECTED_ONCE = "a11y_has_connected_once";
+    private static final String KEY_LAST_HANDLED_BOOT_COUNT = "a11y_last_handled_boot_count";
+    private static final String KEY_BOOT_LAUNCH_PENDING = "a11y_boot_launch_pending";
 
     private static final long DOUBLE_PRESS_WINDOW_MS = 750L;
     private static final long FALLBACK_DOUBLE_PRESS_WINDOW_MS = 1350L;
@@ -33,6 +41,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static final long REDIRECT_DEBOUNCE_MS = 280L;
     private static final long STOCK_BYPASS_CLEAR_GRACE_MS = 1500L;
     private static final long SETTINGS_KEY_GRACE_MS = 3000L;
+    private static final long WAKE_RELAUNCH_MIN_OFF_MS = 15000L;
     private static final long LAUNCHER_CACHE_TTL_MS = 30000L;
 
     private static final List<String> KNOWN_STOCK_LAUNCHERS = Arrays.asList(
@@ -94,16 +103,146 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private volatile long lastForegroundHomeKeyAtMs = 0L;
     private volatile long lastHomeRedirectAtMs = 0L;
     private volatile long lastSystemActionKeyAtMs = 0L;
+    private volatile long lastScreenOffElapsedMs = 0L;
+    private volatile String lastForegroundPackage = "";
     private volatile boolean lastRedirectWasFromAmbientForeground = false;
     private boolean consumedLastHomeDown = false;
+    private boolean screenReceiverRegistered = false;
 
+    private final Handler wakeHandler = new Handler(Looper.getMainLooper());
     private Set<String> cachedStockLaunchers = new HashSet<>();
     private Map<String, Set<String>> cachedStockHomeActivities = new HashMap<>();
     private long lastLauncherCacheRefreshAtMs = 0L;
 
+    private final Runnable wakeVerifyRunnable = () -> {
+        if (!serviceConnected || !isInterceptEnabled(this)) {
+            return;
+        }
+        if (mainActivityInForeground) {
+            return;
+        }
+        long nowUptime = SystemClock.uptimeMillis();
+        if (lastSystemActionKeyAtMs > 0L && (nowUptime - lastSystemActionKeyAtMs) < SETTINGS_KEY_GRACE_MS) {
+            return;
+        }
+        String fgPkg = lastForegroundPackage;
+        Set<String> stockLaunchers = getStockLauncherPackages();
+        if (fgPkg.isEmpty() || stockLaunchers.contains(fgPkg) || fgPkg.equals(getPackageName())) {
+            Log.i(LOG_TAG, "Power-on/wake verify -> bringing Ambient TV Launcher to foreground (prevPkg=" + fgPkg + ").");
+            lastRedirectWasFromAmbientForeground = false;
+            lastHomeRedirectAtMs = nowUptime;
+            launchAmbientLauncher();
+        }
+    };
+
+    private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) {
+                return;
+            }
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                lastScreenOffElapsedMs = SystemClock.elapsedRealtime();
+                stockBypassActive = false;
+                lastRedirectWasFromAmbientForeground = false;
+                wakeHandler.removeCallbacks(wakeVerifyRunnable);
+                return;
+            }
+            if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
+                if (!isInterceptEnabled(HomeButtonAccessibilityService.this)) {
+                    return;
+                }
+                stockBypassActive = false;
+                lastSystemActionKeyAtMs = 0L;
+                lastRedirectWasFromAmbientForeground = false;
+                long nowElapsed = SystemClock.elapsedRealtime();
+                long offDurationMs = lastScreenOffElapsedMs > 0L ? (nowElapsed - lastScreenOffElapsedMs) : -1L;
+                Set<String> stockLaunchers = getStockLauncherPackages();
+                boolean wasOnStockLauncher = stockLaunchers.contains(lastForegroundPackage);
+                boolean offAWhile = offDurationMs < 0L || offDurationMs >= WAKE_RELAUNCH_MIN_OFF_MS;
+
+                if (!mainActivityInForeground && (wasOnStockLauncher || offAWhile)) {
+                    Log.i(
+                        LOG_TAG,
+                        "TV wake (" + action + ", offMs=" + offDurationMs + ", prevPkg=" + lastForegroundPackage + ") -> launching Ambient TV."
+                    );
+                    lastHomeRedirectAtMs = SystemClock.uptimeMillis();
+                    launchAmbientLauncher();
+                }
+
+                if (wasOnStockLauncher || offAWhile) {
+                    wakeHandler.removeCallbacks(wakeVerifyRunnable);
+                    wakeHandler.postDelayed(wakeVerifyRunnable, 950L);
+                }
+            }
+        }
+    };
+
     public static void notifyMainActivityForeground(boolean inForeground) {
         mainActivityInForeground = inForeground;
         lastMainActivityForegroundAtMs = SystemClock.uptimeMillis();
+    }
+
+    private static int readDeviceBootCount(Context ctx) {
+        if (ctx == null) return -1;
+        try {
+            return Settings.Global.getInt(ctx.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static boolean startAmbientHomeIntent(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            Intent intent = new Intent(ctx, MainActivity.class);
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.addCategory(Intent.CATEGORY_HOME);
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            );
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable ex) {
+            Log.e(LOG_TAG, "Failed to launch Ambient TV MainActivity", ex);
+            return false;
+        }
+    }
+
+    public static void handleSystemBootBroadcast(Context ctx, String action) {
+        if (ctx == null) return;
+        if (!isInterceptEnabled(ctx) || !isAccessibilityServiceActive(ctx)) {
+            return;
+        }
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_HAS_CONNECTED_ONCE, false)) {
+                return;
+            }
+            int currentBootCount = readDeviceBootCount(ctx);
+            int lastHandledBootCount = prefs.getInt(KEY_LAST_HANDLED_BOOT_COUNT, -1);
+            boolean alreadyHandledBoot = currentBootCount > 0 && currentBootCount == lastHandledBootCount;
+            if (alreadyHandledBoot && Intent.ACTION_BOOT_COMPLETED.equals(action)) {
+                return;
+            }
+            SharedPreferences.Editor editor = prefs.edit().putBoolean(KEY_BOOT_LAUNCH_PENDING, true);
+            if (currentBootCount > 0) {
+                editor.putInt(KEY_LAST_HANDLED_BOOT_COUNT, currentBootCount);
+            }
+            editor.apply();
+
+            if (serviceConnected && !mainActivityInForeground) {
+                if (startAmbientHomeIntent(ctx)) {
+                    prefs.edit().putBoolean(KEY_BOOT_LAUNCH_PENDING, false).apply();
+                }
+            }
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Error handling system boot broadcast", ex);
+        }
     }
 
     public static boolean isInterceptEnabled(Context ctx) {
@@ -393,6 +532,92 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    private void registerScreenReceiverIfNeeded() {
+        if (screenReceiverRegistered) {
+            return;
+        }
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(screenStateReceiver, filter);
+            }
+            screenReceiverRegistered = true;
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Unable to register screen-state receiver in AccessibilityService", ex);
+        }
+    }
+
+    private void unregisterScreenReceiverSafely() {
+        wakeHandler.removeCallbacksAndMessages(null);
+        if (!screenReceiverRegistered) {
+            return;
+        }
+        screenReceiverRegistered = false;
+        try {
+            unregisterReceiver(screenStateReceiver);
+        } catch (Throwable ignored) {
+            // Receiver already unregistered
+        }
+    }
+
+    private void handleBootAutoLaunchOnConnect() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            boolean hasConnectedOnce = prefs.getBoolean(KEY_HAS_CONNECTED_ONCE, false);
+            int currentBootCount = readDeviceBootCount(this);
+            int lastHandledBootCount = prefs.getInt(KEY_LAST_HANDLED_BOOT_COUNT, -1);
+            boolean bootPending = prefs.getBoolean(KEY_BOOT_LAUNCH_PENDING, false);
+
+            if (!hasConnectedOnce) {
+                SharedPreferences.Editor editor = prefs.edit()
+                    .putBoolean(KEY_HAS_CONNECTED_ONCE, true)
+                    .putBoolean(KEY_BOOT_LAUNCH_PENDING, false);
+                if (currentBootCount > 0) {
+                    editor.putInt(KEY_LAST_HANDLED_BOOT_COUNT, currentBootCount);
+                }
+                editor.apply();
+                return;
+            }
+
+            boolean freshBootWindow = currentBootCount > 0
+                && currentBootCount != lastHandledBootCount
+                && SystemClock.elapsedRealtime() < 240000L;
+
+            if (!bootPending && !freshBootWindow) {
+                return;
+            }
+
+            SharedPreferences.Editor editor = prefs.edit().putBoolean(KEY_BOOT_LAUNCH_PENDING, false);
+            if (currentBootCount > 0) {
+                editor.putInt(KEY_LAST_HANDLED_BOOT_COUNT, currentBootCount);
+            }
+            editor.apply();
+
+            if (!isInterceptEnabled(this) || mainActivityInForeground) {
+                return;
+            }
+
+            Log.i(LOG_TAG, "TV boot connect detected -> scheduling Ambient TV Launcher startup.");
+            wakeHandler.postDelayed(() -> {
+                if (!serviceConnected || !isInterceptEnabled(this) || mainActivityInForeground) {
+                    return;
+                }
+                lastRedirectWasFromAmbientForeground = false;
+                lastHomeRedirectAtMs = SystemClock.uptimeMillis();
+                launchAmbientLauncher();
+            }, 450L);
+            wakeHandler.removeCallbacks(wakeVerifyRunnable);
+            wakeHandler.postDelayed(wakeVerifyRunnable, 1600L);
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Boot connect check failed", ex);
+        }
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -407,6 +632,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             setServiceInfo(info);
         }
         getStockLauncherPackages();
+        registerScreenReceiverIfNeeded();
+        handleBootAutoLaunchOnConnect();
         Log.i(LOG_TAG, "HomeButtonAccessibilityService connected.");
     }
 
@@ -500,6 +727,9 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
 
         long now = SystemClock.uptimeMillis();
+        if (!IGNORED_SYSTEM_PACKAGES.contains(pkg) && !pkg.contains("inputmethod")) {
+            lastForegroundPackage = pkg;
+        }
         if (pkg.equals(getPackageName())) {
             if (stockBypassActive && (now - stockBypassActivatedAtMs) > STOCK_BYPASS_CLEAR_GRACE_MS) {
                 stockBypassActive = false;
@@ -561,6 +791,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     public boolean onUnbind(Intent intent) {
         serviceConnected = false;
         stockBypassActive = false;
+        unregisterScreenReceiverSafely();
         return super.onUnbind(intent);
     }
 
@@ -568,6 +799,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         serviceConnected = false;
         stockBypassActive = false;
+        unregisterScreenReceiverSafely();
         super.onDestroy();
     }
 }
