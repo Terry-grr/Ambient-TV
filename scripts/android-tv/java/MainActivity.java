@@ -56,6 +56,7 @@ public class MainActivity extends BridgeActivity {
     private static final long FREEZE_WATCHDOG_MS = 15000L;
     private static final long ACTIVE_UI_PROBE_INTERVAL_MS = 4500L;
 
+    private final int activityToken = System.identityHashCode(this);
     private final Handler okHandler = new Handler(Looper.getMainLooper());
     private final Handler bootHandler = new Handler(Looper.getMainLooper());
     private final Handler freezeHandler = new Handler(Looper.getMainLooper());
@@ -580,8 +581,8 @@ public class MainActivity extends BridgeActivity {
         }
         dismissNativeSplash();
         ensureWebViewFocus();
-        if (!activityPaused) {
-            HomeButtonAccessibilityService.notifyMainActivityWindowReady();
+        if (!activityPaused && windowHasFocus) {
+            HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
         }
         if (getBridge() != null && getBridge().getWebView() != null) {
             final WebView wv = getBridge().getWebView();
@@ -1196,7 +1197,7 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         activityStopped = false;
         activityPaused = false;
-        HomeButtonAccessibilityService.notifyMainActivityForeground(true);
+        HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, true);
         if (rendererEvictedInBackground) {
             rendererEvictedInBackground = false;
             Log.i(LOG_TAG, "Recreating MainActivity after background WebView eviction.");
@@ -1207,8 +1208,17 @@ public class MainActivity extends BridgeActivity {
                 Log.e(LOG_TAG, "Recreate on resume failed", ex);
             }
         }
+        if (reactReady && splashOverlay != null) {
+            revealWebViewAndDismissSplash(false);
+        }
+        if (windowHasFocus) {
+            HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
+        }
         applyImmersiveFullscreenMode();
         ensureWebViewFocus();
+        if (rootHost != null) {
+            rootHost.post(this::ensureWebViewFocus);
+        }
         applyKeepScreenOnPreference();
         scheduleActiveUiHeartbeatIfNeeded();
     }
@@ -1216,7 +1226,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         activityPaused = true;
-        HomeButtonAccessibilityService.notifyMainActivityForeground(false);
+        HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, false);
         disarmForegroundFreezeWatchdog("onPause");
         okHandler.removeCallbacks(okLongPressRunnable);
         lastDpadHoldDispatchMs = 0L;
@@ -1278,13 +1288,18 @@ public class MainActivity extends BridgeActivity {
         windowHasFocus = hasFocus;
         if (hasFocus) {
             if (!activityPaused) {
-                HomeButtonAccessibilityService.notifyMainActivityForeground(true);
-                HomeButtonAccessibilityService.notifyMainActivityWindowReady();
+                HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, true);
+                HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
+            }
+            if (reactReady && splashOverlay != null) {
+                revealWebViewAndDismissSplash(false);
             }
             applyImmersiveFullscreenMode();
+            applyKeepScreenOnPreference();
             ensureWebViewFocus();
             scheduleActiveUiHeartbeatIfNeeded();
         } else {
+            HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, false);
             disarmForegroundFreezeWatchdog("focus_lost");
         }
     }
@@ -1305,16 +1320,24 @@ public class MainActivity extends BridgeActivity {
         if (intent != null) {
             setIntent(intent);
         }
+        boolean wakeRecovery = intent != null && intent.getBooleanExtra("ambient_wake_recover", false);
         applyImmersiveFullscreenMode();
+        applyKeepScreenOnPreference();
+        if (reactReady && splashOverlay != null) {
+            revealWebViewAndDismissSplash(false);
+        }
         if (nativeFallbackView != null && primaryFallbackBtn != null) {
             primaryFallbackBtn.requestFocus();
         } else {
             ensureWebViewFocus();
+            if (rootHost != null) {
+                rootHost.post(this::ensureWebViewFocus);
+            }
             boolean isHomeIntent = intent == null
                 || intent.hasCategory(Intent.CATEGORY_HOME)
                 || intent.hasCategory("android.intent.category.LEANBACK_HOME")
                 || Intent.ACTION_MAIN.equals(intent.getAction());
-            if (isHomeIntent && splashOverlay == null && getBridge() != null && getBridge().getWebView() != null) {
+            if (isHomeIntent && !wakeRecovery && splashOverlay == null && getBridge() != null && getBridge().getWebView() != null) {
                 final WebView wv = getBridge().getWebView();
                 wv.post(() ->
                     wv.evaluateJavascript(
@@ -1438,6 +1461,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, false);
         disarmForegroundFreezeWatchdog("onDestroy");
         okHandler.removeCallbacks(okLongPressRunnable);
         bootHandler.removeCallbacks(bootWatchdogRunnable);

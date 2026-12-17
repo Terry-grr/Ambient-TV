@@ -14,6 +14,7 @@ import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -24,6 +25,8 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -48,15 +51,14 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static final long FALLBACK_DOUBLE_PRESS_WINDOW_MS = 1350L;
     private static final long FOREGROUND_GRACE_MS = 950L;
     private static final long REDIRECT_DEBOUNCE_MS = 280L;
-    private static final long WAKE_REDIRECT_DEBOUNCE_MS = 120L;
+    private static final long WAKE_REDIRECT_DEBOUNCE_MS = 180L;
     private static final long STOCK_BYPASS_CLEAR_GRACE_MS = 1500L;
     private static final long SETTINGS_KEY_GRACE_MS = 3000L;
-    private static final long WAKE_WINDOW_MS = 3200L;
+    private static final long WAKE_WINDOW_MS = 5200L;
     private static final long WAKE_COVER_LOGO_DELAY_MS = 500L;
     private static final long WAKE_COVER_MAX_MS = 4000L;
-    private static final long WAKE_COVER_RESUMED_FALLBACK_DISMISS_MS = 420L;
     private static final long LAUNCHER_CACHE_TTL_MS = 30000L;
-    private static final long[] WAKE_VERIFY_DELAYS_MS = new long[] { 200L, 650L, 1400L, 2500L };
+    private static final long[] WAKE_VERIFY_DELAYS_MS = new long[] { 150L, 450L, 950L, 1700L, 2800L, 4200L };
 
     private static final List<String> KNOWN_STOCK_LAUNCHERS = Arrays.asList(
         "com.google.android.apps.tv.launcherx",
@@ -109,6 +111,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     );
 
     private static volatile boolean serviceConnected = false;
+    private static volatile int activeActivityToken = 0;
     private static volatile boolean mainActivityInForeground = false;
     private static volatile boolean mainActivityWindowFocused = false;
     private static volatile long lastMainActivityForegroundAtMs = 0L;
@@ -123,6 +126,9 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private volatile long wakeStartedAtUptimeMs = 0L;
     private volatile boolean wakeSequenceActive = false;
     private volatile boolean wakeUserOpenedOtherApp = false;
+    private volatile boolean wakeConfirmedAmbientOnce = false;
+    private volatile long lastWindowsChangedVerifyAtMs = 0L;
+    private volatile long lastWakeDiagLogAtMs = 0L;
     private volatile String lastForegroundPackage = "";
     private volatile boolean lastRedirectWasFromAmbientForeground = false;
     private boolean consumedLastHomeDown = false;
@@ -132,9 +138,32 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private FrameLayout wakeCoverView = null;
     private View wakeCoverLogoGroup = null;
     private boolean wakeCoverDismissing = false;
+    private long wakeCoverShownAtUptimeMs = 0L;
     private Set<String> cachedStockLaunchers = new HashSet<>();
     private Map<String, Set<String>> cachedStockHomeActivities = new HashMap<>();
     private long lastLauncherCacheRefreshAtMs = 0L;
+
+    private static final class WindowSnapshot {
+        boolean inspected;
+        boolean ambientWindowPresent;
+        boolean ambientWindowFocused;
+        int ambientLayer = -1;
+        boolean stockLauncherVisible;
+        boolean stockLauncherFocused;
+        int stockLayer = -1;
+        String topFocusedPkg = "";
+        String visibleOtherAppPkg = "";
+
+        boolean isStockAboveAmbient() {
+            if (stockLauncherFocused) {
+                return true;
+            }
+            if (!stockLauncherVisible) {
+                return false;
+            }
+            return !ambientWindowPresent || !ambientWindowFocused || stockLayer >= ambientLayer;
+        }
+    }
 
     private final Runnable wakeCoverRevealLogoRunnable = () -> {
         if (wakeCoverView == null || wakeCoverDismissing || wakeCoverLogoGroup == null) {
@@ -157,10 +186,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
 
     private final Runnable wakeCoverTimeoutRunnable = () -> {
         Log.d(LOG_TAG, "Wake cover failsafe timeout reached -> dismissing overlay.");
-        dismissWakeCover(false);
+        dismissWakeCover(false, "failsafe_timeout");
     };
-
-    private final Runnable wakeCoverFallbackDismissRunnable = () -> dismissWakeCover(false);
 
     private final List<Runnable> activeWakeStageRunnables = new java.util.ArrayList<>();
 
@@ -174,6 +201,141 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         );
     }
 
+    private boolean isScreenInteractive() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private void logWakeDiag(String event, String detail, boolean throttle) {
+        long now = SystemClock.uptimeMillis();
+        if (throttle && (now - lastWakeDiagLogAtMs) < 350L) {
+            return;
+        }
+        lastWakeDiagLogAtMs = now;
+        AmbientDiagnosticsLog.logNative(this, "info", "native", event, detail, false);
+    }
+
+    private WindowSnapshot inspectLiveWindowState() {
+        WindowSnapshot snap = new WindowSnapshot();
+        String selfPkg = getPackageName();
+        Set<String> stockLaunchers = getStockLauncherPackages();
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null && !windows.isEmpty()) {
+                snap.inspected = true;
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w == null) continue;
+                    int type = w.getType();
+                    if (type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                        continue;
+                    }
+                    String pkg = null;
+                    AccessibilityNodeInfo root = null;
+                    try {
+                        root = w.getRoot();
+                        if (root != null && root.getPackageName() != null) {
+                            pkg = root.getPackageName().toString();
+                        }
+                    } catch (Throwable ignored) {
+                        pkg = null;
+                    } finally {
+                        if (root != null) {
+                            try {
+                                root.recycle();
+                            } catch (Throwable ignored) {
+                                // Ignore node recycle errors
+                            }
+                        }
+                    }
+                    if (pkg == null || pkg.isEmpty()) {
+                        continue;
+                    }
+                    boolean focused = w.isFocused();
+                    boolean active = w.isActive();
+                    // Ignore our own non-focusable wake cover window
+                    if (pkg.equals(selfPkg) && !focused && type == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                        continue;
+                    }
+                    if (focused && snap.topFocusedPkg.isEmpty()) {
+                        snap.topFocusedPkg = pkg;
+                    }
+                    if (pkg.equals(selfPkg)) {
+                        snap.ambientWindowPresent = true;
+                        snap.ambientLayer = Math.max(snap.ambientLayer, w.getLayer());
+                        if (focused || active) {
+                            snap.ambientWindowFocused = true;
+                        }
+                    } else if (stockLaunchers.contains(pkg)) {
+                        snap.stockLauncherVisible = true;
+                        snap.stockLayer = Math.max(snap.stockLayer, w.getLayer());
+                        if (focused || active) {
+                            snap.stockLauncherFocused = true;
+                        }
+                    } else if (!IGNORED_SYSTEM_PACKAGES.contains(pkg)
+                        && !pkg.contains("inputmethod")
+                        && type == AccessibilityWindowInfo.TYPE_APPLICATION
+                        && snap.visibleOtherAppPkg.isEmpty()) {
+                        snap.visibleOtherAppPkg = pkg;
+                    }
+                }
+                return snap;
+            }
+        } catch (Throwable ignored) {
+            // Fall through to root-in-active-window fallback
+        }
+
+        AccessibilityNodeInfo activeRoot = null;
+        try {
+            activeRoot = getRootInActiveWindow();
+            if (activeRoot != null && activeRoot.getPackageName() != null) {
+                String pkg = activeRoot.getPackageName().toString();
+                if (!pkg.isEmpty()) {
+                    snap.inspected = true;
+                    snap.topFocusedPkg = pkg;
+                    if (pkg.equals(selfPkg)) {
+                        snap.ambientWindowPresent = true;
+                        snap.ambientWindowFocused = true;
+                    } else if (stockLaunchers.contains(pkg)) {
+                        snap.stockLauncherVisible = true;
+                        snap.stockLauncherFocused = true;
+                    } else if (!IGNORED_SYSTEM_PACKAGES.contains(pkg) && !pkg.contains("inputmethod")) {
+                        snap.visibleOtherAppPkg = pkg;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Window content inspection unavailable on this frame
+        } finally {
+            if (activeRoot != null) {
+                try {
+                    activeRoot.recycle();
+                } catch (Throwable ignored) {
+                    // Ignore node recycle errors
+                }
+            }
+        }
+        return snap;
+    }
+
+    private boolean isAmbientConfirmedReady(WindowSnapshot snap) {
+        if (!mainActivityInForeground || !mainActivityWindowFocused) {
+            return false;
+        }
+        if (snap != null && snap.inspected) {
+            if (snap.isStockAboveAmbient()) {
+                return false;
+            }
+            if (!snap.ambientWindowFocused) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void cancelWakeVerifyStages() {
         for (Runnable r : activeWakeStageRunnables) {
             wakeHandler.removeCallbacks(r);
@@ -181,11 +343,11 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         activeWakeStageRunnables.clear();
     }
 
-    private void stopWakeSequence(boolean dismissCoverNow) {
+    private void stopWakeSequence(boolean dismissCoverNow, String reason) {
         wakeSequenceActive = false;
         cancelWakeVerifyStages();
         if (dismissCoverNow) {
-            dismissWakeCover(true);
+            dismissWakeCover(true, reason);
         }
     }
 
@@ -193,14 +355,18 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         if (!serviceConnected || !isInterceptEnabled(this) || !isWakeCoverEnabled(this) || !canDrawWakeOverlay(this)) {
             return;
         }
-        if (mainActivityInForeground && mainActivityWindowFocused) {
+        if (!isScreenInteractive()) {
+            return;
+        }
+        WindowSnapshot snap = inspectLiveWindowState();
+        if (isAmbientConfirmedReady(snap)) {
             return;
         }
         if (wakeCoverView != null && !wakeCoverDismissing) {
             return;
         }
         if (wakeCoverView != null) {
-            dismissWakeCover(true);
+            dismissWakeCover(true, "reattach");
         }
 
         try {
@@ -267,12 +433,19 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             wakeCoverView = root;
             wakeCoverLogoGroup = logoGroup;
             wakeCoverDismissing = false;
+            wakeCoverShownAtUptimeMs = SystemClock.uptimeMillis();
 
             wakeHandler.removeCallbacks(wakeCoverRevealLogoRunnable);
             wakeHandler.removeCallbacks(wakeCoverTimeoutRunnable);
-            wakeHandler.removeCallbacks(wakeCoverFallbackDismissRunnable);
             wakeHandler.postDelayed(wakeCoverRevealLogoRunnable, WAKE_COVER_LOGO_DELAY_MS);
             wakeHandler.postDelayed(wakeCoverTimeoutRunnable, WAKE_COVER_MAX_MS);
+            logWakeDiag(
+                "wake_cover_show",
+                "fg=" + mainActivityInForeground
+                    + " focus=" + mainActivityWindowFocused
+                    + " top=" + (snap.topFocusedPkg.isEmpty() ? "none" : snap.topFocusedPkg),
+                false
+            );
         } catch (Throwable ex) {
             Log.w(LOG_TAG, "Unable to attach wake cover overlay", ex);
             wakeCoverView = null;
@@ -304,13 +477,13 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             wakeCoverView = null;
             wakeCoverLogoGroup = null;
             wakeCoverDismissing = false;
+            wakeCoverShownAtUptimeMs = 0L;
         }
     }
 
-    private void dismissWakeCover(boolean immediate) {
+    private void dismissWakeCover(boolean immediate, String reason) {
         wakeHandler.removeCallbacks(wakeCoverRevealLogoRunnable);
         wakeHandler.removeCallbacks(wakeCoverTimeoutRunnable);
-        wakeHandler.removeCallbacks(wakeCoverFallbackDismissRunnable);
 
         final FrameLayout view = wakeCoverView;
         if (view == null) {
@@ -318,7 +491,15 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             wakeCoverDismissing = false;
             return;
         }
+        long shownMs = wakeCoverShownAtUptimeMs > 0L
+            ? Math.max(0L, SystemClock.uptimeMillis() - wakeCoverShownAtUptimeMs)
+            : 0L;
         if (immediate) {
+            logWakeDiag(
+                "wake_cover_dismiss",
+                "mode=immediate reason=" + reason + " shownMs=" + shownMs,
+                false
+            );
             try {
                 view.animate().cancel();
                 if (wakeCoverLogoGroup != null) {
@@ -334,6 +515,11 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             return;
         }
         wakeCoverDismissing = true;
+        logWakeDiag(
+            "wake_cover_dismiss",
+            "mode=fade reason=" + reason + " shownMs=" + shownMs,
+            false
+        );
         try {
             view.animate()
                 .alpha(0f)
@@ -345,40 +531,87 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
     }
 
+    private void verifyWakeOwnership(String source, boolean isFinalStage) {
+        if (!serviceConnected || !isInterceptEnabled(this) || !wakeSequenceActive || wakeUserOpenedOtherApp) {
+            if (isFinalStage) {
+                wakeSequenceActive = false;
+            }
+            return;
+        }
+        if (!isScreenInteractive()) {
+            stopWakeSequence(true, "non_interactive");
+            return;
+        }
+        long nowUptime = SystemClock.uptimeMillis();
+        if (stockBypassActive) {
+            stopWakeSequence(true, "stock_bypass");
+            return;
+        }
+        if (lastSystemActionKeyAtMs > 0L && (nowUptime - lastSystemActionKeyAtMs) < SETTINGS_KEY_GRACE_MS) {
+            stopWakeSequence(true, "system_key");
+            return;
+        }
+
+        WindowSnapshot snap = inspectLiveWindowState();
+        if (isAmbientConfirmedReady(snap)) {
+            wakeConfirmedAmbientOnce = true;
+            if (wakeCoverView != null) {
+                dismissWakeCover(false, "verify_" + source);
+            }
+            if (isFinalStage) {
+                wakeSequenceActive = false;
+                logWakeDiag(
+                    "wake_window_state",
+                    "stage=" + source + " status=confirmed elapsedMs=" + Math.max(0L, nowUptime - wakeStartedAtUptimeMs),
+                    false
+                );
+            }
+            return;
+        }
+
+        // If the user actively switched into another non-launcher app after Ambient already held focus, stop overriding
+        if (wakeConfirmedAmbientOnce && !snap.stockLauncherVisible && !snap.visibleOtherAppPkg.isEmpty()) {
+            wakeUserOpenedOtherApp = true;
+            stopWakeSequence(true, "other_app");
+            return;
+        }
+
+        if ((nowUptime - lastHomeRedirectAtMs) >= WAKE_REDIRECT_DEBOUNCE_MS) {
+            String topPkg = snap.inspected && !snap.topFocusedPkg.isEmpty() ? snap.topFocusedPkg : "unknown";
+            Log.i(
+                LOG_TAG,
+                "Wake verify (" + source + ") -> launching Ambient TV (fg="
+                    + mainActivityInForeground + ", focus=" + mainActivityWindowFocused
+                    + ", stockVis=" + snap.stockLauncherVisible + ", top=" + topPkg + ")."
+            );
+            logWakeDiag(
+                "wake_relaunch",
+                "stage=" + source
+                    + " elapsedMs=" + Math.max(0L, nowUptime - wakeStartedAtUptimeMs)
+                    + " fg=" + mainActivityInForeground
+                    + " focus=" + mainActivityWindowFocused
+                    + " stockVis=" + snap.stockLauncherVisible
+                    + " stockFocus=" + snap.stockLauncherFocused
+                    + " top=" + topPkg,
+                false
+            );
+            lastRedirectWasFromAmbientForeground = false;
+            lastHomeRedirectAtMs = nowUptime;
+            launchAmbientLauncher(true);
+        }
+
+        if (isFinalStage) {
+            wakeSequenceActive = false;
+        }
+    }
+
     private void scheduleWakeVerificationStages(long[] delaysMs) {
         cancelWakeVerifyStages();
         final int total = delaysMs.length;
         for (int i = 0; i < total; i++) {
             final boolean isFinal = (i == total - 1);
             final long delay = delaysMs[i];
-            final Runnable stage = () -> {
-                if (!serviceConnected || !isInterceptEnabled(this) || !wakeSequenceActive || wakeUserOpenedOtherApp) {
-                    if (isFinal) {
-                        wakeSequenceActive = false;
-                    }
-                    return;
-                }
-                long nowUptime = SystemClock.uptimeMillis();
-                if (lastSystemActionKeyAtMs > 0L && (nowUptime - lastSystemActionKeyAtMs) < SETTINGS_KEY_GRACE_MS) {
-                    stopWakeSequence(true);
-                    return;
-                }
-                if (mainActivityInForeground && mainActivityWindowFocused) {
-                    wakeSequenceActive = false;
-                    cancelWakeVerifyStages();
-                    dismissWakeCover(false);
-                    return;
-                }
-                if (!mainActivityInForeground) {
-                    Log.i(LOG_TAG, "Wake verify (+" + delay + "ms) -> bringing Ambient TV Launcher to foreground (prevPkg=" + lastForegroundPackage + ").");
-                    lastRedirectWasFromAmbientForeground = false;
-                    lastHomeRedirectAtMs = nowUptime;
-                    launchAmbientLauncher();
-                }
-                if (isFinal) {
-                    wakeSequenceActive = false;
-                }
-            };
+            final Runnable stage = () -> verifyWakeOwnership("+" + delay + "ms", isFinal);
             activeWakeStageRunnables.add(stage);
             wakeHandler.postDelayed(stage, delay);
         }
@@ -396,7 +629,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 stockBypassActive = false;
                 lastRedirectWasFromAmbientForeground = false;
                 wakeUserOpenedOtherApp = false;
-                stopWakeSequence(true);
+                wakeConfirmedAmbientOnce = false;
+                stopWakeSequence(true, "screen_off");
                 return;
             }
             if (Intent.ACTION_SCREEN_ON.equals(action)
@@ -410,14 +644,17 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     && (nowUptime - wakeStartedAtUptimeMs) < WAKE_WINDOW_MS;
 
                 if (ongoingWakeWindow) {
-                    if (!mainActivityInForeground
+                    WindowSnapshot snap = inspectLiveWindowState();
+                    if (!isAmbientConfirmedReady(snap)
                         && !wakeUserOpenedOtherApp
                         && !(lastSystemActionKeyAtMs > 0L && (nowUptime - lastSystemActionKeyAtMs) < SETTINGS_KEY_GRACE_MS)) {
                         showWakeCoverIfEnabled();
                         if ((nowUptime - lastHomeRedirectAtMs) >= WAKE_REDIRECT_DEBOUNCE_MS) {
                             lastHomeRedirectAtMs = nowUptime;
-                            launchAmbientLauncher();
+                            launchAmbientLauncher(true);
                         }
+                    } else if (isAmbientConfirmedReady(snap)) {
+                        dismissWakeCover(false, "wake_signal_confirmed");
                     }
                     return;
                 }
@@ -426,57 +663,93 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 lastSystemActionKeyAtMs = 0L;
                 lastRedirectWasFromAmbientForeground = false;
                 wakeUserOpenedOtherApp = false;
+                wakeConfirmedAmbientOnce = false;
                 wakeSequenceActive = true;
                 wakeStartedAtUptimeMs = nowUptime;
 
                 long nowElapsed = SystemClock.elapsedRealtime();
                 long offDurationMs = lastScreenOffElapsedMs > 0L ? (nowElapsed - lastScreenOffElapsedMs) : -1L;
+                WindowSnapshot snap = inspectLiveWindowState();
+                boolean readyNow = isAmbientConfirmedReady(snap);
 
-                if (!mainActivityInForeground || !mainActivityWindowFocused) {
+                logWakeDiag(
+                    "wake_start",
+                    "action=" + action.replace("android.intent.action.", "")
+                        + " offMs=" + offDurationMs
+                        + " fg=" + mainActivityInForeground
+                        + " focus=" + mainActivityWindowFocused
+                        + " ready=" + readyNow
+                        + " stockVis=" + snap.stockLauncherVisible
+                        + " top=" + (snap.topFocusedPkg.isEmpty() ? "none" : snap.topFocusedPkg),
+                    false
+                );
+
+                if (!readyNow) {
                     Log.i(
                         LOG_TAG,
-                        "TV wake (" + action + ", offMs=" + offDurationMs + ", prevPkg=" + lastForegroundPackage + ") -> always waking to Ambient TV."
+                        "TV wake (" + action + ", offMs=" + offDurationMs + ", fg=" + mainActivityInForeground
+                            + ", focus=" + mainActivityWindowFocused + ", stockVis=" + snap.stockLauncherVisible
+                            + ", top=" + snap.topFocusedPkg + ") -> waking to Ambient TV."
                     );
                     showWakeCoverIfEnabled();
-                    if (!mainActivityInForeground) {
-                        lastHomeRedirectAtMs = nowUptime;
-                        launchAmbientLauncher();
-                    }
+                    lastHomeRedirectAtMs = nowUptime;
+                    launchAmbientLauncher(true);
+                } else {
+                    wakeConfirmedAmbientOnce = true;
                 }
                 scheduleWakeVerificationStages(WAKE_VERIFY_DELAYS_MS);
             }
         }
     };
 
-    public static void notifyMainActivityForeground(boolean inForeground) {
-        mainActivityInForeground = inForeground;
+    public static void notifyMainActivityForeground(int activityToken, boolean inForeground) {
+        if (inForeground) {
+            activeActivityToken = activityToken;
+            mainActivityInForeground = true;
+            lastMainActivityForegroundAtMs = SystemClock.uptimeMillis();
+            return;
+        }
+        if (activeActivityToken != 0 && activityToken != activeActivityToken) {
+            return;
+        }
+        mainActivityInForeground = false;
+        mainActivityWindowFocused = false;
         lastMainActivityForegroundAtMs = SystemClock.uptimeMillis();
-        if (!inForeground) {
+    }
+
+    public static void notifyMainActivityWindowFocus(int activityToken, boolean hasFocus) {
+        if (!hasFocus) {
+            if (activeActivityToken != 0 && activityToken != activeActivityToken) {
+                return;
+            }
             mainActivityWindowFocused = false;
             return;
         }
-        final HomeButtonAccessibilityService instance = activeInstance;
-        if (instance != null) {
-            instance.wakeHandler.post(() -> {
-                if (mainActivityInForeground && instance.wakeCoverView != null && !instance.wakeCoverDismissing) {
-                    instance.wakeHandler.removeCallbacks(instance.wakeCoverFallbackDismissRunnable);
-                    instance.wakeHandler.postDelayed(
-                        instance.wakeCoverFallbackDismissRunnable,
-                        WAKE_COVER_RESUMED_FALLBACK_DISMISS_MS
-                    );
-                }
-            });
-        }
-    }
-
-    public static void notifyMainActivityWindowReady() {
+        activeActivityToken = activityToken;
+        mainActivityInForeground = true;
         mainActivityWindowFocused = true;
+        lastMainActivityForegroundAtMs = SystemClock.uptimeMillis();
         final HomeButtonAccessibilityService instance = activeInstance;
         if (instance != null) {
             instance.wakeHandler.post(() -> {
-                instance.wakeSequenceActive = false;
-                instance.cancelWakeVerifyStages();
-                instance.dismissWakeCover(false);
+                if (!mainActivityInForeground || !mainActivityWindowFocused || !instance.isScreenInteractive()) {
+                    return;
+                }
+                WindowSnapshot snap = instance.inspectLiveWindowState();
+                if (snap.inspected && snap.isStockAboveAmbient()) {
+                    instance.logWakeDiag(
+                        "wake_window_state",
+                        "status=focus_blocked_by_stock stockFocus=" + snap.stockLauncherFocused
+                            + " stockVis=" + snap.stockLauncherVisible
+                            + " stockLayer=" + snap.stockLayer
+                            + " ambientLayer=" + snap.ambientLayer
+                            + " top=" + snap.topFocusedPkg,
+                        true
+                    );
+                    return;
+                }
+                instance.wakeConfirmedAmbientOnce = true;
+                instance.dismissWakeCover(false, "window_ready");
             });
         }
     }
@@ -490,7 +763,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
     }
 
-    private static boolean startAmbientHomeIntent(Context ctx) {
+    private static boolean startAmbientHomeIntent(Context ctx, boolean fromWakeRecovery) {
         if (ctx == null) return false;
         try {
             Intent intent = new Intent(ctx, MainActivity.class);
@@ -498,10 +771,13 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             intent.addCategory(Intent.CATEGORY_HOME);
             intent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             );
+            if (fromWakeRecovery) {
+                intent.putExtra("ambient_wake_recover", true);
+            }
             ctx.startActivity(intent);
             return true;
         } catch (Throwable ex) {
@@ -533,7 +809,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             editor.apply();
 
             if (serviceConnected && !mainActivityInForeground) {
-                if (startAmbientHomeIntent(ctx)) {
+                if (startAmbientHomeIntent(ctx, false)) {
                     prefs.edit().putBoolean(KEY_BOOT_LAUNCH_PENDING, false).apply();
                 }
             }
@@ -563,7 +839,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         if (!enabled) {
             final HomeButtonAccessibilityService instance = activeInstance;
             if (instance != null) {
-                instance.wakeHandler.post(() -> instance.stopWakeSequence(true));
+                instance.wakeHandler.post(() -> instance.stopWakeSequence(true, "intercept_disabled"));
             }
         }
     }
@@ -589,7 +865,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         if (!enabled) {
             final HomeButtonAccessibilityService instance = activeInstance;
             if (instance != null) {
-                instance.wakeHandler.post(() -> instance.dismissWakeCover(true));
+                instance.wakeHandler.post(() -> instance.dismissWakeCover(true, "wake_cover_disabled"));
             }
         }
     }
@@ -792,17 +1068,14 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     }
 
     private void launchAmbientLauncher() {
+        launchAmbientLauncher(false);
+    }
+
+    private void launchAmbientLauncher(boolean fromWakeRecovery) {
         try {
-            Intent intent = new Intent(this, MainActivity.class);
-            intent.setAction(Intent.ACTION_MAIN);
-            intent.addCategory(Intent.CATEGORY_HOME);
-            intent.addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            );
-            startActivity(intent);
+            if (!startAmbientHomeIntent(this, fromWakeRecovery)) {
+                throw new IllegalStateException("startAmbientHomeIntent returned false");
+            }
         } catch (Throwable ex) {
             Log.e(LOG_TAG, "Failed to launch Ambient TV MainActivity from AccessibilityService", ex);
             AmbientDiagnosticsLog.logNative(
@@ -895,7 +1168,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     }
 
     private void unregisterScreenReceiverSafely() {
-        stopWakeSequence(true);
+        stopWakeSequence(true, "unbind");
         wakeHandler.removeCallbacksAndMessages(null);
         if (!screenReceiverRegistered) {
             return;
@@ -941,7 +1214,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             }
             editor.apply();
 
-            if (!isInterceptEnabled(this) || mainActivityInForeground) {
+            if (!isInterceptEnabled(this) || (mainActivityInForeground && mainActivityWindowFocused)) {
                 return;
             }
 
@@ -949,16 +1222,17 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             wakeSequenceActive = true;
             wakeStartedAtUptimeMs = SystemClock.uptimeMillis();
             wakeUserOpenedOtherApp = false;
+            wakeConfirmedAmbientOnce = false;
             showWakeCoverIfEnabled();
             wakeHandler.postDelayed(() -> {
-                if (!serviceConnected || !isInterceptEnabled(this) || mainActivityInForeground) {
+                if (!serviceConnected || !isInterceptEnabled(this) || (mainActivityInForeground && mainActivityWindowFocused)) {
                     return;
                 }
                 lastRedirectWasFromAmbientForeground = false;
                 lastHomeRedirectAtMs = SystemClock.uptimeMillis();
-                launchAmbientLauncher();
+                launchAmbientLauncher(true);
             }, 350L);
-            scheduleWakeVerificationStages(new long[] { 900L, 1650L, 2600L });
+            scheduleWakeVerificationStages(new long[] { 900L, 1650L, 2600L, 3800L });
         } catch (Throwable ex) {
             Log.w(LOG_TAG, "Boot connect check failed", ex);
         }
@@ -971,10 +1245,12 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         serviceConnected = true;
         AccessibilityServiceInfo info = getServiceInfo();
         if (info != null) {
-            info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+            info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                | AccessibilityEvent.TYPE_WINDOWS_CHANGED;
             info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
             info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             info.notificationTimeout = 50L;
             setServiceInfo(info);
         }
@@ -997,7 +1273,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             || keyCode == KeyEvent.KEYCODE_ASSIST) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 lastSystemActionKeyAtMs = SystemClock.uptimeMillis();
-                stopWakeSequence(true);
+                stopWakeSequence(true, "system_key");
             }
             return super.onKeyEvent(event);
         }
@@ -1018,17 +1294,17 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             consumedLastHomeDown = true;
             long now = SystemClock.uptimeMillis();
 
-            if (mainActivityInForeground) {
+            if (mainActivityInForeground && mainActivityWindowFocused) {
                 if (lastForegroundHomeKeyAtMs > 0L && (now - lastForegroundHomeKeyAtMs) <= DOUBLE_PRESS_WINDOW_MS) {
                     lastForegroundHomeKeyAtMs = 0L;
                     stockBypassActive = true;
                     stockBypassActivatedAtMs = now;
                     lastRedirectWasFromAmbientForeground = false;
-                    stopWakeSequence(true);
+                    stopWakeSequence(true, "double_home_bypass");
                     Log.i(LOG_TAG, "Double-press Home in Ambient TV foreground -> opening stock launcher.");
                     if (!launchStockLauncher()) {
                         stockBypassActive = false;
-                        launchAmbientLauncher();
+                        launchAmbientLauncher(false);
                     }
                     return true;
                 }
@@ -1036,15 +1312,27 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 stockBypassActive = false;
                 lastHomeRedirectAtMs = now;
                 lastRedirectWasFromAmbientForeground = true;
-                launchAmbientLauncher();
+                launchAmbientLauncher(false);
                 return true;
             }
 
+            if (wakeStartedAtUptimeMs > 0L && (now - wakeStartedAtUptimeMs) <= 15000L) {
+                WindowSnapshot snap = inspectLiveWindowState();
+                logWakeDiag(
+                    "wake_home_recover",
+                    "sinceWakeMs=" + (now - wakeStartedAtUptimeMs)
+                        + " fg=" + mainActivityInForeground
+                        + " focus=" + mainActivityWindowFocused
+                        + " stockVis=" + snap.stockLauncherVisible
+                        + " top=" + (snap.topFocusedPkg.isEmpty() ? "none" : snap.topFocusedPkg),
+                    false
+                );
+            }
             lastForegroundHomeKeyAtMs = 0L;
             stockBypassActive = false;
             lastHomeRedirectAtMs = now;
             lastRedirectWasFromAmbientForeground = false;
-            launchAmbientLauncher();
+            launchAmbientLauncher(false);
             return true;
         }
 
@@ -1057,12 +1345,45 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         return super.onKeyEvent(event);
     }
 
+    private boolean isBlockedSettingsOrOverlayClass(CharSequence classNameCs) {
+        if (classNameCs == null) return false;
+        String lowerCls = classNameCs.toString().toLowerCase(Locale.ROOT);
+        return lowerCls.contains("setting")
+            || lowerCls.contains("quicksetting")
+            || lowerCls.contains("account")
+            || lowerCls.contains("profile")
+            || lowerCls.contains("input")
+            || lowerCls.contains("source")
+            || lowerCls.contains("volume")
+            || lowerCls.contains("bluetooth")
+            || lowerCls.contains("wifi")
+            || lowerCls.contains("network")
+            || lowerCls.contains("assistant")
+            || lowerCls.contains("search");
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (event == null || !isInterceptEnabled(this)) {
             return;
         }
-        if (!isInterceptEnabled(this)) {
+        int eventType = event.getEventType();
+        if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (!wakeSequenceActive || stockBypassActive || wakeUserOpenedOtherApp) {
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            if ((now - wakeStartedAtUptimeMs) >= WAKE_WINDOW_MS) {
+                return;
+            }
+            if ((now - lastWindowsChangedVerifyAtMs) < 120L) {
+                return;
+            }
+            lastWindowsChangedVerifyAtMs = now;
+            verifyWakeOwnership("windows_changed", false);
+            return;
+        }
+        if (eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             return;
         }
 
@@ -1087,21 +1408,17 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
 
         Set<String> stockLaunchers = getStockLauncherPackages();
+        boolean inWakeWindow = wakeSequenceActive && (now - wakeStartedAtUptimeMs) < WAKE_WINDOW_MS;
         if (!stockLaunchers.contains(pkg)) {
             if (!IGNORED_SYSTEM_PACKAGES.contains(pkg) && !pkg.contains("inputmethod")) {
-                if (wakeSequenceActive && (now - wakeStartedAtUptimeMs) > 350L) {
+                if (inWakeWindow && wakeConfirmedAmbientOnce && (now - wakeStartedAtUptimeMs) > 650L) {
                     wakeUserOpenedOtherApp = true;
-                    stopWakeSequence(true);
+                    stopWakeSequence(true, "other_app_event");
                 }
                 if (stockBypassActive && (now - stockBypassActivatedAtMs) > STOCK_BYPASS_CLEAR_GRACE_MS) {
                     stockBypassActive = false;
                 }
             }
-            return;
-        }
-
-        // Ignore Google TV / stock launcher Settings, Quick Settings, Dashboard, Dialog, or overlay windows
-        if (!isLikelyStockHomeWindow(pkg, event.getClassName())) {
             return;
         }
 
@@ -1113,7 +1430,16 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             return;
         }
 
-        long activeDebounceMs = (wakeSequenceActive && (now - wakeStartedAtUptimeMs) < WAKE_WINDOW_MS)
+        if (inWakeWindow) {
+            if (isBlockedSettingsOrOverlayClass(event.getClassName())) {
+                return;
+            }
+        } else if (!isLikelyStockHomeWindow(pkg, event.getClassName())) {
+            // Outside active wake window, ignore Google TV Settings, Quick Settings, Dashboard, Dialog, or overlay windows
+            return;
+        }
+
+        long activeDebounceMs = inWakeWindow
             ? WAKE_REDIRECT_DEBOUNCE_MS
             : REDIRECT_DEBOUNCE_MS;
         if ((now - lastHomeRedirectAtMs) < activeDebounceMs) {
@@ -1130,11 +1456,20 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
 
         boolean fromAmbientFg = mainActivityInForeground
-            || (now - lastMainActivityForegroundAtMs) <= FOREGROUND_GRACE_MS;
+            && mainActivityWindowFocused
+            && (now - lastMainActivityForegroundAtMs) <= FOREGROUND_GRACE_MS;
         lastRedirectWasFromAmbientForeground = fromAmbientFg;
         lastHomeRedirectAtMs = now;
         Log.d(LOG_TAG, "Redirecting stock launcher foreground (" + pkg + ", cls=" + event.getClassName() + ") -> Ambient TV.");
-        launchAmbientLauncher();
+        if (inWakeWindow) {
+            logWakeDiag(
+                "wake_relaunch",
+                "stage=window_event pkg=" + pkg
+                    + " elapsedMs=" + Math.max(0L, now - wakeStartedAtUptimeMs),
+                false
+            );
+        }
+        launchAmbientLauncher(inWakeWindow);
     }
 
     @Override
