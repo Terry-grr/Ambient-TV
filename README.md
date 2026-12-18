@@ -9,14 +9,14 @@ Minimalist Android TV / Google TV home launcher built with React, TypeScript, Vi
 
 ## Project Overview & Features
 
-- **Ferrofluid Liquid-Glass UI**: Centered 5-slot `16:9` radiused app dock with border-only ferrofluid selection aura animations (`subtle`, `balanced`, `vivid`), translucent backdrop scrim controls, optional 12h/24h clock display, and a 4-hour weather summary with severe-weather alerts.
-- **Ambient Mode & Screen Saver Behaviour (`D-pad Up`)**: Full-bleed wallpaper slideshow with smooth overlapping cross-dissolves, artwork title/creator attribution with scannable QR source links, 10-second auto-hide controls, and a **Prevent Stock Google Ambient Mode** keep-awake toggle with a built-in explanation note in Display settings.
+- **Ferrofluid Liquid-Glass UI**: Centered dynamic `16:9` radiused app dock (`1` to `12` apps, scaling down cleanly past 5) with border-only ferrofluid selection aura animations (`subtle`, `balanced`, `vivid`), translucent backdrop scrim controls, optional 12h/24h clock display, and a 4-hour weather summary with severe-weather alerts.
+- **Ambient Mode & Screen Saver Behaviour (`D-pad Up`)**: Full-bleed wallpaper slideshow with smooth overlapping cross-dissolves, artwork title/creator attribution with scannable QR source links, configurable UI auto-hide delays, and a **Prevent Stock Google Ambient Mode** keep-awake toggle with a built-in explanation note.
 - **Weather Sync & Severe Alerts (`D-pad Right`)**: Live Celsius weather card with 4-hour alert banners, 24-hour hourly forecast, 7-day outlook, and national CAP severe-weather warnings (MetService NZ, NOAA/NWS US, BoM Australia, Alert Ready Canada, MeteoAlarm Europe, plus custom HTTPS CAP feeds).
-- **Custom Background Albums & Browser-Free HD Search**: 250+ curated widescreen wallpapers across 11 categories (Nature, Landscape, Seascapes, Animals, Space, Satellite, Classical Paintings, Abstract & Modern, Ink & Minimalist, Architecture, Geometric), multi-tag weather-synced backdrop filtering, on-device IndexedDB local photo/folder uploads (keeping originals plus fast `360×202` grid thumbnails, including QR phone transfer & **Phone QR Manage Library**), custom `https://` image URL albums, and an in-app **Search Images** browser inside **Sources → Add Custom Image URL** filtered to landscape HD (`1280×720+` at `16:9`) permissive open-license artwork across Wikimedia Commons, Openverse, Poly Haven (`CC0` skies & backplates), NASA Images, Cleveland Museum of Art, and Art Institute of Chicago—with **Phone QR Search** for typing queries or batch-picking images from a phone without a TV browser.
-- **All Apps Drawer & Long-Press Management (`D-pad Down`)**: Full grid of installed Android TV packages and launcher apps, with long-press menu, D-pad app reordering, System App Info, cache clearing, restore defaults, and uninstall controls.
-- **No-ADB Home Button Override (`Main Settings → Apps`)**: Optional privacy-minimal Android Accessibility Service (`Ambient TV Home Button`) that intercepts the remote's **Home** button, stock-launcher returns, and TV boot/standby wakeups with multi-stage wake verification so Ambient TV opens automatically without ADB—with an instant **Home Override: On / Off** toggle, an optional off-by-default **Fast Wake Screen Cover (Display Over Apps)** toggle, and a **double-press Home** escape to open the stock launcher.
-- **Quick Settings, Troubleshooting Log & Freeze Watchdog (`D-pad Left`)**: Fast toggles for TV inputs, Bluetooth, display aura/scrim, albums, weather, a **Full Settings** shortcut that launches Android TV System Settings (`com.android.tv.settings` with standard Android Settings fallback), an opt-in **Troubleshooting Event Log** viewer (`Main Settings → GitHub`), an automatic 15-second foreground freeze recovery watchdog, and an optional on-screen Touch D-Pad remote for browser/touch testing.
-- **In-App GitHub Update Checker**: Check this repository's latest GitHub Release directly inside **Main Settings → GitHub**, view release changelogs, and download/launch the APK installer on-device.
+- **Custom Background Albums & Browser-Free HD Search**: 250+ curated widescreen wallpapers across 11 categories (Nature, Landscape, Seascapes, Animals, Space, Satellite, Classical Paintings, Abstract & Modern, Ink & Minimalist, Architecture, Geometric), multi-tag weather-synced backdrop filtering, on-device IndexedDB local photo/folder uploads (keeping originals plus fast `360×202` grid thumbnails, including QR phone transfer & **Manage by Phone**), custom `https://` image URL albums, and an in-app **Search Images** tab filtered to landscape HD (`1280×720+` at `16:9`) permissive open-license artwork across Wikimedia Commons, Openverse, Poly Haven (`CC0` skies & backplates), NASA Images, Cleveland Museum of Art, and Art Institute of Chicago—with **Phone QR Search** for typing queries or batch-picking images from a phone without a TV browser.
+- **All Apps Drawer, Sorting & Two-Phase Reordering (`D-pad Down`)**: Pressing **Down** jumps directly to the top-left app below the divider line. Press **D-pad Left** from the left edge to open the slide-out **Sort Apps** drawer (**Most Recent Used**, **A–Z**, **Z–A**, **Colour**, **Default**, plus **Save Current Order as Default**). Long-press **OK → Move** to enter two-phase Edit Position Mode (moves a slot indicator without shuffling icons until you press **OK** to place, staying in edit mode until **Back**), plus System App Info and Uninstall controls.
+- **No-ADB Home Button Override (`Launcher Settings → Apps`)**: Optional privacy-minimal Android Accessibility Service (`Ambient TV Home Button`) that intercepts the remote's **Home** button, stock-launcher returns, and TV boot/standby wakeups with multi-stage wake verification so Ambient TV opens automatically without ADB—with an instant **Home Override: On / Off** toggle, an optional off-by-default **Fast Wake Screen Cover (Display Over Apps)** toggle, and a **double-press Home** escape to open the stock launcher.
+- **Quick Settings, Troubleshooting Log & Freeze Watchdog (`D-pad Left`)**: Fast toggles for TV inputs, Bluetooth, display aura/scrim, albums, weather, a **Full Settings** shortcut that launches Android TV System Settings (`com.android.tv.settings` with standard Android Settings fallback), an opt-in **Troubleshooting Event Log** viewer (`Launcher Settings → GitHub`), an automatic 15-second foreground freeze recovery watchdog, and an optional on-screen Touch D-Pad remote for browser/touch testing.
+- **In-App GitHub Update Checker**: Check this repository's latest GitHub Release directly inside **Launcher Settings → GitHub**, view release changelogs whenever an update is available, and download/launch the APK installer on-device.
 
 ---
 
@@ -132,6 +132,78 @@ Common `<STOCK_LAUNCHER_PACKAGE>` values:
 - **Classic Android TV**: `com.google.android.tvlauncher`
 
 *(If `set-home-activity` complains about the activity class name on older Leanback builds, re-run `adb shell cmd package query-activities --components -a android.intent.action.MAIN -c android.intent.category.HOME` to inspect the exact component name, then reboot.)*
+
+---
+
+## On-Device Setup
+
+Once **Ambient TV Launcher** is installed on your TV, use the remote (or phone QR tools) to finish configuring your Home button behavior, weather location, slideshow preferences, and wallpaper library:
+
+### 1. Home Button Accessibility Service & Optional Overlay Permission
+
+If you want your physical remote's **Home** button and TV wakeups to launch Ambient TV without using ADB (or as a backup to ADB setup):
+
+1. From the Home screen, press **D-pad Left** to open **Quick Settings**, select **Launcher Settings**, and switch to the **Apps** tab.
+2. Under **Home Button Override (No ADB)**, select **Open TV Settings**.
+3. Open **System** (or **Device Preferences**) → **Accessibility**, turn on **Ambient TV Home Button**, and press **Back** to return to the launcher.
+4. Confirm the status badge reads **Active**:
+   - **Single-press Home** returns to Ambient TV Launcher from any app and on wake/boot.
+   - **Double-press Home** while already on Ambient TV opens the stock launcher until you switch apps or return.
+   - Use **Home Override: On / Off** anytime to pause interception without disabling Accessibility in Android Settings.
+5. **Fast Wake Screen Cover (Display Over Apps — Optional)**:
+   - On some TVs, waking from standby briefly flashes the stock launcher before Accessibility brings Ambient TV back to the front. If that happens and you want to hide the flash, turn on **Wake Cover** right below Home Button Override in **Launcher Settings → Apps**.
+   - **Wake Cover** is **Off** by default. Android's overlay permission (`Display over other apps`) is only requested if you enable it—when prompted (or via the **Overlay Settings** button that appears when permission is missing), grant **Display over other apps** under **App Info → Special app access → Ambient TV Launcher**.
+
+### 2. Checking & Changing Your Weather Location
+
+By default, Ambient TV uses automatic location detection (coarse device location rounded to ~1.1 km, with IP location fallback via GeoJS / ipwho.is).
+
+- **Check Current Location**: Look at the location label under the temperature in the top-right weather card, press **D-pad Right** past the last Home app to open the **Weather Drawer**, or open **Launcher Settings → Weather** to check **Active Location**.
+- **Switch Between Auto (GPS) & Manual City**:
+  1. Press **D-pad Right** from the rightmost Home app (or select **Configure GPS / Manual City & View 4h Forecast** inside **Launcher Settings → Weather**) to open the **Weather Drawer**.
+  2. Scroll down to **Location & Weather Sync**.
+  3. Select **Use Auto Location** to use automatic device location, **or** select the **Search manual fallback city…** box, press **OK** to type a city name, select **Search**, and pick your city from the matching list.
+- **Regional Severe-Weather Warnings**: Alerts for New Zealand (MetService), the US (NOAA/NWS), Australia (BoM), Canada (Alert Ready), and Europe (MeteoAlarm) activate automatically for your forecast coordinates. For any other country, open **Launcher Settings → Weather → Regional CAP Warning Feed**, paste a public `https://` CAP RSS or Atom feed URL (or send it via **Phone QR**), and select **Save Feed**.
+
+### 3. Finding Slideshow & Ambient Mode Settings
+
+Open **Background Albums** either from **Quick Settings (`D-pad Left`) → Background Albums** or from **Launcher Settings → Albums → Manage Albums**, then select the **Slideshow & Pools** tab. From there you can configure:
+
+- **Sync Background to Weather**: Filters your checked slideshow pools to wallpapers matching the current weather condition (plus images tagged `None`). Also accessible in **Quick Settings → Display Toggles** and the **Weather Drawer**.
+- **Main Page Background Auto-Advance**: Choose **Off** (pins your current wallpaper on the Home screen and restores it after exiting Ambient Mode) or rotate every `20s`–`240s`.
+- **Ambient Mode Screen Saver**:
+  - **Auto-Start On / Off** and **Start Ambient Mode After Inactivity** (`15s`–`15m` presets, or a custom delay in seconds/minutes, minimum `10s`).
+  - **Prevent Stock Google Ambient Mode**: Keeps the screen active (`FLAG_KEEP_SCREEN_ON`) while Ambient TV is in the foreground so Android TV's default screensaver does not interrupt early (select the **i** info icon next to it for full details on long-idle sleep behavior).
+  - **Ambient Mode Slide Rate** (`Off`, `10s`–`90s`) and **Hide Ambient Mode UI After** (`3s`–`30s` presets or custom seconds/minutes).
+- **Slideshow Categories & Custom Albums**: Use **Select All / Clear All** or toggle individual curated categories, **Local Photos**, **Custom URLs**, and any named **Custom Albums** you created.
+
+### 4. How Background Images Are Pulled (`Pull More Images`)
+
+Ambient TV includes 250+ built-in curated widescreen backdrops bundled locally across 11 categories. When you want fresh artwork:
+
+1. Open **Background Albums → Images**.
+2. Optionally choose a category filter (`Nature`, `Landscape`, `Seascapes`, `Animals`, `Space`, `Satellite`, `Classical Paintings`, `Abstract & Modern`, `Ink & Minimalist`, `Architecture`, or `Geometric`).
+3. Select **Pull More Images** (or **Pull More `<Category>` Images** when filtered).
+4. The app queries keyless, open-license public archives on demand—**Wikimedia Commons**, **Poly Haven** (`CC0` HDRI sky/landscape backplates automatically cropped to 16:9), **NASA Images**, and **Cleveland Museum of Art Open Access** (`CC0`)—filtering for landscape HD resolution, permissive licenses (`CC0`, `Public Domain`, `CC BY`, `CC BY-SA`, `GFDL`), and safe-search rules. Each press advances through a 6-step page cursor so repeated pulls bring in new items without duplicating existing or previously purged wallpapers.
+
+### 5. What Purge Does (`Purge Oldest`) & Recovering Removed Images
+
+- Inside **Background Albums → Images**, select **Purge Oldest (All)** (or **Purge Oldest (`<Category>`)** when a category filter is active) to remove up to **25** of the oldest curated entries in that scope from your active gallery and clear cached image data on the device.
+- **Protected Items**: Purge **never** deletes your currently active wallpaper, **never** removes any wallpaper you have **Locked** (press **OK** on a card → **Lock**), and **never** removes **Local Photos**, **Custom URLs**, or named **Custom Albums** (Purge is disabled while viewing personal albums or custom URLs).
+- **Undo / Clean Up**: Purged wallpapers move to **Restore Deleted (`N`)** next to the Purge button. Open **Restore Deleted** to tick specific images you want back, or select **Clear Unticked** to permanently discard unticked entries and any cached Poly Haven crops.
+
+### 6. How to Add & Search for Images
+
+- **Add Local Photos or a Folder (`Background Albums → Local & URLs`)**:
+  - Choose **Select Photos** or **Select Folder** on the TV, or select **Phone QR** to scan a QR code on your phone and upload images over local Wi-Fi directly into on-device storage (originals stay untouched while fast `360×202` thumbnails are generated for browsing).
+  - Optionally enter or quick-pick an **Album** name (such as *Autumn* or *Holiday*) so those photos appear as their own toggleable album under **Slideshow & Pools**.
+- **Add Direct Image Links (`Background Albums → Local & URLs`)**:
+  - Enter a direct `http://` or `https://` landscape image URL (or scan **Phone QR** under *Add Custom Image URL* to paste from your phone), optionally add **Title**, **Author**, and **Album**, and select **Add Image URL**.
+- **Search Open-License HD Images (`Background Albums → Search Images`)**:
+  - Enter keywords and select **Search Images** (or select **Phone QR Search** to type queries and browse/pick images on your phone screen without needing a TV browser).
+  - Filter across **Wikimedia Commons**, **Openverse**, **Poly Haven**, **NASA Archive**, **Cleveland Museum**, and **Art Institute of Chicago** using **Filter Sources**. Only landscape HD (`>= 1280×720` at ~16:9) permissive open-license images are returned.
+  - Optionally assign a destination **Album** and **Weather Tags**, tick the images you want (or use **Select All** / **Load More**), and select **Import Selected**.
+- **Bulk-Manage from Your Phone**: Under **Background Albums → Images**, select **Manage by Phone** to scan a QR code and filter, keep/unkeep, tag, edit titles/authors/albums, or delete wallpapers right from your phone.
 
 ---
 
