@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Plus,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ interface AppsDrawerProps {
   onMoveAcrossDivider?: (direction: 'to-home' | 'to-installed') => void;
   onDoneEditing: () => void;
   onOpenSortDrawer?: () => void;
+  onOpenArcade?: () => void;
   onRowWidthChange?: (width: number) => void;
   onOpenWeatherDetail: () => void;
   onBackHome: () => void;
@@ -84,6 +86,7 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
   onMoveAcrossDivider,
   onDoneEditing,
   onOpenSortDrawer,
+  onOpenArcade,
   onRowWidthChange,
   onOpenWeatherDetail,
   onBackHome,
@@ -498,6 +501,21 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
           </div>
         )}
       </div>
+
+      {/* Subtle bottom-right chevron cue when focused on the very last app */}
+      {!isEditingPositions &&
+        apps.length > 0 &&
+        focusedIndex === apps.length - 1 && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={() => onOpenArcade?.()}
+            aria-label="Open Arcade"
+            className="absolute right-4 bottom-4 z-20 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/10 hover:text-white/80 focus-visible:outline-none sm:right-6 sm:bottom-5"
+          >
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
+        )}
     </div>
   );
 };

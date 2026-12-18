@@ -3031,29 +3031,17 @@ export default function App() {
   const snakeArcadeOpenRef = useRef<boolean>(snakeArcadeOpen);
   snakeArcadeOpenRef.current = snakeArcadeOpen;
 
-  const isAtTopRowRightEdgeUnderLine = (() => {
-    if (
-      screen !== 'apps-drawer' ||
-      modal !== null ||
-      sortDrawerOpen ||
-      snakeArcadeOpen ||
-      isEditingPositions ||
-      movingAppId !== null
-    ) {
-      return false;
-    }
-    const installedCount = sortedApps.length - effectiveHomeCount;
-    if (installedCount <= 0) return false;
-    const cols = getDrawerCols();
-    const topRowOffset = drawerFocusIndex - effectiveHomeCount;
-    return (
-      topRowOffset >= 0 &&
-      topRowOffset < cols &&
-      topRowOffset === Math.min(cols, installedCount) - 1
-    );
-  })();
-  const canTriggerSnakeArcadeRef = useRef<boolean>(isAtTopRowRightEdgeUnderLine);
-  canTriggerSnakeArcadeRef.current = isAtTopRowRightEdgeUnderLine;
+  const isAtLastDrawerApp =
+    screen === 'apps-drawer' &&
+    modal === null &&
+    !sortDrawerOpen &&
+    !snakeArcadeOpen &&
+    !isEditingPositions &&
+    movingAppId === null &&
+    sortedApps.length > 0 &&
+    drawerFocusIndex === sortedApps.length - 1;
+  const canTriggerSnakeArcadeRef = useRef<boolean>(isAtLastDrawerApp);
+  canTriggerSnakeArcadeRef.current = isAtLastDrawerApp;
 
   const cancelRightHold = useCallback(() => {
     if (rightHoldTimerRef.current !== null) {
@@ -3068,10 +3056,10 @@ export default function App() {
   cancelRightHoldRef.current = cancelRightHold;
 
   useEffect(() => {
-    if (!isAtTopRowRightEdgeUnderLine) {
+    if (!isAtLastDrawerApp) {
       cancelRightHold();
     }
-  }, [isAtTopRowRightEdgeUnderLine, cancelRightHold]);
+  }, [isAtLastDrawerApp, cancelRightHold]);
 
   const openSnakeArcadeIfEligible = useCallback(() => {
     if (!canTriggerSnakeArcadeRef.current) return;
@@ -3354,6 +3342,14 @@ export default function App() {
               openSnakeArcadeIfEligibleRef.current();
             }, RIGHT_ARCADE_HOLD_MS);
           }
+        } else if (
+          rightHoldTimerRef.current === null &&
+          canTriggerSnakeArcadeRef.current
+        ) {
+          rightHoldTimerRef.current = window.setTimeout(() => {
+            rightHoldTimerRef.current = null;
+            openSnakeArcadeIfEligibleRef.current();
+          }, RIGHT_ARCADE_HOLD_MS);
         }
         dispatchDirectionRef.current(dir, { isRepeat: e.repeat });
       } else if (isOkRemoteKey(e)) {
@@ -3887,6 +3883,7 @@ export default function App() {
             onMoveAcrossDivider={handleMoveAcrossDivider}
             onDoneEditing={exitEditPositionMode}
             onOpenSortDrawer={() => setSortDrawerOpen(true)}
+            onOpenArcade={openSnakeArcadeIfEligible}
             onRowWidthChange={setHomeRowWidth}
             onOpenWeatherDetail={() => {
               setSortDrawerOpen(false);
