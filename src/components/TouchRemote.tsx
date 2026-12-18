@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -12,6 +12,7 @@ import {
 interface TouchRemoteProps {
   visible: boolean;
   onDirection: (dir: 'up' | 'down' | 'left' | 'right') => void;
+  onRightLongPress?: () => void;
   onOkTap: () => void;
   onOkLongPress: () => void;
   onBack: () => void;
@@ -19,9 +20,12 @@ interface TouchRemoteProps {
   onHide: () => void;
 }
 
+const RIGHT_LONG_PRESS_MS = 850;
+
 export const TouchRemote: React.FC<TouchRemoteProps> = ({
   visible,
   onDirection,
+  onRightLongPress,
   onOkTap,
   onOkLongPress,
   onBack,
@@ -30,10 +34,28 @@ export const TouchRemote: React.FC<TouchRemoteProps> = ({
 }) => {
   const holdTimer = useRef<number | null>(null);
   const didHold = useRef(false);
+  const rightHoldTimer = useRef<number | null>(null);
+  const didRightHold = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimer.current !== null) {
+        window.clearTimeout(holdTimer.current);
+        holdTimer.current = null;
+      }
+      if (rightHoldTimer.current !== null) {
+        window.clearTimeout(rightHoldTimer.current);
+        rightHoldTimer.current = null;
+      }
+    };
+  }, []);
 
   if (!visible) return null;
 
   const startOk = () => {
+    if (holdTimer.current !== null) {
+      window.clearTimeout(holdTimer.current);
+    }
     didHold.current = false;
     holdTimer.current = window.setTimeout(() => {
       didHold.current = true;
@@ -42,9 +64,29 @@ export const TouchRemote: React.FC<TouchRemoteProps> = ({
   };
 
   const endOk = () => {
-    if (holdTimer.current) {
+    if (holdTimer.current !== null) {
       window.clearTimeout(holdTimer.current);
       holdTimer.current = null;
+    }
+  };
+
+  const startRight = () => {
+    if (!onRightLongPress) return;
+    if (rightHoldTimer.current !== null) {
+      window.clearTimeout(rightHoldTimer.current);
+    }
+    didRightHold.current = false;
+    rightHoldTimer.current = window.setTimeout(() => {
+      rightHoldTimer.current = null;
+      didRightHold.current = true;
+      onRightLongPress();
+    }, RIGHT_LONG_PRESS_MS);
+  };
+
+  const endRight = () => {
+    if (rightHoldTimer.current !== null) {
+      window.clearTimeout(rightHoldTimer.current);
+      rightHoldTimer.current = null;
     }
   };
 
@@ -126,8 +168,20 @@ export const TouchRemote: React.FC<TouchRemoteProps> = ({
           type="button"
           tabIndex={-1}
           onMouseDown={(e) => e.preventDefault()}
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={() => onDirection('right')}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            startRight();
+          }}
+          onPointerUp={endRight}
+          onPointerCancel={endRight}
+          onPointerLeave={endRight}
+          onClick={() => {
+            if (didRightHold.current) {
+              didRightHold.current = false;
+              return;
+            }
+            onDirection('right');
+          }}
           aria-label="D-pad Right"
           className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-white active:scale-95 active:bg-white/25"
         >

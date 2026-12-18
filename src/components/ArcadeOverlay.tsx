@@ -1,0 +1,226 @@
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
+import {
+  ArcadeGameId,
+  ArcadeGameRecord,
+  getArcadeGameRecord,
+} from '../utils/arcadeScores';
+import {
+  SnakeArcadeHandle,
+  SnakeArcadeOverlay,
+  SnakeDirection,
+} from './SnakeArcadeOverlay';
+
+export interface ArcadeOverlayHandle {
+  handleDirection: (dir: SnakeDirection) => void;
+  handleConfirm: () => void;
+  handleBack: () => void;
+}
+
+interface ArcadeOverlayProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+interface ArcadeGameDefinition {
+  id: ArcadeGameId;
+  title: string;
+}
+
+// Extensible game registry — future mini-games plug in here
+const ARCADE_GAMES: ArcadeGameDefinition[] = [
+  { id: 'snake', title: 'Snake' },
+];
+
+export const ArcadeOverlay = forwardRef<
+  ArcadeOverlayHandle,
+  ArcadeOverlayProps
+>(({ isOpen, onClose }, ref) => {
+  const [activeGame, setActiveGame] = useState<ArcadeGameId | null>(null);
+  const [focusedRow, setFocusedRow] = useState<number>(0); // 0..games.length-1 = game buttons, games.length = Back button
+  const [records, setRecords] = useState<Record<ArcadeGameId, ArcadeGameRecord>>(
+    () => ({
+      snake: getArcadeGameRecord('snake'),
+    })
+  );
+
+  const snakeRef = useRef<SnakeArcadeHandle | null>(null);
+  const activeGameRef = useRef<ArcadeGameId | null>(activeGame);
+  activeGameRef.current = activeGame;
+  const focusedRowRef = useRef<number>(focusedRow);
+  focusedRowRef.current = focusedRow;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const refreshRecords = useCallback(() => {
+    setRecords({
+      snake: getArcadeGameRecord('snake'),
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setActiveGame(null);
+      return;
+    }
+    refreshRecords();
+    setActiveGame(null);
+    setFocusedRow(0);
+  }, [isOpen, refreshRecords]);
+
+  const handleReturnToArcade = useCallback(() => {
+    refreshRecords();
+    setActiveGame(null);
+  }, [refreshRecords]);
+
+  const handleDirection = useCallback((dir: SnakeDirection) => {
+    if (activeGameRef.current === 'snake') {
+      snakeRef.current?.handleDirection(dir);
+      return;
+    }
+    const maxIdx = ARCADE_GAMES.length; // Back button sits right after games
+    if (dir === 'up') {
+      setFocusedRow((prev) => Math.max(0, prev - 1));
+    } else if (dir === 'down') {
+      setFocusedRow((prev) => Math.min(maxIdx, prev + 1));
+    }
+  }, []);
+
+  const handleConfirm = useCallback(() => {
+    if (activeGameRef.current === 'snake') {
+      snakeRef.current?.handleConfirm();
+      return;
+    }
+    const idx = focusedRowRef.current;
+    if (idx >= ARCADE_GAMES.length) {
+      onCloseRef.current();
+      return;
+    }
+    const selected = ARCADE_GAMES[idx];
+    if (selected) {
+      setActiveGame(selected.id);
+    }
+  }, []);
+
+  const handleBack = useCallback(() => {
+    if (activeGameRef.current === 'snake') {
+      snakeRef.current?.handleBack();
+      return;
+    }
+    onCloseRef.current();
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      handleDirection,
+      handleConfirm,
+      handleBack,
+    }),
+    [handleDirection, handleConfirm, handleBack]
+  );
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={activeGame === 'snake' ? 'Snake mini-game' : 'Arcade'}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xl sm:p-8"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleBack();
+      }}
+    >
+      {activeGame === 'snake' ? (
+        <SnakeArcadeOverlay
+          ref={snakeRef}
+          onBackToArcade={handleReturnToArcade}
+          onScoreSaved={(updated) =>
+            setRecords((prev) => ({ ...prev, snake: updated }))
+          }
+        />
+      ) : (
+        <div className="tv-surface flex w-full max-w-[600px] flex-col gap-5 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-6 text-white shadow-2xl backdrop-blur-2xl sm:p-7">
+          <h2 className="font-display text-2xl font-light tracking-tight text-white sm:text-3xl">
+            Arcade
+          </h2>
+
+          {/* Table: Game button | High Score | Player */}
+          <div className="overflow-x-auto">
+            <table className="w-full table-fixed border-collapse text-left">
+              <thead>
+                <tr className="border-b border-white/15 text-xs font-medium tracking-wide text-white/55 uppercase">
+                  <th className="w-[46%] pb-2.5 pr-4 font-medium">Game</th>
+                  <th className="w-[24%] pb-2.5 pr-4 text-right font-medium">
+                    High Score
+                  </th>
+                  <th className="w-[30%] pb-2.5 text-left font-medium">
+                    Player
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {ARCADE_GAMES.map((game, idx) => {
+                  const rec = records[game.id];
+                  const isFocused = focusedRow === idx;
+                  const hasScore =
+                    rec.leaderboard.length > 0 || rec.highScore > 0;
+                  return (
+                    <tr key={game.id}>
+                      <td className="py-3 pr-4 align-middle">
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onFocus={() => setFocusedRow(idx)}
+                          onClick={() => setActiveGame(game.id)}
+                          className={`min-h-[48px] w-full max-w-[200px] rounded-xl border px-5 text-left text-sm font-medium transition-colors sm:text-base ${
+                            isFocused
+                              ? 'border-white/90 bg-white/20 text-white'
+                              : 'border-white/18 bg-white/8 text-white/85 hover:bg-white/15'
+                          }`}
+                        >
+                          {game.title}
+                        </button>
+                      </td>
+                      <td className="py-3 pr-4 text-right align-middle text-sm font-medium text-white tabular-nums sm:text-base">
+                        {hasScore ? rec.highScore : '—'}
+                      </td>
+                      <td className="truncate py-3 align-middle text-sm text-white/70 sm:text-base">
+                        {hasScore ? rec.highScoreName || 'Player' : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex justify-start border-t border-white/12 pt-4">
+            <button
+              type="button"
+              tabIndex={-1}
+              onFocus={() => setFocusedRow(ARCADE_GAMES.length)}
+              onClick={() => onCloseRef.current()}
+              className={`min-h-[44px] rounded-xl border px-5 text-sm font-medium transition-colors ${
+                focusedRow === ARCADE_GAMES.length
+                  ? 'border-white/90 bg-white/20 text-white'
+                  : 'border-white/18 bg-white/8 text-white/80 hover:bg-white/15 hover:text-white'
+              }`}
+            >
+              Back
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+ArcadeOverlay.displayName = 'ArcadeOverlay';

@@ -1445,6 +1445,10 @@ public class MainActivity extends BridgeActivity {
             }
             if (action == KeyEvent.ACTION_UP) {
                 lastDpadHoldDispatchMs = 0L;
+                final String upJs = "window.dispatchEvent(new CustomEvent('tv-hardware-dpad-up',{detail:{dir:'"
+                    + dpadDir
+                    + "'}}));";
+                wv.evaluateJavascript(upJs, null);
                 return true;
             }
             return true;

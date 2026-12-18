@@ -153,6 +153,10 @@ import {
 } from './components/QuickSettingsDrawer';
 import { AppsDrawer } from './components/AppsDrawer';
 import { AppSortDrawer, AppSortDrawerHandle } from './components/AppSortDrawer';
+import {
+  ArcadeOverlay,
+  ArcadeOverlayHandle,
+} from './components/ArcadeOverlay';
 import { TouchRemote } from './components/TouchRemote';
 import {
   AppColorSignature,
@@ -239,6 +243,7 @@ export default function App() {
   const systemAppInfoRef = useRef<SystemAppInfoHandle | null>(null);
   const wifiQrRef = useRef<WifiShareQrHandle | null>(null);
   const appSortDrawerRef = useRef<AppSortDrawerHandle | null>(null);
+  const snakeArcadeRef = useRef<ArcadeOverlayHandle | null>(null);
   const [touchRemoteSuppressed, setTouchRemoteSuppressed] = useState<boolean>(false);
   const [weatherFocus, setWeatherFocus] = useState<WeatherDrawerFocus>({
     section: 'hourly',
@@ -251,6 +256,7 @@ export default function App() {
   const [editCursor, setEditCursor] = useState<DrawerMoveTarget | null>(null);
   const [moveBlockedReason, setMoveBlockedReason] = useState<DrawerMoveBlockedReason>(null);
   const [sortDrawerOpen, setSortDrawerOpen] = useState<boolean>(false);
+  const [snakeArcadeOpen, setSnakeArcadeOpen] = useState<boolean>(false);
   const [justSavedDefault, setJustSavedDefault] = useState<boolean>(false);
   const [colorSignatures, setColorSignatures] = useState<Record<string, AppColorSignature>>({});
   const [homeRowWidth, setHomeRowWidth] = useState<number>(() =>
@@ -497,6 +503,7 @@ export default function App() {
       setMovingAppId(null);
       setEditCursor(null);
       setSortDrawerOpen(false);
+      setSnakeArcadeOpen(false);
       setScreen('default');
       recordDiagnosticEvent(
         'info',
@@ -514,10 +521,11 @@ export default function App() {
   }, [isNativeAndroid]);
 
   useEffect(() => {
-    if (screen !== 'apps-drawer' && sortDrawerOpen) {
-      setSortDrawerOpen(false);
+    if (screen !== 'apps-drawer') {
+      if (sortDrawerOpen) setSortDrawerOpen(false);
+      if (snakeArcadeOpen) setSnakeArcadeOpen(false);
     }
-  }, [screen, sortDrawerOpen]);
+  }, [screen, sortDrawerOpen, snakeArcadeOpen]);
 
   useEffect(() => {
     if (apps.length === 0) return;
@@ -545,6 +553,7 @@ export default function App() {
         isEditingPositions ||
         movingAppId ||
         sortDrawerOpen ||
+        snakeArcadeOpen ||
         screen === 'weather' ||
         screen === 'apps-drawer' ||
         screen === 'quick-settings'
@@ -554,7 +563,7 @@ export default function App() {
     } catch {
       // Ignore native bridge call errors
     }
-  }, [modal, isEditingPositions, movingAppId, sortDrawerOpen, screen]);
+  }, [modal, isEditingPositions, movingAppId, sortDrawerOpen, snakeArcadeOpen, screen]);
 
   const prevScreenLogRef = useRef<LauncherScreen>(screen);
   useEffect(() => {
@@ -2467,6 +2476,10 @@ export default function App() {
   // Unified D-Pad Direction Handler (Keyboard + Touch Remote + Modal Spatial Navigation)
   const handleDirection = useCallback(
     (dir: 'up' | 'down' | 'left' | 'right') => {
+      if (snakeArcadeOpen && screen === 'apps-drawer' && !modal) {
+        snakeArcadeRef.current?.handleDirection(dir);
+        return;
+      }
       if (modal) {
         if (modal.type === 'full-settings' && fullSettingsRef.current?.moveFocus(dir)) {
           return;
@@ -2801,6 +2814,7 @@ export default function App() {
       modal,
       screen,
       sortDrawerOpen,
+      snakeArcadeOpen,
       homeFocusIndex,
       pinnedApps.length,
       drawerFocusIndex,
@@ -2821,6 +2835,10 @@ export default function App() {
   );
 
   const handleOkTap = useCallback(() => {
+    if (snakeArcadeOpen && screen === 'apps-drawer' && !modal) {
+      snakeArcadeRef.current?.handleConfirm();
+      return;
+    }
     if (modal) {
       if (modal.type === 'full-settings' && fullSettingsRef.current?.activateFocused()) {
         return;
@@ -2903,6 +2921,7 @@ export default function App() {
     modal,
     screen,
     sortDrawerOpen,
+    snakeArcadeOpen,
     pinnedApps,
     homeFocusIndex,
     sortedApps,
@@ -2918,7 +2937,7 @@ export default function App() {
   ]);
 
   const handleOkLongPress = useCallback(() => {
-    if (modal) return;
+    if (modal || snakeArcadeOpen) return;
     if (screen === 'default') {
       const app = pinnedApps[homeFocusIndex];
       if (app) {
@@ -2937,6 +2956,7 @@ export default function App() {
     modal,
     screen,
     sortDrawerOpen,
+    snakeArcadeOpen,
     pinnedApps,
     homeFocusIndex,
     sortedApps,
@@ -2945,6 +2965,10 @@ export default function App() {
   ]);
 
   const handleBack = useCallback(() => {
+    if (snakeArcadeOpen && screen === 'apps-drawer' && !modal) {
+      snakeArcadeRef.current?.handleBack();
+      return;
+    }
     if (modal) {
       const subEvent = new CustomEvent('tv-modal-subback', { cancelable: true });
       if (!window.dispatchEvent(subEvent)) {
@@ -2985,6 +3009,7 @@ export default function App() {
   }, [
     modal,
     sortDrawerOpen,
+    snakeArcadeOpen,
     movingAppId,
     isEditingPositions,
     sortedApps,
@@ -2994,9 +3019,68 @@ export default function App() {
   ]);
 
   // Keyboard D-pad & Android TV Hardware Back / OK long-press listener
+  const RIGHT_ARCADE_HOLD_MS = 850;
+  const RIGHT_ARCADE_REPEAT_GAP_MS = 550;
   const enterHoldTimerRef = useRef<number | null>(null);
   const enterDidHoldRef = useRef(false);
   const enterHeldActiveRef = useRef(false);
+  const rightHoldTimerRef = useRef<number | null>(null);
+  const hwRightHoldStartRef = useRef<number | null>(null);
+  const hwRightLastEventRef = useRef<number>(0);
+  const hwRightTriggeredRef = useRef<boolean>(false);
+  const snakeArcadeOpenRef = useRef<boolean>(snakeArcadeOpen);
+  snakeArcadeOpenRef.current = snakeArcadeOpen;
+
+  const isAtTopRowRightEdgeUnderLine = (() => {
+    if (
+      screen !== 'apps-drawer' ||
+      modal !== null ||
+      sortDrawerOpen ||
+      snakeArcadeOpen ||
+      isEditingPositions ||
+      movingAppId !== null
+    ) {
+      return false;
+    }
+    const installedCount = sortedApps.length - effectiveHomeCount;
+    if (installedCount <= 0) return false;
+    const cols = getDrawerCols();
+    const topRowOffset = drawerFocusIndex - effectiveHomeCount;
+    return (
+      topRowOffset >= 0 &&
+      topRowOffset < cols &&
+      topRowOffset === Math.min(cols, installedCount) - 1
+    );
+  })();
+  const canTriggerSnakeArcadeRef = useRef<boolean>(isAtTopRowRightEdgeUnderLine);
+  canTriggerSnakeArcadeRef.current = isAtTopRowRightEdgeUnderLine;
+
+  const cancelRightHold = useCallback(() => {
+    if (rightHoldTimerRef.current !== null) {
+      window.clearTimeout(rightHoldTimerRef.current);
+      rightHoldTimerRef.current = null;
+    }
+    hwRightHoldStartRef.current = null;
+    hwRightLastEventRef.current = 0;
+    hwRightTriggeredRef.current = false;
+  }, []);
+  const cancelRightHoldRef = useRef(cancelRightHold);
+  cancelRightHoldRef.current = cancelRightHold;
+
+  useEffect(() => {
+    if (!isAtTopRowRightEdgeUnderLine) {
+      cancelRightHold();
+    }
+  }, [isAtTopRowRightEdgeUnderLine, cancelRightHold]);
+
+  const openSnakeArcadeIfEligible = useCallback(() => {
+    if (!canTriggerSnakeArcadeRef.current) return;
+    cancelRightHoldRef.current();
+    setSnakeArcadeOpen(true);
+  }, []);
+  const openSnakeArcadeIfEligibleRef = useRef(openSnakeArcadeIfEligible);
+  openSnakeArcadeIfEligibleRef.current = openSnakeArcadeIfEligible;
+
   const pendingModalTextEditRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const handleDirectionRef = useRef(handleDirection);
   handleDirectionRef.current = handleDirection;
@@ -3007,6 +3091,12 @@ export default function App() {
       dir: 'up' | 'down' | 'left' | 'right',
       options?: { isRepeat?: boolean }
     ) => {
+      if (snakeArcadeOpenRef.current) {
+        lastDpadDispatchRef.current = performance.now();
+        lastDpadDirRef.current = dir;
+        handleDirectionRef.current(dir);
+        return;
+      }
       const isRepeat = Boolean(options?.isRepeat);
       const now = performance.now();
       const elapsed = now - lastDpadDispatchRef.current;
@@ -3029,6 +3119,7 @@ export default function App() {
   handleBackRef.current = handleBack;
   const handleGoHome = useCallback(() => {
     setTouchRemoteSuppressed(true);
+    cancelRightHoldRef.current();
     const activeEl = document.activeElement as HTMLElement | null;
     if (isTextInputElement(activeEl) && isActivelyEditingTextElement(activeEl)) {
       armTextInputBorderOnly(activeEl);
@@ -3036,6 +3127,7 @@ export default function App() {
     }
     setModal(null);
     setSortDrawerOpen(false);
+    setSnakeArcadeOpen(false);
     exitEditPositionMode();
     if (screenRef.current === 'ambient') {
       exitAmbientModeRef.current();
@@ -3047,12 +3139,14 @@ export default function App() {
   handleGoHomeRef.current = handleGoHome;
   const handleRemoteSettings = useCallback(() => {
     setTouchRemoteSuppressed(true);
+    cancelRightHoldRef.current();
     const activeEl = document.activeElement as HTMLElement | null;
     if (isTextInputElement(activeEl) && isActivelyEditingTextElement(activeEl)) {
       armTextInputBorderOnly(activeEl);
       activeEl.blur();
     }
     setSortDrawerOpen(false);
+    setSnakeArcadeOpen(false);
     exitEditPositionMode();
     if (screenRef.current === 'ambient') {
       exitAmbientModeRef.current();
@@ -3164,6 +3258,7 @@ export default function App() {
       ) {
         e.preventDefault();
         setTouchRemoteSuppressed(true);
+        cancelRightHoldRef.current();
         if (isActivelyEditingTextInput && isTextInput && targetEl) {
           armTextInputBorderOnly(targetEl);
           if (!modalRef.current) {
@@ -3202,6 +3297,7 @@ export default function App() {
         if (tag === 'SELECT') return;
         e.preventDefault();
         setTouchRemoteSuppressed(true);
+        cancelRightHoldRef.current();
         if (isActivelyEditingTextInput && isTextInput && targetEl) {
           armTextInputBorderOnly(targetEl);
           if (!modalRef.current) targetEl.blur();
@@ -3248,15 +3344,31 @@ export default function App() {
       if (dir === 'left' || dir === 'right') {
         e.preventDefault();
         setTouchRemoteSuppressed(true);
+        if (dir === 'left') {
+          cancelRightHoldRef.current();
+        } else if (!e.repeat) {
+          cancelRightHoldRef.current();
+          if (canTriggerSnakeArcadeRef.current) {
+            rightHoldTimerRef.current = window.setTimeout(() => {
+              rightHoldTimerRef.current = null;
+              openSnakeArcadeIfEligibleRef.current();
+            }, RIGHT_ARCADE_HOLD_MS);
+          }
+        }
         dispatchDirectionRef.current(dir, { isRepeat: e.repeat });
       } else if (isOkRemoteKey(e)) {
         if (tag === 'SELECT') return;
         if (isActivelyEditingTextInput) return;
         e.preventDefault();
+        cancelRightHoldRef.current();
         if (e.repeat) {
           return;
         }
         setTouchRemoteSuppressed(true);
+        if (snakeArcadeOpenRef.current) {
+          handleOkTapRef.current();
+          return;
+        }
         if (modalRef.current) {
           if (performance.now() < suppressOkLaunchUntilRef.current) {
             return;
@@ -3298,6 +3410,10 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (getRemoteDirection(e) === 'right') {
+        cancelRightHoldRef.current();
+        return;
+      }
       if (!isOkRemoteKey(e)) return;
       const pendingEditInput = pendingModalTextEditRef.current;
       pendingModalTextEditRef.current = null;
@@ -3349,6 +3465,7 @@ export default function App() {
 
     const onHardwareBack = () => {
       setTouchRemoteSuppressed(true);
+      cancelRightHoldRef.current();
       handleBackRef.current();
     };
 
@@ -3392,11 +3509,56 @@ export default function App() {
         }
       }
       setTouchRemoteSuppressed(true);
+      if (dir !== 'right') {
+        cancelRightHoldRef.current();
+      } else {
+        const now = performance.now();
+        if (!isRepeat) {
+          cancelRightHoldRef.current();
+          if (canTriggerSnakeArcadeRef.current) {
+            hwRightHoldStartRef.current = now;
+            hwRightLastEventRef.current = now;
+            hwRightTriggeredRef.current = false;
+          }
+        } else if (
+          canTriggerSnakeArcadeRef.current &&
+          !hwRightTriggeredRef.current
+        ) {
+          if (
+            hwRightHoldStartRef.current === null ||
+            now - hwRightLastEventRef.current > RIGHT_ARCADE_REPEAT_GAP_MS
+          ) {
+            hwRightHoldStartRef.current = now;
+          }
+          hwRightLastEventRef.current = now;
+          if (now - hwRightHoldStartRef.current >= RIGHT_ARCADE_HOLD_MS) {
+            hwRightTriggeredRef.current = true;
+            openSnakeArcadeIfEligibleRef.current();
+            return;
+          }
+        } else {
+          cancelRightHoldRef.current();
+        }
+      }
       dispatchDirectionRef.current(dir, { isRepeat });
+    };
+
+    const onHardwareDpadUp = (e: Event) => {
+      const raw = (e as CustomEvent<{ dir?: string }>).detail;
+      if (!raw || raw.dir === 'right') {
+        cancelRightHoldRef.current();
+      }
+    };
+
+    const onWindowBlurOrHidden = () => {
+      if (document.visibilityState === 'hidden' || !document.hasFocus()) {
+        cancelRightHoldRef.current();
+      }
     };
 
     const onHardwareOkLongPress = () => {
       setTouchRemoteSuppressed(true);
+      cancelRightHoldRef.current();
       if (enterHoldTimerRef.current) {
         window.clearTimeout(enterHoldTimerRef.current);
         enterHoldTimerRef.current = null;
@@ -3426,10 +3588,13 @@ export default function App() {
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('click', onCaptureClick, true);
     window.addEventListener('pointerup', onCapturePointerUp, true);
+    window.addEventListener('blur', onWindowBlurOrHidden);
+    document.addEventListener('visibilitychange', onWindowBlurOrHidden);
     window.addEventListener('tv-hardware-back', onHardwareBack);
     window.addEventListener('tv-hardware-home', onHardwareHome);
     window.addEventListener('tv-hardware-settings', onHardwareSettings);
     window.addEventListener('tv-hardware-dpad', onHardwareDpad);
+    window.addEventListener('tv-hardware-dpad-up', onHardwareDpadUp);
     window.addEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
     window.addEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
     window.addEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
@@ -3439,14 +3604,18 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('click', onCaptureClick, true);
       window.removeEventListener('pointerup', onCapturePointerUp, true);
+      window.removeEventListener('blur', onWindowBlurOrHidden);
+      document.removeEventListener('visibilitychange', onWindowBlurOrHidden);
       window.removeEventListener('tv-hardware-back', onHardwareBack);
       window.removeEventListener('tv-hardware-home', onHardwareHome);
       window.removeEventListener('tv-hardware-settings', onHardwareSettings);
       window.removeEventListener('tv-hardware-dpad', onHardwareDpad);
+      window.removeEventListener('tv-hardware-dpad-up', onHardwareDpadUp);
       window.removeEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
       window.removeEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
       window.removeEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
       if (enterHoldTimerRef.current) window.clearTimeout(enterHoldTimerRef.current);
+      cancelRightHoldRef.current();
     };
   }, []);
 
@@ -3751,6 +3920,12 @@ export default function App() {
         onClose={() => setSortDrawerOpen(false)}
       />
 
+      <ArcadeOverlay
+        ref={snakeArcadeRef}
+        isOpen={screen === 'apps-drawer' && snakeArcadeOpen && !modal}
+        onClose={() => setSnakeArcadeOpen(false)}
+      />
+
       {/* SCREEN 4: QUICK SETTINGS SLIDE-OUT DRAWER ("Dpad left to Quick Settings") */}
       <QuickSettingsDrawer
         ref={quickSettingsRef}
@@ -3838,6 +4013,7 @@ export default function App() {
       <TouchRemote
         visible={settings.showTouchRemote && !touchRemoteSuppressed}
         onDirection={dispatchDirectionDebounced}
+        onRightLongPress={openSnakeArcadeIfEligible}
         onOkTap={handleOkTap}
         onOkLongPress={handleOkLongPress}
         onBack={handleBack}
