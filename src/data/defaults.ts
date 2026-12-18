@@ -566,6 +566,8 @@ export const DEFAULT_SETTINGS: LauncherSettings = {
   preventStockAmbientMode: true,
   troubleshootingLogEnabled: false,
   homeAppCount: 5,
+  drawerSortMode: 'default',
+  appLastUsedAt: {},
 };
 
 export const DEFAULT_TV_INPUTS: TvInputDevice[] = [

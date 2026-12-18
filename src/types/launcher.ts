@@ -196,6 +196,8 @@ export interface TvInputDevice {
   packageName?: string;
 }
 
+export type AppDrawerSortMode = 'default' | 'recent' | 'az' | 'za' | 'color';
+
 export interface LauncherSettings {
   showClock: boolean;
   clockFormat: ClockFormat;
@@ -227,6 +229,8 @@ export interface LauncherSettings {
   preventStockAmbientMode: boolean;
   troubleshootingLogEnabled: boolean;
   homeAppCount: number;
+  drawerSortMode: AppDrawerSortMode;
+  appLastUsedAt: Record<string, number>;
 }
 
 export type ModalOverlay =

@@ -3,15 +3,19 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  ArrowUpDown,
+  ChevronLeft,
   ChevronUp,
   Plus,
 } from 'lucide-react';
 import {
   AnimationQuality,
+  AppDrawerSortMode,
   AppItem,
   FerrofluidIntensity,
   WeatherState,
 } from '../types/launcher';
+import { APP_DRAWER_SORT_LABELS } from '../utils/appDrawerSort';
 import {
   DrawerMoveBlockedReason,
   DrawerMoveTarget,
@@ -31,6 +35,7 @@ interface AppsDrawerProps {
   movingAppId: string | null;
   editCursor: DrawerMoveTarget | null;
   moveBlockedReason?: DrawerMoveBlockedReason;
+  sortMode: AppDrawerSortMode;
   showClock: boolean;
   clockFormat: '12h' | '24h';
   isPageVisible?: boolean;
@@ -45,6 +50,7 @@ interface AppsDrawerProps {
   onFocusTargetSlot?: (target: DrawerMoveTarget) => void;
   onMoveAcrossDivider?: (direction: 'to-home' | 'to-installed') => void;
   onDoneEditing: () => void;
+  onOpenSortDrawer?: () => void;
   onRowWidthChange?: (width: number) => void;
   onOpenWeatherDetail: () => void;
   onBackHome: () => void;
@@ -62,6 +68,7 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
   movingAppId,
   editCursor,
   moveBlockedReason = null,
+  sortMode,
   showClock,
   clockFormat,
   isPageVisible = true,
@@ -76,6 +83,7 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
   onFocusTargetSlot,
   onMoveAcrossDivider,
   onDoneEditing,
+  onOpenSortDrawer,
   onRowWidthChange,
   onOpenWeatherDetail,
   onBackHome,
@@ -393,9 +401,30 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
           </div>
         </div>
 
-        {/* Horizontal Divider Line */}
-        <div className="relative z-10 my-6 flex items-center gap-4">
-          <div className="h-px flex-1 bg-white/20" />
+        {/* Horizontal Divider Line + Left-Edge Sort Signifier */}
+        <div className="relative z-10 my-6 flex items-center gap-3">
+          {!isEditingPositions && onOpenSortDrawer ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={onOpenSortDrawer}
+              aria-label={`Sort installed apps (currently ${APP_DRAWER_SORT_LABELS[sortMode]})`}
+              className="group inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-white/80 transition-colors hover:border-white/30 hover:bg-white/14 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:text-sm"
+            >
+              <ChevronLeft
+                size={15}
+                className="text-white/70 transition-transform group-hover:-translate-x-0.5"
+                aria-hidden="true"
+              />
+              <ArrowUpDown size={14} className="text-white/85" aria-hidden="true" />
+              <span>Sort · {APP_DRAWER_SORT_LABELS[sortMode]}</span>
+            </button>
+          ) : (
+            <div className="h-px flex-1 bg-white/20" />
+          )}
+          {!isEditingPositions && onOpenSortDrawer && (
+            <div className="h-px flex-1 bg-white/20" />
+          )}
           <span className="text-xs text-white/50 sm:text-sm">Installed Apps</span>
           <div className="h-px flex-1 bg-white/20" />
         </div>
