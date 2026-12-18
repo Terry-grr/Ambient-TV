@@ -1555,9 +1555,9 @@ export const FullSettingsModal = forwardRef<
                   Installed Apps ({apps.length})
                 </div>
                 <p className="mt-0.5 text-xs text-white/65">
-                  The first 5 apps in your Apps Drawer automatically appear on the
-                  Default Home screen. Hold OK on any app to move, inspect, or
-                  uninstall it.
+                  Apps above the divider line in your Apps Drawer automatically appear
+                  centered on the Default Home screen. Hold OK on any app to move it
+                  above or below the line, inspect, or uninstall it.
                 </p>
                 {isNativeAndroid && nativeAppsError && (
                   <div className="mt-2 rounded-xl border border-amber-400/35 bg-amber-500/12 px-2.5 py-1.5 text-xs text-amber-200">
@@ -2208,84 +2208,85 @@ export const FullSettingsModal = forwardRef<
                     </a>
                   </div>
 
-                  {newerReleases.length > 1 ? (
-                    <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
-                      <div className="text-[11px] font-semibold tracking-wider text-white/55 uppercase">
-                        Changes since v{installedVersion}
-                      </div>
-                      {newerReleases.map((rel, idx) => {
-                        const displayTitle = formatReleaseDisplayTitle(
-                          rel.title,
-                          rel.tagName
-                        );
-                        const controlId = `fs-github-ver-${idx}`;
-                        return (
-                          <div
-                            key={rel.tagName}
-                            className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-mono text-xs font-semibold text-white">
-                                  {rel.tagName}
-                                </span>
-                                {idx === 0 && (
-                                  <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white/90 uppercase">
-                                    Latest
+                  {hasNewerVersion &&
+                    (newerReleases.length > 1 ? (
+                      <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
+                        <div className="text-[11px] font-semibold tracking-wider text-white/55 uppercase">
+                          Changes since v{installedVersion}
+                        </div>
+                        {newerReleases.map((rel, idx) => {
+                          const displayTitle = formatReleaseDisplayTitle(
+                            rel.title,
+                            rel.tagName
+                          );
+                          const controlId = `fs-github-ver-${idx}`;
+                          return (
+                            <div
+                              key={rel.tagName}
+                              className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-xs font-semibold text-white">
+                                    {rel.tagName}
                                   </span>
-                                )}
-                                {rel.publishedAt && (
-                                  <span className="text-[11px] text-white/50">
-                                    {rel.publishedAt}
-                                  </span>
-                                )}
+                                  {idx === 0 && (
+                                    <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white/90 uppercase">
+                                      Latest
+                                    </span>
+                                  )}
+                                  {rel.publishedAt && (
+                                    <span className="text-[11px] text-white/50">
+                                      {rel.publishedAt}
+                                    </span>
+                                  )}
+                                </div>
+                                <a
+                                  ref={setControlRef(controlId)}
+                                  href={rel.htmlUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  data-tv-focus={focusedId === controlId ? 'true' : undefined}
+                                  onFocus={() => setFocus(controlId)}
+                                  onClick={() => setFocus(controlId)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-medium text-white/85 hover:bg-white/15"
+                                >
+                                  <ExternalLink size={11} />
+                                  <span>Notes</span>
+                                </a>
                               </div>
-                              <a
-                                ref={setControlRef(controlId)}
-                                href={rel.htmlUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                data-tv-focus={focusedId === controlId ? 'true' : undefined}
-                                onFocus={() => setFocus(controlId)}
-                                onClick={() => setFocus(controlId)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-medium text-white/85 hover:bg-white/15"
-                              >
-                                <ExternalLink size={11} />
-                                <span>Notes</span>
-                              </a>
+                              {displayTitle && (
+                                <div className="mt-1.5 text-xs font-semibold leading-snug text-white/95">
+                                  {displayTitle}
+                                </div>
+                              )}
+                              {rel.notes && renderFormattedReleaseNotes(rel.notes, true)}
                             </div>
-                            {displayTitle && (
-                              <div className="mt-1.5 text-xs font-semibold leading-snug text-white/95">
-                                {displayTitle}
-                              </div>
-                            )}
-                            {rel.notes && renderFormattedReleaseNotes(rel.notes, true)}
-                          </div>
-                        );
-                      })}
-                      {hasMoreHistoricReleases && (
-                        <p className="text-[11px] text-white/50">
-                          Showing the 80 most recent releases — open GitHub to browse older builds.
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      {(() => {
-                        const displayTitle = formatReleaseDisplayTitle(
-                          latestRelease.title,
-                          latestRelease.tagName
-                        );
-                        return displayTitle ? (
-                          <div className="mt-3 border-t border-white/10 pt-2.5 text-sm font-semibold leading-snug text-white">
-                            {displayTitle}
-                          </div>
-                        ) : null;
-                      })()}
+                          );
+                        })}
+                        {hasMoreHistoricReleases && (
+                          <p className="text-[11px] text-white/50">
+                            Showing the 80 most recent releases — open GitHub to browse older builds.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        {(() => {
+                          const displayTitle = formatReleaseDisplayTitle(
+                            latestRelease.title,
+                            latestRelease.tagName
+                          );
+                          return displayTitle ? (
+                            <div className="mt-3 border-t border-white/10 pt-2.5 text-sm font-semibold leading-snug text-white">
+                              {displayTitle}
+                            </div>
+                          ) : null;
+                        })()}
 
-                      {latestRelease.notes && renderFormattedReleaseNotes(latestRelease.notes)}
-                    </>
-                  )}
+                        {latestRelease.notes && renderFormattedReleaseNotes(latestRelease.notes)}
+                      </>
+                    ))}
                 </div>
               )}
 

@@ -97,9 +97,7 @@ export const AppActionModal = forwardRef<AppActionHandle, AppActionModalProps>(
         rows.push(['aa-confirm-cancel', 'aa-confirm-uninstall']);
       } else {
         rows.push(['aa-launch']);
-        if (from === 'drawer') {
-          rows.push(['aa-move']);
-        }
+        rows.push(['aa-move']);
         rows.push(['aa-info']);
         if (from === 'drawer' && canUninstall) {
           rows.push(['aa-uninstall']);
@@ -295,22 +293,20 @@ export const AppActionModal = forwardRef<AppActionHandle, AppActionModalProps>(
                 <span>Open {app.name}</span>
               </button>
 
-              {from === 'drawer' && (
-                <button
-                  ref={setControlRef('aa-move')}
-                  type="button"
-                  data-tv-focus={focusedId === 'aa-move' ? 'true' : undefined}
-                  onFocus={() => setFocus('aa-move')}
-                  onClick={() => {
-                    setFocus('aa-move');
-                    onStartMove(app.id);
-                  }}
-                  className="flex min-h-[42px] w-full items-center gap-3 rounded-xl border border-white/10 bg-white/8 px-3.5 text-left text-sm font-medium text-white hover:bg-white/15"
-                >
-                  <ArrowLeftRight size={17} className="text-white/80" />
-                  <span>Move</span>
-                </button>
-              )}
+              <button
+                ref={setControlRef('aa-move')}
+                type="button"
+                data-tv-focus={focusedId === 'aa-move' ? 'true' : undefined}
+                onFocus={() => setFocus('aa-move')}
+                onClick={() => {
+                  setFocus('aa-move');
+                  onStartMove(app.id);
+                }}
+                className="flex min-h-[42px] w-full items-center gap-3 rounded-xl border border-white/10 bg-white/8 px-3.5 text-left text-sm font-medium text-white hover:bg-white/15"
+              >
+                <ArrowLeftRight size={17} className="text-white/80" />
+                <span>Move</span>
+              </button>
 
               <button
                 ref={setControlRef('aa-info')}

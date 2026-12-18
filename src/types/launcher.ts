@@ -226,6 +226,7 @@ export interface LauncherSettings {
   lockedWallpaperIds: string[];
   preventStockAmbientMode: boolean;
   troubleshootingLogEnabled: boolean;
+  homeAppCount: number;
 }
 
 export type ModalOverlay =

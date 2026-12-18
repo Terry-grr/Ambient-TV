@@ -565,6 +565,7 @@ export const DEFAULT_SETTINGS: LauncherSettings = {
   lockedWallpaperIds: [],
   preventStockAmbientMode: true,
   troubleshootingLogEnabled: false,
+  homeAppCount: 5,
 };
 
 export const DEFAULT_TV_INPUTS: TvInputDevice[] = [

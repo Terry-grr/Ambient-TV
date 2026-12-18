@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, GripHorizontal } from 'lucide-react';
+import { GripHorizontal } from 'lucide-react';
 import { AppItem } from '../types/launcher';
 import { AppIconGlyph } from './AppIconGlyph';
 
@@ -7,8 +7,11 @@ interface AppTileProps {
   app: AppItem;
   isFocused: boolean;
   isMovingSource?: boolean;
-  inMoveMode?: boolean;
+  isPlacementTarget?: boolean;
   compact?: boolean;
+  className?: string;
+  innerWidthClass?: string;
+  shrunkLabel?: boolean;
   onSelect: () => void;
   onLongPress: () => void;
   onFocus: () => void;
@@ -21,8 +24,11 @@ export const AppTile: React.FC<AppTileProps> = ({
   app,
   isFocused,
   isMovingSource = false,
-  inMoveMode = false,
+  isPlacementTarget = false,
   compact = false,
+  className = '',
+  innerWidthClass = 'w-[80%]',
+  shrunkLabel = false,
   onSelect,
   onLongPress,
   onFocus,
@@ -104,17 +110,32 @@ export const AppTile: React.FC<AppTileProps> = ({
       }}
       onClick={handleClick}
       onFocus={onFocus}
-      aria-label={`${app.name} (${app.category})${isMovingSource ? ', selected to move' : ''}`}
-      className={`group relative z-10 flex min-h-[44px] w-full scroll-my-4 flex-col items-center justify-center rounded-xl transition-transform duration-150 focus-visible:outline-none active:scale-[0.96] ${
-        compact ? 'p-0.5 sm:p-1' : 'px-1.5 py-2'
+      aria-label={`${app.name} (${app.category})${
+        isMovingSource
+          ? ', grabbed for placement'
+          : isPlacementTarget
+          ? ', placement slot'
+          : ''
       }`}
+      className={`group relative z-10 flex min-h-[44px] scroll-my-4 flex-col items-center justify-center rounded-xl transition-transform duration-150 focus-visible:outline-none active:scale-[0.96] ${
+        compact ? 'p-0.5 sm:p-1' : 'px-1 py-2'
+      } ${className || 'w-full'}`}
     >
-      {/* True 16:9 Tile (80% scale): Native TV banners fill edge-to-edge; fallback icons sit over obsidian #050608 without squircle boxes */}
+      {isPlacementTarget && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-3 bottom-7 left-0 w-1 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.7)]"
+        />
+      )}
+
+      {/* True 16:9 Tile: Native TV banners fill edge-to-edge; fallback icons sit over obsidian #050608 */}
       <div
         ref={tileRef}
-        className={`relative flex aspect-video w-[80%] items-center justify-center overflow-hidden rounded-xl border transition-colors duration-200 sm:rounded-2xl ${
+        className={`relative flex aspect-video ${innerWidthClass} items-center justify-center overflow-hidden rounded-xl border transition-colors duration-200 sm:rounded-2xl ${
           isMovingSource
-            ? 'border-amber-300/80 bg-[#050608]'
+            ? 'border-amber-300/90 bg-[#050608] shadow-[0_0_0_1px_rgba(252,211,77,0.35)]'
+            : isPlacementTarget
+            ? 'border-dashed border-white/80 bg-[#050608] shadow-[0_10px_24px_rgba(0,0,0,0.55)]'
             : isFocused
             ? 'border-white/10 bg-[#050608] shadow-[0_10px_24px_rgba(0,0,0,0.55)]'
             : 'border-white/12 bg-[#050608] group-hover:border-white/25'
@@ -169,13 +190,9 @@ export const AppTile: React.FC<AppTileProps> = ({
           </svg>
         )}
 
-        {inMoveMode && (
-          <div className="absolute top-1 right-1 text-white/75">
-            {isMovingSource ? (
-              <GripHorizontal size={13} className="text-amber-300" />
-            ) : (
-              <ArrowLeftRight size={11} className="text-white/55" />
-            )}
+        {isMovingSource && (
+          <div className="absolute top-1 right-1 rounded-md bg-black/70 px-1 py-0.5 text-amber-300">
+            <GripHorizontal size={13} />
           </div>
         )}
       </div>
@@ -183,7 +200,9 @@ export const AppTile: React.FC<AppTileProps> = ({
       {/* App titles removed on Home dock (compact), kept in All Apps Drawer */}
       {!compact && (
         <span
-          className={`mt-2.5 max-w-full truncate text-xs font-medium tracking-wide transition-colors sm:text-sm ${
+          className={`mt-2 max-w-full truncate font-medium tracking-wide transition-colors ${
+            shrunkLabel ? 'text-[11px] sm:text-xs' : 'text-xs sm:text-sm'
+          } ${
             isFocused ? 'text-white' : 'text-white/75 group-hover:text-white'
           }`}
         >

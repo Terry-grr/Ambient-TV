@@ -127,6 +127,19 @@ import {
   makePolyHavenCropRef,
   parsePolyHavenCropSlug,
 } from './utils/equirectCrop';
+import {
+  applyDrawerPlacement,
+  clampHomeAppCount,
+  computeDrawerBrowseDpadStep,
+  computeDrawerEditCursorStep,
+  computeMaxHomeAppsForWidth,
+  DEFAULT_HOME_APP_COUNT,
+  DrawerMoveBlockedReason,
+  DrawerMoveTarget,
+  MAX_HOME_APP_CAP,
+  MIN_HOME_APP_COUNT,
+  resolveHomeRowClasses,
+} from './utils/homeRowLayout';
 import { BackdropCanvas } from './components/BackdropCanvas';
 import { FerrofluidAura } from './components/FerrofluidAura';
 import { AppTile } from './components/AppTile';
@@ -224,7 +237,18 @@ export default function App() {
   });
   const [weatherActivateSignal, setWeatherActivateSignal] = useState<number>(0);
   const [ambientRevealSignal, setAmbientRevealSignal] = useState<number>(0);
+  const [isEditingPositions, setIsEditingPositions] = useState<boolean>(false);
   const [movingAppId, setMovingAppId] = useState<string | null>(null);
+  const [editCursor, setEditCursor] = useState<DrawerMoveTarget | null>(null);
+  const [moveBlockedReason, setMoveBlockedReason] = useState<DrawerMoveBlockedReason>(null);
+  const [homeRowWidth, setHomeRowWidth] = useState<number>(() =>
+    typeof window !== 'undefined'
+      ? Math.max(
+          280,
+          Math.min(1124, window.innerWidth - (window.innerWidth >= 640 ? 140 : 68))
+        )
+      : 1120
+  );
   const [btPermissionRequired, setBtPermissionRequired] = useState<boolean>(false);
   const [btLoading, setBtLoading] = useState<boolean>(false);
   const btRefreshInFlightRef = useRef(false);
@@ -355,11 +379,19 @@ export default function App() {
       typeof stored.pinnedWallpaperId === 'string' && stored.pinnedWallpaperId.trim()
         ? stored.pinnedWallpaperId
         : null;
+    const homeAppCount = clampHomeAppCount(
+      typeof stored.homeAppCount === 'number'
+        ? stored.homeAppCount
+        : DEFAULT_SETTINGS.homeAppCount,
+      MAX_HOME_APP_CAP,
+      Number.MAX_SAFE_INTEGER
+    );
 
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
       animationQuality,
+      homeAppCount,
       slideshowIntervalSec,
       pinnedWallpaperId,
       autoStartAmbientMode,
@@ -427,7 +459,9 @@ export default function App() {
     const recoveredFromFreeze = consumeBootTransientOverlayReset();
     if (recoveredFromFreeze) {
       setModal(null);
+      setIsEditingPositions(false);
       setMovingAppId(null);
+      setEditCursor(null);
       setScreen('default');
       recordDiagnosticEvent(
         'info',
@@ -447,6 +481,7 @@ export default function App() {
   useEffect(() => {
     const interactive = Boolean(
       modal ||
+        isEditingPositions ||
         movingAppId ||
         screen === 'weather' ||
         screen === 'apps-drawer' ||
@@ -1961,45 +1996,190 @@ export default function App() {
     [isNativeAndroid, showStatusToast, handleOpenInputSettings]
   );
 
-  // Reorder / Uninstall handlers
-  const handleSwapOrMoveApp = useCallback(
-    (targetIndex: number) => {
-      if (!movingAppId) return;
-      setApps((prev) => {
-        const fromIdx = prev.findIndex((a) => a.id === movingAppId);
-        if (fromIdx === -1 || fromIdx === targetIndex) return prev;
-        const copy = [...prev];
-        const [moved] = copy.splice(fromIdx, 1);
-        copy.splice(targetIndex, 0, moved);
-        return copy;
+  // Refs for Home Dock Selection Aura & row capacity measurement
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const dockTileRefs = useRef<Record<string, HTMLElement | null>>({});
+  const getDockTileEl = useCallback(
+    (key: string) => dockTileRefs.current[key] ?? null,
+    []
+  );
+
+  useEffect(() => {
+    if (screen !== 'default') return;
+    const el = dockRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setHomeRowWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [screen]);
+
+  useEffect(() => {
+    if (!movingAppId) {
+      setMoveBlockedReason(null);
+    }
+  }, [movingAppId]);
+
+  useEffect(() => {
+    if (!moveBlockedReason) return;
+    const timer = window.setTimeout(() => setMoveBlockedReason(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [moveBlockedReason]);
+
+  const maxHomeApps = useMemo(
+    () => computeMaxHomeAppsForWidth(homeRowWidth),
+    [homeRowWidth]
+  );
+
+  const effectiveHomeCount = useMemo(
+    () =>
+      apps.length > 0
+        ? clampHomeAppCount(settings.homeAppCount, maxHomeApps, apps.length)
+        : 0,
+    [apps.length, settings.homeAppCount, maxHomeApps]
+  );
+
+  const pinnedApps = useMemo(
+    () => apps.slice(0, effectiveHomeCount),
+    [apps, effectiveHomeCount]
+  );
+
+  const dockLayout = useMemo(
+    () => resolveHomeRowClasses(Math.max(1, pinnedApps.length), homeRowWidth),
+    [pinnedApps.length, homeRowWidth]
+  );
+
+  useEffect(() => {
+    setHomeFocusIndex((i) =>
+      Math.max(0, Math.min(i, Math.max(0, pinnedApps.length - 1)))
+    );
+  }, [pinnedApps.length]);
+
+  useEffect(() => {
+    setDrawerFocusIndex((i) =>
+      Math.max(0, Math.min(i, Math.max(0, apps.length - 1)))
+    );
+  }, [apps.length]);
+
+  // Two-phase Edit Position Mode: grab app -> move cursor slot without shuffling -> place on OK -> stay in edit mode
+  const startGrabApp = useCallback(
+    (appId: string, index: number) => {
+      const safeIdx = Math.max(0, Math.min(Math.max(0, apps.length - 1), index));
+      setIsEditingPositions(true);
+      setMovingAppId(appId);
+      setDrawerFocusIndex(safeIdx);
+      setEditCursor({
+        zone: safeIdx < effectiveHomeCount ? 'home' : 'installed',
+        index: safeIdx,
       });
-      setDrawerFocusIndex(targetIndex);
+      setMoveBlockedReason(null);
     },
-    [movingAppId]
+    [apps.length, effectiveHomeCount]
+  );
+
+  const exitEditPositionMode = useCallback(() => {
+    setIsEditingPositions(false);
+    setMovingAppId(null);
+    setEditCursor(null);
+    setMoveBlockedReason(null);
+  }, []);
+
+  const commitPlacementAtTarget = useCallback(
+    (target: DrawerMoveTarget) => {
+      if (!movingAppId || apps.length === 0) return;
+      const fromIdx = apps.findIndex((a) => a.id === movingAppId);
+      if (fromIdx === -1) {
+        setMovingAppId(null);
+        setEditCursor(null);
+        return;
+      }
+
+      const res = applyDrawerPlacement({
+        apps,
+        fromIndex: fromIdx,
+        target,
+        homeCount: effectiveHomeCount,
+        maxHomeApps,
+      });
+
+      if (res.blockedReason) {
+        setMoveBlockedReason(res.blockedReason);
+        return;
+      }
+
+      if (res.nextApps !== apps) {
+        setApps(res.nextApps);
+      }
+      if (res.nextHomeCount !== effectiveHomeCount) {
+        setSettings((s) =>
+          s.homeAppCount === res.nextHomeCount
+            ? s
+            : { ...s, homeAppCount: res.nextHomeCount }
+        );
+      }
+      setMovingAppId(null);
+      setEditCursor(null);
+      setMoveBlockedReason(null);
+      setIsEditingPositions(true);
+      setDrawerFocusIndex(res.placedIndex);
+    },
+    [movingAppId, apps, effectiveHomeCount, maxHomeApps]
+  );
+
+  const handleMoveAcrossDivider = useCallback(
+    (direction: 'to-home' | 'to-installed') => {
+      if (!movingAppId || apps.length === 0) return;
+      const fromIdx = apps.findIndex((a) => a.id === movingAppId);
+      if (fromIdx === -1) return;
+
+      if (direction === 'to-home') {
+        if (fromIdx < effectiveHomeCount) return;
+        commitPlacementAtTarget({ zone: 'home', index: effectiveHomeCount });
+        return;
+      }
+
+      if (fromIdx >= effectiveHomeCount) return;
+      commitPlacementAtTarget({ zone: 'installed', index: effectiveHomeCount });
+    },
+    [movingAppId, apps, effectiveHomeCount, commitPlacementAtTarget]
   );
 
   const handleUninstallApp = useCallback(
     (appId: string) => {
       if (isNativeAndroid) {
         const target = apps.find((a) => a.id === appId);
-        setMovingAppId(null);
+        exitEditPositionMode();
         setModal(null);
         if (target) {
           void uninstallNativeApp(target.packageName);
         }
         return;
       }
+      const removedIdx = apps.findIndex((a) => a.id === appId);
       setApps((prev) => {
-        if (prev.length <= 5) return prev;
-        const next = prev.filter((a) => a.id !== appId);
-        return next;
+        if (prev.length <= MIN_HOME_APP_COUNT) return prev;
+        return prev.filter((a) => a.id !== appId);
       });
-      setMovingAppId(null);
+      if (removedIdx !== -1 && removedIdx < effectiveHomeCount && effectiveHomeCount > MIN_HOME_APP_COUNT) {
+        setSettings((s) => ({
+          ...s,
+          homeAppCount: Math.max(MIN_HOME_APP_COUNT, effectiveHomeCount - 1),
+        }));
+      }
+      exitEditPositionMode();
       setModal(null);
       setHomeFocusIndex(0);
       setDrawerFocusIndex((i) => Math.max(0, i - 1));
     },
-    [apps, isNativeAndroid]
+    [apps, effectiveHomeCount, exitEditPositionMode, isNativeAndroid]
   );
 
   const handleClearCache = useCallback((appId: string) => {
@@ -2008,15 +2188,6 @@ export default function App() {
     );
   }, []);
 
-  // Refs for Home Dock Selection Aura
-  const dockRef = useRef<HTMLDivElement | null>(null);
-  const dockTileRefs = useRef<Record<string, HTMLElement | null>>({});
-  const getDockTileEl = useCallback(
-    (key: string) => dockTileRefs.current[key] ?? null,
-    []
-  );
-
-  const pinnedApps = useMemo(() => apps.slice(0, 5), [apps]);
   const activeHomeKey =
     pinnedApps[homeFocusIndex]?.id ?? pinnedApps[0]?.id ?? null;
 
@@ -2429,28 +2600,61 @@ export default function App() {
 
       if (screen === 'apps-drawer') {
         const cols = getDrawerCols();
-        let nextIndex = drawerFocusIndex;
 
-        if (dir === 'left') {
-          nextIndex = Math.max(0, drawerFocusIndex - 1);
-        } else if (dir === 'right') {
-          nextIndex = Math.min(apps.length - 1, drawerFocusIndex + 1);
-        } else if (dir === 'down') {
-          nextIndex = Math.min(apps.length - 1, drawerFocusIndex + cols);
-        } else if (dir === 'up') {
-          if (drawerFocusIndex < cols && !movingAppId) {
-            setHomeFocusIndex(Math.min(drawerFocusIndex, pinnedApps.length - 1));
-            setScreen('default');
+        if (isEditingPositions && movingAppId) {
+          const movingIdx = apps.findIndex((a) => a.id === movingAppId);
+          if (movingIdx === -1) {
+            setMovingAppId(null);
+            setEditCursor(null);
             return;
           }
-          nextIndex = Math.max(0, drawerFocusIndex - cols);
+          const currentTarget: DrawerMoveTarget = editCursor ?? {
+            zone: movingIdx < effectiveHomeCount ? 'home' : 'installed',
+            index: movingIdx,
+          };
+          const step = computeDrawerEditCursorStep({
+            dir,
+            currentTarget,
+            movingIndex: movingIdx,
+            homeCount: effectiveHomeCount,
+            totalApps: apps.length,
+            cols,
+            maxHomeApps,
+          });
+          if (step.blockedReason) {
+            setMoveBlockedReason(step.blockedReason);
+            return;
+          }
+          setMoveBlockedReason(null);
+          setEditCursor(step.target);
+          if (step.target.index < apps.length) {
+            setDrawerFocusIndex(step.target.index);
+          }
+          return;
         }
 
-        if (movingAppId) {
-          handleSwapOrMoveApp(nextIndex);
-        } else {
-          setDrawerFocusIndex(nextIndex);
+        const step = computeDrawerBrowseDpadStep({
+          dir,
+          currentIndex: drawerFocusIndex,
+          homeCount: effectiveHomeCount,
+          totalApps: apps.length,
+          cols,
+          stayInDrawer: isEditingPositions,
+        });
+
+        if (step.exitToMainScreenIndex !== undefined) {
+          setHomeFocusIndex(
+            Math.max(
+              0,
+              Math.min(step.exitToMainScreenIndex, Math.max(0, pinnedApps.length - 1))
+            )
+          );
+          setScreen('default');
+          return;
         }
+
+        setMoveBlockedReason(null);
+        setDrawerFocusIndex(step.nextIndex);
       }
     },
     [
@@ -2459,11 +2663,14 @@ export default function App() {
       homeFocusIndex,
       pinnedApps.length,
       drawerFocusIndex,
-      apps.length,
+      effectiveHomeCount,
+      maxHomeApps,
+      apps,
+      isEditingPositions,
       movingAppId,
+      editCursor,
       weather,
       weatherFocus,
-      handleSwapOrMoveApp,
       handleNextWallpaper,
       handlePrevWallpaper,
       enterAmbientMode,
@@ -2525,8 +2732,19 @@ export default function App() {
         setWeatherActivateSignal((n) => n + 1);
       }
     } else if (screen === 'apps-drawer') {
-      if (movingAppId) {
-        setMovingAppId(null);
+      if (isEditingPositions) {
+        if (movingAppId) {
+          const target: DrawerMoveTarget = editCursor ?? {
+            zone: drawerFocusIndex < effectiveHomeCount ? 'home' : 'installed',
+            index: drawerFocusIndex,
+          };
+          commitPlacementAtTarget(target);
+        } else {
+          const app = apps[drawerFocusIndex];
+          if (app) {
+            startGrabApp(app.id, drawerFocusIndex);
+          }
+        }
       } else {
         const app = apps[drawerFocusIndex];
         if (app) {
@@ -2543,7 +2761,12 @@ export default function App() {
     homeFocusIndex,
     apps,
     drawerFocusIndex,
+    effectiveHomeCount,
+    isEditingPositions,
     movingAppId,
+    editCursor,
+    commitPlacementAtTarget,
+    startGrabApp,
     weatherFocus.section,
     handleLaunchApp,
   ]);
@@ -2575,7 +2798,15 @@ export default function App() {
       return;
     }
     if (movingAppId) {
+      const origIdx = apps.findIndex((a) => a.id === movingAppId);
       setMovingAppId(null);
+      setEditCursor(null);
+      setMoveBlockedReason(null);
+      if (origIdx >= 0) setDrawerFocusIndex(origIdx);
+      return;
+    }
+    if (isEditingPositions) {
+      exitEditPositionMode();
       return;
     }
     if (screen === 'weather') {
@@ -2591,7 +2822,15 @@ export default function App() {
         setScreen('default');
       }
     }
-  }, [modal, movingAppId, screen, exitAmbientMode]);
+  }, [
+    modal,
+    movingAppId,
+    isEditingPositions,
+    apps,
+    exitEditPositionMode,
+    screen,
+    exitAmbientMode,
+  ]);
 
   // Keyboard D-pad & Android TV Hardware Back / OK long-press listener
   const enterHoldTimerRef = useRef<number | null>(null);
@@ -2635,13 +2874,13 @@ export default function App() {
       activeEl.blur();
     }
     setModal(null);
-    setMovingAppId(null);
+    exitEditPositionMode();
     if (screenRef.current === 'ambient') {
       exitAmbientModeRef.current();
     } else {
       setScreen('default');
     }
-  }, []);
+  }, [exitEditPositionMode]);
   const handleGoHomeRef = useRef(handleGoHome);
   handleGoHomeRef.current = handleGoHome;
   const handleRemoteSettings = useCallback(() => {
@@ -2651,16 +2890,14 @@ export default function App() {
       armTextInputBorderOnly(activeEl);
       activeEl.blur();
     }
-    if (movingAppId) {
-      setMovingAppId(null);
-    }
+    exitEditPositionMode();
     if (screenRef.current === 'ambient') {
       exitAmbientModeRef.current();
     }
     setModal((prev) =>
       prev?.type === 'full-settings' ? null : { type: 'full-settings', tab: 'display' }
     );
-  }, [movingAppId]);
+  }, [exitEditPositionMode]);
   const handleRemoteSettingsRef = useRef(handleRemoteSettings);
   handleRemoteSettingsRef.current = handleRemoteSettings;
   const handleOkTapRef = useRef(handleOkTap);
@@ -3181,12 +3418,11 @@ export default function App() {
             />
           </header>
 
-          {/* Bottom Dock: 5 Pinned 16:9 Apps (bottom distance == left/right edge distance on TV) + chevrons centered inside that gap */}
+          {/* Bottom Dock: Centered dynamic Home Row (1 to max capacity, shrinking past 5) */}
           <footer className="flex w-full flex-col items-center">
-            {/* 5 Pinned App Slots symmetrically aligned to container edges */}
             <div
               ref={dockRef}
-              className="relative grid w-full grid-cols-5 gap-2 overflow-visible sm:gap-5"
+              className={`relative overflow-visible ${dockLayout.containerClass}`}
             >
               {webviewVisible && isPageVisible && (
                 <FerrofluidAura
@@ -3206,6 +3442,9 @@ export default function App() {
                   key={app.id}
                   app={app}
                   compact
+                  className={dockLayout.slotClass}
+                  innerWidthClass={dockLayout.innerTileWidthClass}
+                  shrunkLabel={dockLayout.isShrunk}
                   isFocused={homeFocusIndex === idx}
                   onFocus={() => setHomeFocusIndex(idx)}
                   onSelect={() => handleLaunchApp(app)}
@@ -3278,8 +3517,13 @@ export default function App() {
         <div className="relative z-20 h-full w-full">
           <AppsDrawer
             apps={apps}
+            homeAppCount={effectiveHomeCount}
+            maxHomeApps={maxHomeApps}
             focusedIndex={drawerFocusIndex}
+            isEditingPositions={isEditingPositions}
             movingAppId={movingAppId}
+            editCursor={editCursor}
+            moveBlockedReason={moveBlockedReason}
             showClock={settings.showClock}
             clockFormat={settings.clockFormat}
             isPageVisible={isPageVisible}
@@ -3289,25 +3533,30 @@ export default function App() {
             liteMode={useLiteMode}
             onFocusIndex={setDrawerFocusIndex}
             onSelectApp={(app, idx) => {
-              if (movingAppId) {
-                if (app.id === movingAppId) {
-                  setMovingAppId(null);
-                } else {
-                  handleSwapOrMoveApp(idx);
-                }
+              if (isEditingPositions) {
+                startGrabApp(app.id, idx);
               } else {
                 handleLaunchApp(app);
               }
             }}
             onLongPressApp={(app) => openAppActionModal(app.id, 'drawer', true)}
-            onDoneMoving={() => setMovingAppId(null)}
+            onSelectTargetSlot={(target) => commitPlacementAtTarget(target)}
+            onFocusTargetSlot={(target) => {
+              setEditCursor(target);
+              if (target.index < apps.length) {
+                setDrawerFocusIndex(target.index);
+              }
+            }}
+            onMoveAcrossDivider={handleMoveAcrossDivider}
+            onDoneEditing={exitEditPositionMode}
+            onRowWidthChange={setHomeRowWidth}
             onOpenWeatherDetail={() => {
-              setMovingAppId(null);
+              exitEditPositionMode();
               setWeatherFocus(getInitialWeatherDrawerFocus(weather));
               setScreen('weather');
             }}
             onBackHome={() => {
-              setMovingAppId(null);
+              exitEditPositionMode();
               setScreen('default');
             }}
           />
@@ -3425,14 +3674,13 @@ export default function App() {
           ref={appActionRef}
           app={modalApp}
           from={modal.from}
-          canUninstall={isNativeAndroid || apps.length > 5}
+          canUninstall={isNativeAndroid || apps.length > MIN_HOME_APP_COUNT}
           isNativeAndroid={isNativeAndroid}
           onLaunch={handleLaunchApp}
           onOpenInfo={(appId) => setModal({ type: 'app-info', appId })}
           onStartMove={(appId) => {
             const idx = apps.findIndex((a) => a.id === appId);
-            setMovingAppId(appId);
-            if (idx >= 0) setDrawerFocusIndex(idx);
+            startGrabApp(appId, Math.max(0, idx));
             setModal(null);
             setScreen('apps-drawer');
           }}
@@ -3445,7 +3693,7 @@ export default function App() {
         <SystemAppInfoModal
           ref={systemAppInfoRef}
           app={modalApp}
-          canUninstall={isNativeAndroid || apps.length > 5}
+          canUninstall={isNativeAndroid || apps.length > MIN_HOME_APP_COUNT}
           isNativeAndroid={isNativeAndroid}
           onLaunch={handleLaunchApp}
           onClearCache={handleClearCache}
@@ -4069,11 +4317,15 @@ export default function App() {
           onOpenAlbumPicker={() => setModal({ type: 'album-picker' })}
           onOpenAppsEditMode={() => {
             setModal(null);
-            setMovingAppId(null);
+            exitEditPositionMode();
             setScreen('apps-drawer');
           }}
           onRestoreDefaultApps={() => {
             setApps(DEFAULT_APPS);
+            setSettings((s) => ({
+              ...s,
+              homeAppCount: DEFAULT_HOME_APP_COUNT,
+            }));
             setHomeFocusIndex(0);
             setDrawerFocusIndex(0);
           }}
