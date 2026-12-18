@@ -3362,6 +3362,16 @@ export default function App() {
         }
         setTouchRemoteSuppressed(true);
         if (snakeArcadeOpenRef.current) {
+          const activeInput = isTextInputElement(targetEl)
+            ? targetEl
+            : isTextInputElement(document.activeElement)
+            ? (document.activeElement as HTMLInputElement | HTMLTextAreaElement)
+            : null;
+          if (activeInput) {
+            pendingModalTextEditRef.current = activeInput;
+            return;
+          }
+          pendingModalTextEditRef.current = null;
           handleOkTapRef.current();
           return;
         }

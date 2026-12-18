@@ -750,7 +750,11 @@ export const SnakeArcadeOverlay = forwardRef<
               className="flex w-full max-w-md flex-wrap items-center justify-center gap-2.5"
               onSubmit={(e) => {
                 e.preventDefault();
-                commitScoreWithName(playerName);
+                const inputEl = nameInputRef.current;
+                if (inputEl?.dataset.tvActivating === 'true') {
+                  return;
+                }
+                commitScoreWithName(playerNameRef.current);
               }}
             >
               <input
@@ -763,12 +767,29 @@ export const SnakeArcadeOverlay = forwardRef<
                 aria-label="Player name for leaderboard"
                 onPointerDown={(e) => unlockTextInputOnPointerDown(e.currentTarget)}
                 onFocus={() => setNameFocus({ kind: 'input' })}
-                onChange={(e) => setPlayerName(e.target.value)}
+                onChange={(e) => {
+                  playerNameRef.current = e.target.value;
+                  setPlayerName(e.target.value);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
-                    commitScoreWithName(e.currentTarget.value);
+                    if (
+                      e.repeat ||
+                      e.currentTarget.dataset.tvActivating === 'true' ||
+                      !isActivelyEditingTextElement(e.currentTarget)
+                    ) {
+                      return;
+                    }
+                    const trimmed = e.currentTarget.value.trim();
+                    if (trimmed.length > 0) {
+                      commitScoreWithName(trimmed);
+                    } else {
+                      armTextInputBorderOnly(e.currentTarget);
+                      e.currentTarget.blur();
+                      setNameFocus({ kind: 'save' });
+                    }
                   }
                 }}
                 className={`min-h-[44px] min-w-[160px] flex-1 rounded-xl border bg-white/8 px-3.5 text-sm text-white placeholder-white/40 focus:outline-none ${
