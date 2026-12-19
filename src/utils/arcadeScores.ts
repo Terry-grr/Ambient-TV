@@ -3,7 +3,7 @@ export const MAX_LEADERBOARD_ENTRIES = 10;
 export const MAX_RECENT_NAMES = 6;
 export const MAX_PLAYER_NAME_LENGTH = 16;
 
-export type ArcadeGameId = 'snake' | 'block-breaker';
+export type ArcadeGameId = 'snake' | 'block-breaker' | 'soar';
 
 export interface ArcadeLeaderboardEntry {
   name: string;
@@ -144,6 +144,9 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
       }
       if (gamesObj['block-breaker']) {
         games['block-breaker'] = normalizeGameRecord(gamesObj['block-breaker']);
+      }
+      if (gamesObj.soar) {
+        games.soar = normalizeGameRecord(gamesObj.soar);
       }
     }
 

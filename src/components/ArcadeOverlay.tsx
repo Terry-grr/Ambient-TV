@@ -20,6 +20,7 @@ import {
   SnakeArcadeOverlay,
   SnakeDirection,
 } from './SnakeArcadeOverlay';
+import { SoarArcadeHandle, SoarArcadeOverlay } from './SoarArcadeOverlay';
 
 export interface ArcadeOverlayHandle {
   handleDirection: (dir: SnakeDirection) => void;
@@ -41,6 +42,7 @@ interface ArcadeGameDefinition {
 const ARCADE_GAMES: ArcadeGameDefinition[] = [
   { id: 'snake', title: 'Snake' },
   { id: 'block-breaker', title: 'Block Breaker' },
+  { id: 'soar', title: 'Soar' },
 ];
 
 export const ArcadeOverlay = forwardRef<
@@ -53,11 +55,13 @@ export const ArcadeOverlay = forwardRef<
     () => ({
       snake: getArcadeGameRecord('snake'),
       'block-breaker': getArcadeGameRecord('block-breaker'),
+      soar: getArcadeGameRecord('soar'),
     })
   );
 
   const snakeRef = useRef<SnakeArcadeHandle | null>(null);
   const blockBreakerRef = useRef<BlockBreakerHandle | null>(null);
+  const soarRef = useRef<SoarArcadeHandle | null>(null);
   const activeGameRef = useRef<ArcadeGameId | null>(activeGame);
   activeGameRef.current = activeGame;
   const focusedRowRef = useRef<number>(focusedRow);
@@ -69,6 +73,7 @@ export const ArcadeOverlay = forwardRef<
     setRecords({
       snake: getArcadeGameRecord('snake'),
       'block-breaker': getArcadeGameRecord('block-breaker'),
+      soar: getArcadeGameRecord('soar'),
     });
   }, []);
 
@@ -96,6 +101,10 @@ export const ArcadeOverlay = forwardRef<
       blockBreakerRef.current?.handleDirection(dir);
       return;
     }
+    if (activeGameRef.current === 'soar') {
+      soarRef.current?.handleDirection(dir);
+      return;
+    }
     const maxIdx = ARCADE_GAMES.length; // Back button sits right after games
     if (dir === 'up') {
       setFocusedRow((prev) => Math.max(0, prev - 1));
@@ -111,6 +120,10 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'block-breaker') {
       blockBreakerRef.current?.handleConfirm();
+      return;
+    }
+    if (activeGameRef.current === 'soar') {
+      soarRef.current?.handleConfirm();
       return;
     }
     const idx = focusedRowRef.current;
@@ -131,6 +144,10 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'block-breaker') {
       blockBreakerRef.current?.handleBack();
+      return;
+    }
+    if (activeGameRef.current === 'soar') {
+      soarRef.current?.handleBack();
       return;
     }
     onCloseRef.current();
@@ -157,6 +174,8 @@ export const ArcadeOverlay = forwardRef<
           ? 'Snake mini-game'
           : activeGame === 'block-breaker'
           ? 'Block Breaker mini-game'
+          : activeGame === 'soar'
+          ? 'Soar mini-game'
           : 'Arcade'
       }
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xl sm:p-8"
@@ -178,6 +197,14 @@ export const ArcadeOverlay = forwardRef<
           onBackToArcade={handleReturnToArcade}
           onScoreSaved={(updated) =>
             setRecords((prev) => ({ ...prev, 'block-breaker': updated }))
+          }
+        />
+      ) : activeGame === 'soar' ? (
+        <SoarArcadeOverlay
+          ref={soarRef}
+          onBackToArcade={handleReturnToArcade}
+          onScoreSaved={(updated) =>
+            setRecords((prev) => ({ ...prev, soar: updated }))
           }
         />
       ) : (
