@@ -40,6 +40,7 @@ type GamePhase =
   | 'PLAYING'
   | 'OVERSHOOT'
   | 'CELEBRATE'
+  | 'MILESTONE'
   | 'GAME_OVER'
   | 'NAME_ENTRY';
 
@@ -61,7 +62,8 @@ const OVERSHOOT_RESET_MS = 1150;
 const CELEBRATE_ADVANCE_MS = 1350;
 const NOTICE_CLEAR_MS = 1050;
 
-const NEGATIVE_POOL = [-1, -2, -3];
+const NEGATIVE_POOL_EARLY = [-1, -2, -3];
+const NEGATIVE_POOL_ADVANCED = [-1, -2, -3, -4, -5];
 const SPARK_CLASSES = [
   'animate-maketen-spark-a bg-amber-300',
   'animate-maketen-spark-b bg-emerald-300',
@@ -70,6 +72,10 @@ const SPARK_CLASSES = [
   'animate-maketen-spark-e bg-emerald-200',
   'animate-maketen-spark-f bg-yellow-300',
 ];
+
+function equationsRequired(level: number): number {
+  return Math.min(Math.max(1, level), 5);
+}
 
 function shuffleArray<T>(items: T[]): T[] {
   const copy = [...items];
@@ -82,59 +88,55 @@ function shuffleArray<T>(items: T[]): T[] {
   return copy;
 }
 
-function hasExactSubsetSum(values: number[], target: number): boolean {
-  const totalMasks = 1 << values.length;
-  for (let mask = 1; mask < totalMasks; mask++) {
-    let sum = 0;
-    let count = 0;
-    for (let i = 0; i < values.length; i++) {
-      if (mask & (1 << i)) {
-        sum += values[i];
-        count += 1;
+function has2Or3TileSolution(values: number[], target: number): boolean {
+  const n = values.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (values[i] + values[j] === target) return true;
+      for (let k = j + 1; k < n; k++) {
+        if (values[i] + values[j] + values[k] === target) return true;
       }
-    }
-    if (count >= 2 && sum === target) {
-      return true;
     }
   }
   return false;
 }
 
-function pickDistinctPositives(
+function pickPositivesWithRepeats(
   count: number,
   maxVal: number,
-  exclude: Set<number>
+  counts: Map<number, number>,
+  maxCopies: number = 2
 ): number[] {
-  const candidates: number[] = [];
-  for (let n = 1; n <= maxVal; n++) {
-    if (!exclude.has(n)) candidates.push(n);
+  if (count <= 0) return [];
+  const chosen: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const candidates: number[] = [];
+    for (let n = 1; n <= maxVal; n++) {
+      if ((counts.get(n) ?? 0) < maxCopies) candidates.push(n);
+    }
+    if (candidates.length === 0) {
+      candidates.push(1 + Math.floor(Math.random() * Math.max(1, maxVal)));
+    }
+    const pick = candidates[Math.floor(Math.random() * candidates.length)];
+    chosen.push(pick);
+    counts.set(pick, (counts.get(pick) ?? 0) + 1);
   }
-  return shuffleArray(candidates).slice(0, count);
+  return shuffleArray(chosen);
 }
 
-function pickTargetForRound(round: number): number {
-  if (round <= 2) return 5;
-  if (round <= 5) return 10;
-  if (round <= 8) {
-    return 12 + Math.floor(Math.random() * 4); // 12..15
-  }
-  return 12 + Math.floor(Math.random() * 9); // 12..20
-}
-
-function buildPositiveSubset(target: number, maxTile: number): number[] | null {
-  // Prefer 2-tile or 3-tile distinct positive solutions
+function buildPositiveSubset2Or3(target: number, maxTile: number): number[] | null {
   const twoPairs: [number, number][] = [];
   for (let a = 1; a <= maxTile; a++) {
     const b = target - a;
-    if (b > a && b <= maxTile) {
+    if (b >= a && b <= maxTile) {
       twoPairs.push([a, b]);
     }
   }
   const triples: [number, number, number][] = [];
   for (let a = 1; a <= maxTile; a++) {
-    for (let b = a + 1; b <= maxTile; b++) {
+    for (let b = a; b <= maxTile; b++) {
       const c = target - a - b;
-      if (c > b && c <= maxTile) {
+      if (c >= b && c <= maxTile) {
         triples.push([a, b, c]);
       }
     }
@@ -143,7 +145,7 @@ function buildPositiveSubset(target: number, maxTile: number): number[] | null {
   if (target <= 10 && twoPairs.length > 0 && Math.random() < 0.6) {
     return [...twoPairs[Math.floor(Math.random() * twoPairs.length)]];
   }
-  if (triples.length > 0 && Math.random() < 0.65) {
+  if (triples.length > 0 && Math.random() < 0.6) {
     return [...triples[Math.floor(Math.random() * triples.length)]];
   }
   if (twoPairs.length > 0) {
@@ -155,94 +157,136 @@ function buildPositiveSubset(target: number, maxTile: number): number[] | null {
   return null;
 }
 
-function generateMakeTenRound(round: number): { target: number; tiles: NumberTile[] } {
-  const target = pickTargetForRound(round);
+function hasAcceptableMultiplicity(values: number[], maxCopies: number = 3): boolean {
+  const counts = new Map<number, number>();
+  for (const v of values) {
+    const next = (counts.get(v) ?? 0) + 1;
+    if (next > maxCopies) return false;
+    counts.set(v, next);
+  }
+  return true;
+}
 
-  if (target === 5) {
-    // Distinct positive tiles, excluding 5 itself so kids always combine 2+ numbers
-    const values = shuffleArray([1, 2, 3, 4, 6, 7]);
+function generateEquationBoard(level: number): { target: number; tiles: NumberTile[] } {
+  const target = Math.max(1, level);
+
+  // Level 1: positive only, must always include 1 (duplicates allowed across distinct tiles)
+  if (target === 1) {
+    const counts = new Map<number, number>([[1, 1]]);
+    const extras = pickPositivesWithRepeats(TILE_COUNT - 1, 7, counts, 2);
+    const values = shuffleArray([1, ...extras]);
     return {
       target,
       tiles: values.map((value, id) => ({ id, value })),
     };
   }
 
-  if (target <= 10) {
-    const subset = buildPositiveSubset(target, 9) ?? [2, 3, 5];
-    const used = new Set<number>(subset);
-    const extras = pickDistinctPositives(TILE_COUNT - subset.length, 9, used);
-    const values = shuffleArray([...subset, ...extras]);
+  // Level 2: positive only, always include [1, 1] so 1 + 1 = 2 is solvable on every board
+  if (target === 2) {
+    const counts = new Map<number, number>([[1, 2]]);
+    const extras = pickPositivesWithRepeats(TILE_COUNT - 2, 7, counts, 2);
+    const values = shuffleArray([1, 1, ...extras]);
     return {
       target,
       tiles: values.map((value, id) => ({ id, value })),
     };
   }
 
-  // Later rounds (target 12..20): include 1-2 simple subtraction tiles
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const useNegInSolution = Math.random() < 0.35;
+  // Level 3+: subtraction (-#) tiles start appearing; duplicates allowed; always solvable in 2 or 3 tiles
+  const negPool = target <= 10 ? NEGATIVE_POOL_EARLY : NEGATIVE_POOL_ADVANCED;
+  const maxPos =
+    target <= 8
+      ? Math.max(6, target + 3)
+      : Math.max(9, Math.ceil(target * 0.65) + 4);
+
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const roll = Math.random();
     let values: number[] = [];
 
-    if (useNegInSolution) {
-      const neg = NEGATIVE_POOL[Math.floor(Math.random() * NEGATIVE_POOL.length)];
-      const boostedTarget = target - neg; // e.g., target 14, neg -2 => need 16
-      const posSubset = buildPositiveSubset(boostedTarget, 9);
-      if (posSubset) {
-        const used = new Set<number>(posSubset);
+    if (roll < 0.42) {
+      // Strategy A: 2-tile solution using a negative tile (p + n = target)
+      const neg = negPool[Math.floor(Math.random() * negPool.length)];
+      const p = target - neg;
+      if (p >= 1 && p <= maxPos) {
+        const counts = new Map<number, number>([[p, 1]]);
+        const wantSecondNeg = Math.random() < 0.4;
+        const extraNegs = wantSecondNeg
+          ? shuffleArray(negPool.filter((v) => v !== neg)).slice(0, 1)
+          : [];
+        const needPos = TILE_COUNT - 2 - extraNegs.length;
+        const extras = pickPositivesWithRepeats(needPos, maxPos, counts, 2);
+        values = [p, neg, ...extraNegs, ...extras];
+      }
+    } else if (roll < 0.7) {
+      // Strategy B: 3-tile solution using a negative tile (a + b + n = target, duplicates like a===b allowed)
+      const neg = negPool[Math.floor(Math.random() * negPool.length)];
+      const boosted = target - neg;
+      const twoPairs: [number, number][] = [];
+      for (let a = 1; a <= maxPos; a++) {
+        const b = boosted - a;
+        if (b >= a && b <= maxPos) twoPairs.push([a, b]);
+      }
+      if (twoPairs.length > 0) {
+        const pair = twoPairs[Math.floor(Math.random() * twoPairs.length)];
+        const counts = new Map<number, number>();
+        for (const v of pair) counts.set(v, (counts.get(v) ?? 0) + 1);
         const wantSecondNeg = Math.random() < 0.35;
         const extraNegs = wantSecondNeg
-          ? NEGATIVE_POOL.filter((n) => n !== neg).slice(0, 1)
+          ? shuffleArray(negPool.filter((v) => v !== neg)).slice(0, 1)
           : [];
-        const needPos = TILE_COUNT - posSubset.length - 1 - extraNegs.length;
-        if (needPos >= 0) {
-          const extras = pickDistinctPositives(needPos, 9, used);
-          values = [...posSubset, neg, ...extraNegs, ...extras];
-        }
+        const needPos = TILE_COUNT - 3 - extraNegs.length;
+        const extras = pickPositivesWithRepeats(needPos, maxPos, counts, 2);
+        values = [...pair, neg, ...extraNegs, ...extras];
       }
     }
 
     if (values.length !== TILE_COUNT) {
-      const posSubset = buildPositiveSubset(target, 9);
+      // Strategy C: 2- or 3-tile positive solution (duplicates allowed, e.g. 2+2 or 1+1+1) + 1-2 negative tiles
+      const posSubset = buildPositiveSubset2Or3(target, maxPos);
       if (!posSubset) continue;
-      const used = new Set<number>(posSubset);
-      const negCount = posSubset.length <= 3 && Math.random() < 0.4 ? 2 : 1;
-      const negs = shuffleArray(NEGATIVE_POOL).slice(0, Math.min(negCount, TILE_COUNT - posSubset.length));
-      const extras = pickDistinctPositives(TILE_COUNT - posSubset.length - negs.length, 9, used);
+      const counts = new Map<number, number>();
+      for (const v of posSubset) counts.set(v, (counts.get(v) ?? 0) + 1);
+      const maxNegs = Math.min(2, TILE_COUNT - posSubset.length);
+      const negCount = maxNegs >= 2 && Math.random() < 0.4 ? 2 : 1;
+      const negs = shuffleArray(negPool).slice(0, negCount);
+      const extras = pickPositivesWithRepeats(
+        TILE_COUNT - posSubset.length - negs.length,
+        maxPos,
+        counts,
+        2
+      );
       values = [...posSubset, ...negs, ...extras];
     }
 
-    if (values.length === TILE_COUNT && hasExactSubsetSum(values, target)) {
-      const shuffled = shuffleArray(values);
+    if (
+      values.length === TILE_COUNT &&
+      hasAcceptableMultiplicity(values, 3) &&
+      values.some((v) => v < 0) &&
+      has2Or3TileSolution(values, target)
+    ) {
       return {
         target,
-        tiles: shuffled.map((value, id) => ({ id, value })),
+        tiles: shuffleArray(values).map((value, id) => ({ id, value })),
       };
     }
   }
 
-  // Guaranteed-solvable fallback for targets 12..20
-  const fallbackPos = [6, 7, 8, 9, 4];
-  const fallbackVals = shuffleArray([...fallbackPos.slice(0, 4), Math.max(1, target - 13), -2]);
-  if (hasExactSubsetSum(fallbackVals, target)) {
-    return {
-      target,
-      tiles: fallbackVals.map((value, id) => ({ id, value })),
-    };
-  }
-  const safeTriple = buildPositiveSubset(target, 9) ?? [4, 5, Math.max(1, target - 9)];
-  const used = new Set<number>(safeTriple);
-  const safeNeg = -2;
-  const safeExtras = pickDistinctPositives(Math.max(0, TILE_COUNT - safeTriple.length - 1), 9, used);
+  // Deterministic guaranteed-solvable fallback for every level >= 3:
+  // (target + 1) + (-1) = target, plus positive tiles (and -2)
+  const neededPos = target + 1;
+  const fallbackMax = Math.max(maxPos, neededPos + 2, 7);
+  const counts = new Map<number, number>([[neededPos, 1]]);
+  const extras = pickPositivesWithRepeats(TILE_COUNT - 3, fallbackMax, counts, 2);
+  const fallbackVals = shuffleArray([neededPos, -1, -2, ...extras]);
   return {
     target,
-    tiles: shuffleArray([...safeTriple, safeNeg, ...safeExtras])
-      .slice(0, TILE_COUNT)
-      .map((value, id) => ({ id, value })),
+    tiles: fallbackVals.map((value, id) => ({ id, value })),
   };
 }
 
-function formatTileLabel(value: number): string {
-  return value < 0 ? `${value}` : `${value}`;
+function formatTileLabel(value: number, hidePlus: boolean): string {
+  if (value > 0) return hidePlus ? `${value}` : `+${value}`;
+  return `${value}`;
 }
 
 export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
@@ -252,7 +296,8 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     // Mutable game state stored in refs; React state updates only for discrete UI changes
     const phaseRef = useRef<GamePhase>('START');
     const roundRef = useRef<number>(1);
-    const targetRef = useRef<number>(5);
+    const equationIndexRef = useRef<number>(1);
+    const targetRef = useRef<number>(1);
     const tilesRef = useRef<NumberTile[]>([]);
     const pickedIdsRef = useRef<Set<number>>(new Set());
     const totalRef = useRef<number>(0);
@@ -261,7 +306,8 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     const runBestStreakRef = useRef<number>(0);
     const startFocusRef = useRef<0 | 1>(0); // 0 = Start, 1 = Exit
     const endFocusRef = useRef<0 | 1>(0); // 0 = Play Again, 1 = Exit
-    const playFocusRef = useRef<number>(0); // 0..5 = tiles, 6 = Reset, 7 = Exit
+    const milestoneFocusRef = useRef<0 | 1>(0); // 0 = Keep Going, 1 = Exit
+    const playFocusRef = useRef<number>(0); // 0..5 = tiles, 6 = Reset, 7 = Enter, 8 = Exit
     const timerRef = useRef<number | null>(null);
     const noticeTimerRef = useRef<number | null>(null);
 
@@ -273,10 +319,10 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     // Minimal HUD & grid display state
     const [phase, setPhase] = useState<GamePhase>('START');
     const [round, setRound] = useState<number>(1);
-    const [target, setTarget] = useState<number>(5);
+    const [equationIndex, setEquationIndex] = useState<number>(1);
+    const [target, setTarget] = useState<number>(1);
     const [tiles, setTiles] = useState<NumberTile[]>([]);
     const [pickedIds, setPickedIds] = useState<number[]>([]);
-    const [total, setTotal] = useState<number>(0);
     const [lives, setLives] = useState<number>(INITIAL_LIVES);
     const [streak, setStreak] = useState<number>(0);
     const [runBestStreak, setRunBestStreak] = useState<number>(0);
@@ -291,6 +337,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     const [playerName, setPlayerName] = useState<string>('');
     const [startFocus, setStartFocus] = useState<0 | 1>(0);
     const [endFocus, setEndFocus] = useState<0 | 1>(0);
+    const [milestoneFocus, setMilestoneFocus] = useState<0 | 1>(0);
     const [nameFocus, setNameFocus] = useState<NameEntryFocus>({ kind: 'input' });
     const [playFocus, setPlayFocus] = useState<number>(0);
     const [feedback, setFeedback] = useState<string | null>(null);
@@ -334,11 +381,12 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     );
 
     const loadRound = useCallback(
-      (nextRound: number) => {
+      (nextLevel: number, nextEqIndex: number = 1) => {
         clearPendingTimer();
         clearNoticeTimer();
-        const generated = generateMakeTenRound(nextRound);
-        roundRef.current = nextRound;
+        const generated = generateEquationBoard(nextLevel);
+        roundRef.current = nextLevel;
+        equationIndexRef.current = nextEqIndex;
         targetRef.current = generated.target;
         tilesRef.current = generated.tiles;
         pickedIdsRef.current = new Set();
@@ -346,17 +394,38 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
         playFocusRef.current = 0;
         phaseRef.current = 'PLAYING';
 
-        setRound(nextRound);
+        setRound(nextLevel);
+        setEquationIndex(nextEqIndex);
         setTarget(generated.target);
         setTiles(generated.tiles);
         setPickedIds([]);
-        setTotal(0);
         setPlayFocus(0);
         setFeedback(null);
         setPhase('PLAYING');
       },
       [clearPendingTimer, clearNoticeTimer]
     );
+
+    const advanceAfterCelebrate = useCallback(() => {
+      clearPendingTimer();
+      clearNoticeTimer();
+      const currentLevel = roundRef.current;
+      const totalEqs = equationsRequired(currentLevel);
+      if (equationIndexRef.current < totalEqs) {
+        loadRound(currentLevel, equationIndexRef.current + 1);
+        return;
+      }
+      if (currentLevel % 10 === 0) {
+        milestoneFocusRef.current = 0;
+        setMilestoneFocus(0);
+        phaseRef.current = 'MILESTONE';
+        setPhase('MILESTONE');
+        setFeedback(null);
+        setSparkKey((k) => k + 1);
+        return;
+      }
+      loadRound(currentLevel + 1, 1);
+    }, [clearPendingTimer, clearNoticeTimer, loadRound]);
 
     const resetCurrentRound = useCallback(() => {
       clearPendingTimer();
@@ -365,7 +434,6 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       totalRef.current = 0;
       phaseRef.current = 'PLAYING';
       setPickedIds([]);
-      setTotal(0);
       setFeedback(null);
       setPhase('PLAYING');
     }, [clearPendingTimer, clearNoticeTimer]);
@@ -388,7 +456,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       runBestStreakRef.current = 0;
       setRunBestStreak(0);
       setLastRunNote(null);
-      loadRound(1);
+      loadRound(1, 1);
     }, [blurNameInputClean, loadRound]);
 
     const enterNameEntry = useCallback((finalScore: number) => {
@@ -454,91 +522,113 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       onBackToArcadeRef.current();
     }, [clearPendingTimer, clearNoticeTimer, blurNameInputClean]);
 
-    const pickTile = useCallback(
-      (tileIndex: number) => {
-        if (phaseRef.current !== 'PLAYING') return;
-        const tile = tilesRef.current[tileIndex];
-        if (!tile) return;
-        if (pickedIdsRef.current.has(tile.id)) return;
+    const pickTile = useCallback((tileIndex: number) => {
+      if (phaseRef.current !== 'PLAYING') return;
+      const tile = tilesRef.current[tileIndex];
+      if (!tile) return;
+      if (pickedIdsRef.current.has(tile.id)) return;
 
-        const nextTotal = totalRef.current + tile.value;
-        if (nextTotal < 0) {
-          setShakeKey((k) => k + 1);
-          showBriefFeedback('Pick a + first');
+      // Always start the equation with a positive number
+      if (pickedIdsRef.current.size === 0 && tile.value <= 0) {
+        showBriefFeedback('Pick a positive number first');
+        return;
+      }
+
+      clearNoticeTimer();
+      const nextTotal = totalRef.current + tile.value;
+      const nextPicked = new Set(pickedIdsRef.current);
+      nextPicked.add(tile.id);
+      pickedIdsRef.current = nextPicked;
+      totalRef.current = nextTotal;
+
+      setPickedIds(Array.from(nextPicked));
+      setFeedback(null);
+    }, [clearNoticeTimer, showBriefFeedback]);
+
+    const submitEquation = useCallback(() => {
+      if (phaseRef.current !== 'PLAYING') return;
+
+      if (pickedIdsRef.current.size === 0) {
+        showBriefFeedback('Pick some numbers first');
+        return;
+      }
+
+      const currentTotal = totalRef.current;
+      const currentTarget = targetRef.current;
+
+      if (currentTotal === currentTarget) {
+        clearNoticeTimer();
+        clearPendingTimer();
+        const nextStreak = streakRef.current + 1;
+        streakRef.current = nextStreak;
+        setStreak(nextStreak);
+
+        if (nextStreak > runBestStreakRef.current) {
+          runBestStreakRef.current = nextStreak;
+          setRunBestStreak(nextStreak);
+        }
+
+        phaseRef.current = 'CELEBRATE';
+        setPhase('CELEBRATE');
+        const eqsNeeded = equationsRequired(roundRef.current);
+        const isLevelDone = equationIndexRef.current >= eqsNeeded;
+        setFeedback(
+          isLevelDone
+            ? `Level ${roundRef.current} complete!`
+            : `Yay! You made ${currentTarget}! (${equationIndexRef.current}/${eqsNeeded})`
+        );
+        setSparkKey((k) => k + 1);
+
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          advanceAfterCelebrate();
+        }, CELEBRATE_ADVANCE_MS);
+        return;
+      }
+
+      clearNoticeTimer();
+      clearPendingTimer();
+      streakRef.current = 0;
+      setStreak(0);
+      const nextLives = Math.max(0, livesRef.current - 1);
+      livesRef.current = nextLives;
+      setLives(nextLives);
+      setShakeKey((k) => k + 1);
+
+      if (nextLives <= 0) {
+        if (runBestStreakRef.current > 0) {
+          enterNameEntry(runBestStreakRef.current);
           return;
         }
+        endFocusRef.current = 0;
+        setEndFocus(0);
+        phaseRef.current = 'GAME_OVER';
+        setPhase('GAME_OVER');
+        setFeedback('Out of lives — nice try!');
+        return;
+      }
 
-        const nextPicked = new Set(pickedIdsRef.current);
-        nextPicked.add(tile.id);
-        pickedIdsRef.current = nextPicked;
-        totalRef.current = nextTotal;
+      const relation = currentTotal > currentTarget ? 'too big' : 'too small';
+      phaseRef.current = 'OVERSHOOT';
+      setPhase('OVERSHOOT');
+      setFeedback(
+        nextLives === 1
+          ? `${currentTotal} is ${relation} — 1 life left`
+          : `${currentTotal} is ${relation} — try again`
+      );
 
-        setPickedIds(Array.from(nextPicked));
-        setTotal(nextTotal);
-
-        if (nextTotal === targetRef.current) {
-          clearNoticeTimer();
-          clearPendingTimer();
-          const nextStreak = streakRef.current + 1;
-          streakRef.current = nextStreak;
-          setStreak(nextStreak);
-
-          if (nextStreak > runBestStreakRef.current) {
-            runBestStreakRef.current = nextStreak;
-            setRunBestStreak(nextStreak);
-          }
-
-          phaseRef.current = 'CELEBRATE';
-          setPhase('CELEBRATE');
-          setFeedback(`Yay! You made ${targetRef.current}!`);
-          setSparkKey((k) => k + 1);
-
-          timerRef.current = window.setTimeout(() => {
-            timerRef.current = null;
-            loadRound(roundRef.current + 1);
-          }, CELEBRATE_ADVANCE_MS);
-          return;
-        }
-
-        if (nextTotal > targetRef.current) {
-          clearNoticeTimer();
-          clearPendingTimer();
-          streakRef.current = 0;
-          setStreak(0);
-          const nextLives = Math.max(0, livesRef.current - 1);
-          livesRef.current = nextLives;
-          setLives(nextLives);
-          setShakeKey((k) => k + 1);
-
-          if (nextLives <= 0) {
-            if (runBestStreakRef.current > 0) {
-              enterNameEntry(runBestStreakRef.current);
-              return;
-            }
-            endFocusRef.current = 0;
-            setEndFocus(0);
-            phaseRef.current = 'GAME_OVER';
-            setPhase('GAME_OVER');
-            setFeedback('Out of lives — nice try!');
-            return;
-          }
-
-          phaseRef.current = 'OVERSHOOT';
-          setPhase('OVERSHOOT');
-          setFeedback(
-            nextLives === 1
-              ? 'Too much — 1 life left'
-              : `Too much — try again`
-          );
-
-          timerRef.current = window.setTimeout(() => {
-            timerRef.current = null;
-            resetCurrentRound();
-          }, OVERSHOOT_RESET_MS);
-        }
-      },
-      [clearPendingTimer, clearNoticeTimer, loadRound, resetCurrentRound, showBriefFeedback, enterNameEntry]
-    );
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        resetCurrentRound();
+      }, OVERSHOOT_RESET_MS);
+    }, [
+      clearPendingTimer,
+      clearNoticeTimer,
+      advanceAfterCelebrate,
+      resetCurrentRound,
+      showBriefFeedback,
+      enterNameEntry,
+    ]);
 
     const handleDirection = useCallback((dir: MakeTenDirection) => {
       const currentPhase = phaseRef.current;
@@ -552,6 +642,20 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 : 0
               : prev;
           startFocusRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      if (currentPhase === 'MILESTONE') {
+        setMilestoneFocus((prev) => {
+          const next: 0 | 1 =
+            dir === 'left' || dir === 'right' || dir === 'up' || dir === 'down'
+              ? prev === 0
+                ? 1
+                : 0
+              : prev;
+          milestoneFocusRef.current = next;
           return next;
         });
         return;
@@ -639,15 +743,20 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
         if (dir === 'left' && idx > 3) next = idx - 1;
         else if (dir === 'right' && idx < 5) next = idx + 1;
         else if (dir === 'up') next = idx - 3;
-        else if (dir === 'down') next = idx === 5 ? 7 : 6;
+        else if (dir === 'down') next = idx + 3; // 3->6 (Reset), 4->7 (=), 5->8 (Exit)
       } else if (idx === 6) {
         // Reset button
         if (dir === 'up') next = 3;
         else if (dir === 'right') next = 7;
       } else if (idx === 7) {
+        // Equals button
+        if (dir === 'up') next = 4;
+        else if (dir === 'left') next = 6;
+        else if (dir === 'right') next = 8;
+      } else if (idx === 8) {
         // Exit button
         if (dir === 'up') next = 5;
-        else if (dir === 'left') next = 6;
+        else if (dir === 'left') next = 7;
       }
 
       if (next !== idx) {
@@ -662,6 +771,15 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       if (currentPhase === 'START') {
         if (startFocusRef.current === 0) {
           startGame();
+        } else {
+          exitGame();
+        }
+        return;
+      }
+
+      if (currentPhase === 'MILESTONE') {
+        if (milestoneFocusRef.current === 0) {
+          loadRound(roundRef.current + 1, 1);
         } else {
           exitGame();
         }
@@ -697,7 +815,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       }
 
       if (currentPhase === 'CELEBRATE') {
-        loadRound(roundRef.current + 1);
+        advanceAfterCelebrate();
         return;
       }
 
@@ -712,14 +830,18 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       } else if (idx === 6) {
         resetCurrentRound();
       } else if (idx === 7) {
+        submitEquation();
+      } else if (idx === 8) {
         exitGame();
       }
     }, [
       startGame,
       exitGame,
       loadRound,
+      advanceAfterCelebrate,
       resetCurrentRound,
       pickTile,
+      submitEquation,
       commitScoreWithName,
       skipScoreRecording,
     ]);
@@ -774,18 +896,20 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       };
     }, [clearPendingTimer, clearNoticeTimer]);
 
-    // Group counting dots cleanly in clusters of 5 for effortless visual counting
+    // Guide dots for the target: clusters of 5 for targets 1..20; proportional 20-dot cap for 21+
     const dotGroups: number[][] = [];
-    const safeTotal = Math.max(0, Math.min(total, target));
-    for (let i = 0; i < target; i += 5) {
+    const useProportionalDots = target > 20;
+    const displayDotCount = useProportionalDots ? 20 : target;
+    for (let i = 0; i < displayDotCount; i += 5) {
       const group: number[] = [];
-      for (let j = i; j < Math.min(i + 5, target); j++) {
+      for (let j = i; j < Math.min(i + 5, displayDotCount); j++) {
         group.push(j);
       }
       dotGroups.push(group);
     }
 
-    const pickedSet = new Set(pickedIds);
+    const equationsTotal = equationsRequired(round);
+
     const tileById = new Map<number, number>();
     for (const t of tiles) {
       tileById.set(t.id, t.value);
@@ -795,9 +919,9 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       const val = tileById.get(id);
       if (val !== undefined) pickedValues.push(val);
     }
-    const equationText =
+    const expressionText =
       pickedValues.length > 0
-        ? `${pickedValues
+        ? pickedValues
             .map((val, idx) =>
               idx === 0
                 ? `${val}`
@@ -805,7 +929,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 ? `- ${Math.abs(val)}`
                 : `+ ${val}`
             )
-            .join(' ')} = ${total}`
+            .join(' ')
         : '';
 
     const isOvershoot = phase === 'OVERSHOOT';
@@ -818,7 +942,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
           <h2 className="font-display text-xl font-light tracking-tight text-white sm:text-2xl">
             Make 10
           </h2>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums sm:text-sm">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs tabular-nums sm:text-sm">
             <div
               aria-label={`${lives} of ${INITIAL_LIVES} lives remaining`}
               className="flex items-center gap-1"
@@ -857,7 +981,10 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               })}
             </div>
             <span className="text-white/60">
-              Round <span className="font-medium text-white">{round}</span>
+              Level <span className="font-medium text-white">{round}</span>
+            </span>
+            <span className="text-white/60">
+              Eq <span className="font-medium text-sky-300">{equationIndex}/{equationsTotal}</span>
             </span>
             <span className="text-white/60">
               Streak <span className="font-medium text-emerald-300">{streak}</span>
@@ -879,7 +1006,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                   D-pad to move · OK to pick numbers
                 </p>
                 <p className="mt-1 text-sm text-white/55 tabular-nums">
-                  5 lives · Best streak:{' '}
+                  Level = target · 5 lives · Best streak:{' '}
                   <span className="font-medium text-amber-200">{bestStreak}</span>
                   {record.highScoreName && bestStreak > 0 && (
                     <span className="ml-1.5 text-white/45">
@@ -1111,6 +1238,86 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               </button>
             </div>
           </div>
+        ) : phase === 'MILESTONE' ? (
+          <div className="relative flex flex-col items-center gap-5 overflow-hidden rounded-2xl border-2 border-amber-300/60 bg-gradient-to-b from-amber-500/20 via-emerald-500/15 to-sky-500/10 px-6 py-8 text-center">
+            {/* Multi-burst silent CSS sparkle celebration */}
+            <div
+              key={`milestone-sparks-${sparkKey}`}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+            >
+              <div className="absolute inset-0 flex -translate-x-28 -translate-y-6 scale-125 items-center justify-center">
+                {SPARK_CLASSES.map((cls, i) => (
+                  <span
+                    key={`l-${i}`}
+                    className={`absolute h-3.5 w-3.5 rounded-full ${cls}`}
+                  />
+                ))}
+              </div>
+              <div className="absolute inset-0 flex -translate-y-8 scale-150 items-center justify-center">
+                {SPARK_CLASSES.map((cls, i) => (
+                  <span
+                    key={`c-${i}`}
+                    className={`absolute h-4 w-4 rounded-full ${cls}`}
+                  />
+                ))}
+              </div>
+              <div className="absolute inset-0 flex translate-x-28 -translate-y-6 scale-125 rotate-180 items-center justify-center">
+                {SPARK_CLASSES.map((cls, i) => (
+                  <span
+                    key={`r-${i}`}
+                    className={`absolute h-3.5 w-3.5 rounded-full ${cls}`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="relative z-10 flex flex-col items-center gap-2">
+              <p className="animate-maketen-pop font-display text-3xl font-semibold tracking-tight text-amber-200 sm:text-4xl">
+                Congratulations! 🎉
+              </p>
+              <p className="font-display text-xl font-medium text-emerald-200 sm:text-2xl">
+                Level {round} Complete!
+              </p>
+              <p className="mt-1 text-sm text-white/80 tabular-nums sm:text-base">
+                Streak <span className="font-medium text-emerald-300">{streak}</span>
+                {' · '}Best{' '}
+                <span className="font-medium text-amber-300">{bestStreak}</span>
+                {' · '}
+                {lives} {lives === 1 ? 'life' : 'lives'} left
+              </p>
+              <p className="text-xs text-white/60 sm:text-sm">
+                Next up: Level {round + 1} (make {round + 1})
+              </p>
+            </div>
+
+            <div className="relative z-10 flex w-full max-w-[380px] items-center justify-center gap-4 pt-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => loadRound(roundRef.current + 1, 1)}
+                className={`min-h-[54px] flex-1 rounded-2xl border px-5 text-base font-semibold transition-transform focus:outline-none sm:text-lg ${
+                  milestoneFocus === 0
+                    ? 'scale-[1.03] border-sky-300 bg-emerald-400/25 text-white ring-2 ring-sky-300/80'
+                    : 'border-white/25 bg-white/10 text-white/85'
+                }`}
+              >
+                Keep Going
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={exitGame}
+                className={`min-h-[54px] flex-1 rounded-2xl border px-5 text-base font-medium transition-transform focus:outline-none sm:text-lg ${
+                  milestoneFocus === 1
+                    ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/80'
+                    : 'border-white/20 bg-white/8 text-white/80'
+                }`}
+              >
+                Exit
+              </button>
+            </div>
+          </div>
         ) : phase === 'GAME_OVER' ? (
           <div className="flex flex-col items-center gap-6 rounded-2xl border border-rose-300/25 bg-rose-500/[0.06] px-6 py-10 text-center">
             <div className="flex flex-col items-center gap-2">
@@ -1118,7 +1325,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 Out of lives
               </p>
               <p className="text-sm text-white/75 sm:text-base">
-                Round {round} · Best streak{' '}
+                Level {round} · Best streak{' '}
                 <span className="font-medium text-amber-300">{bestStreak}</span>
               </p>
             </div>
@@ -1154,7 +1361,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
           <div className="flex flex-col gap-2.5 sm:gap-3">
             {/* Target + Equation + Total + Counting Dots */}
             <div
-              key={isOvershoot ? `shake-${shakeKey}` : `bar-${round}`}
+              key={isOvershoot ? `shake-${shakeKey}` : `bar-${round}-${equationIndex}`}
               className={`relative flex flex-col gap-2 rounded-2xl border px-4 py-2.5 transition-colors sm:py-3 ${
                 isCelebrate
                   ? 'border-emerald-300/70 bg-emerald-500/15'
@@ -1179,22 +1386,40 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap sm:gap-3">
-                <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
-                  <span className="text-xs font-medium text-white/60 sm:text-sm">
-                    Target
-                  </span>
-                  <span className="font-display text-3xl font-semibold text-amber-300 sm:text-4xl">
-                    {target}
-                  </span>
+              <div className="flex flex-wrap items-center justify-between gap-2.5 sm:flex-nowrap sm:gap-3">
+                {/* Guide dots positioned on the left where the target was */}
+                <div
+                  aria-label={`${target} guide dots`}
+                  className={`flex shrink-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 ${
+                    displayDotCount > 10
+                      ? 'max-w-[172px]'
+                      : 'max-w-[116px]'
+                  }`}
+                >
+                  {dotGroups.map((group, gIdx) => (
+                    <div key={gIdx} className="flex items-center gap-1">
+                      {group.map((dotIdx) => (
+                        <span
+                          key={dotIdx}
+                          className={`h-3 w-3 rounded-full border transition-colors sm:h-3.5 sm:w-3.5 ${
+                            isOvershoot
+                              ? 'border-rose-300/80 bg-rose-400/70'
+                              : isCelebrate
+                              ? 'border-emerald-200 bg-emerald-400'
+                              : 'border-amber-300/60 bg-amber-400/20'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  ))}
                 </div>
 
-                {/* Live equation built as tiles are pressed */}
+                {/* Live equation built as tiles are pressed (shows <expr> = <target>) */}
                 <div
                   aria-live="polite"
-                  className="flex min-h-[34px] min-w-[140px] flex-1 items-center justify-center rounded-xl bg-white/[0.04] px-3 py-0.5 text-center tabular-nums"
+                  className="flex min-h-[44px] min-w-[150px] flex-1 items-center justify-center rounded-xl bg-white/[0.04] px-3 py-1.5 text-center tabular-nums"
                 >
-                  {equationText ? (
+                  {expressionText ? (
                     <p
                       className={`font-display text-lg font-semibold tracking-wide sm:text-2xl ${
                         isCelebrate
@@ -1204,57 +1429,35 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                           : 'text-white'
                       }`}
                     >
-                      {equationText}
+                      {expressionText}{' '}
+                      <span
+                        className={
+                          isCelebrate
+                            ? 'text-emerald-300'
+                            : isOvershoot
+                            ? 'text-rose-300'
+                            : 'text-amber-300'
+                        }
+                      >
+                        = {target}
+                      </span>
                     </p>
                   ) : (
                     <p className="text-xs text-white/45 sm:text-sm">
-                      Pick tiles to make {target}
+                      Pick tiles, then press Enter
                     </p>
                   )}
                 </div>
 
-                <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
-                  <span className="text-xs font-medium text-white/60 sm:text-sm">
-                    Total
+                {/* Large, obvious Target badge on the right side */}
+                <div className="flex shrink-0 flex-col items-center justify-center rounded-2xl border-2 border-amber-300/65 bg-amber-400/15 px-4 py-1.5 tabular-nums sm:min-w-[104px] sm:px-5">
+                  <span className="text-[10px] font-semibold tracking-widest text-amber-200/90 uppercase sm:text-xs">
+                    Target
                   </span>
-                  <span
-                    className={`font-display text-3xl font-semibold sm:text-4xl ${
-                      isCelebrate
-                        ? 'animate-maketen-pop text-emerald-300'
-                        : isOvershoot
-                        ? 'text-rose-300'
-                        : 'text-white'
-                    }`}
-                  >
-                    {total}
+                  <span className="font-display text-4xl font-bold leading-none text-amber-300 sm:text-5xl">
+                    {target}
                   </span>
                 </div>
-              </div>
-
-              {/* Friendly counting dots grouped in 5s */}
-              <div
-                aria-label={`${safeTotal} of ${target} dots`}
-                className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5"
-              >
-                {dotGroups.map((group, gIdx) => (
-                  <div key={gIdx} className="flex items-center gap-1">
-                    {group.map((dotIdx) => {
-                      const filled = dotIdx < safeTotal;
-                      return (
-                        <span
-                          key={dotIdx}
-                          className={`h-3.5 w-3.5 rounded-full border transition-colors sm:h-4 sm:w-4 ${
-                            isOvershoot
-                              ? 'border-rose-300/80 bg-rose-400/70'
-                              : filled
-                              ? 'border-emerald-200 bg-emerald-400'
-                              : 'border-white/25 bg-white/[0.04]'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                ))}
               </div>
 
               {/* Gentle status line */}
@@ -1276,16 +1479,20 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
             {/* Large 2x3 Number Tile Grid */}
             <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
               {tiles.map((tile, idx) => {
-                const isPicked = pickedSet.has(tile.id);
+                const pickedOrder = pickedIds.indexOf(tile.id);
+                const isPicked = pickedOrder !== -1;
+                const isFirstPick = pickedIds.length === 0;
                 const isFocused = phase === 'PLAYING' && playFocus === idx;
                 const isNegative = tile.value < 0;
+                const blockedFirstNegative = !isPicked && isFirstPick && isNegative;
+                const hidePlus = isPicked ? pickedOrder === 0 : isFirstPick;
 
                 return (
                   <button
-                    key={`${round}-${tile.id}`}
+                    key={`${round}-${equationIndex}-${tile.id}`}
                     type="button"
                     tabIndex={-1}
-                    aria-disabled={isPicked}
+                    aria-disabled={isPicked || blockedFirstNegative}
                     onClick={() => {
                       playFocusRef.current = idx;
                       setPlayFocus(idx);
@@ -1294,6 +1501,8 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                     className={`relative flex min-h-[72px] items-center justify-center rounded-2xl border-2 text-3xl font-semibold tabular-nums transition-transform focus:outline-none sm:min-h-[84px] sm:text-4xl ${
                       isPicked
                         ? 'border-white/10 bg-white/[0.03] text-white/25'
+                        : blockedFirstNegative
+                        ? 'border-white/10 bg-white/[0.03] text-white/30'
                         : isNegative
                         ? 'border-rose-300/45 bg-rose-500/15 text-rose-200'
                         : 'border-white/20 bg-white/[0.08] text-white'
@@ -1303,7 +1512,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                         : ''
                     }`}
                   >
-                    {formatTileLabel(tile.value)}
+                    {formatTileLabel(tile.value, hidePlus)}
                     {isPicked && (
                       <span
                         aria-hidden="true"
@@ -1317,13 +1526,13 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               })}
             </div>
 
-            {/* Navigable Reset & Exit buttons (Back button intentionally disabled inside game) */}
-            <div className="flex shrink-0 items-center justify-between gap-3">
+            {/* Navigable Reset, Equals (=), and Exit buttons aligned to the 3-column grid */}
+            <div className="grid shrink-0 grid-cols-3 gap-2.5 sm:gap-3">
               <button
                 type="button"
                 tabIndex={-1}
                 onClick={resetCurrentRound}
-                className={`min-h-[42px] min-w-[120px] rounded-xl border px-5 text-sm font-medium transition-transform focus:outline-none sm:min-h-[44px] sm:text-base ${
+                className={`min-h-[46px] rounded-xl border px-4 text-sm font-medium transition-transform focus:outline-none sm:min-h-[50px] sm:text-base ${
                   phase === 'PLAYING' && playFocus === 6
                     ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/75'
                     : 'border-white/18 bg-white/8 text-white/85'
@@ -1335,9 +1544,31 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               <button
                 type="button"
                 tabIndex={-1}
-                onClick={exitGame}
-                className={`min-h-[42px] min-w-[120px] rounded-xl border px-5 text-sm font-medium transition-transform focus:outline-none sm:min-h-[44px] sm:text-base ${
+                aria-label="Enter — check equation"
+                onClick={() => {
+                  playFocusRef.current = 7;
+                  setPlayFocus(7);
+                  submitEquation();
+                }}
+                className={`min-h-[46px] rounded-xl border-2 px-4 text-base font-semibold tracking-wide transition-transform focus:outline-none sm:min-h-[50px] sm:text-lg ${
+                  pickedIds.length > 0
+                    ? 'border-emerald-300/70 bg-emerald-500/25 text-emerald-100'
+                    : 'border-white/20 bg-white/[0.06] text-white/55'
+                } ${
                   phase === 'PLAYING' && playFocus === 7
+                    ? 'scale-[1.04] border-sky-300 bg-emerald-400/35 text-white ring-2 ring-sky-300/85'
+                    : ''
+                }`}
+              >
+                Enter
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={exitGame}
+                className={`min-h-[46px] rounded-xl border px-4 text-sm font-medium transition-transform focus:outline-none sm:min-h-[50px] sm:text-base ${
+                  phase === 'PLAYING' && playFocus === 8
                     ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/75'
                     : 'border-white/18 bg-white/8 text-white/85'
                 }`}
