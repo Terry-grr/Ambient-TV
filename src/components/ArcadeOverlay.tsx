@@ -89,6 +89,11 @@ export const ArcadeOverlay = forwardRef<
   }, []);
 
   useEffect(() => {
+    try {
+      window.AmbientHomeGuard?.setGameModalActive?.(Boolean(isOpen));
+    } catch {
+      // Ignore native bridge call errors
+    }
     if (!isOpen) {
       setActiveGame(null);
       return;
@@ -96,6 +101,13 @@ export const ArcadeOverlay = forwardRef<
     refreshRecords();
     setActiveGame(null);
     setFocusedRow(0);
+    return () => {
+      try {
+        window.AmbientHomeGuard?.setGameModalActive?.(false);
+      } catch {
+        // Ignore native bridge call errors
+      }
+    };
   }, [isOpen, refreshRecords]);
 
   const handleReturnToArcade = useCallback(() => {

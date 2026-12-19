@@ -172,6 +172,67 @@ function mapHorizontalKey(e: KeyboardEvent): 'left' | 'right' | null {
   return null;
 }
 
+const RIGHT_STICK_DEADZONE = 0.18;
+
+function mapUpKey(e: KeyboardEvent): boolean {
+  return (
+    e.key === 'ArrowUp' ||
+    e.key === 'Up' ||
+    e.key === 'DPadUp' ||
+    e.code === 'ArrowUp' ||
+    e.keyCode === 19 ||
+    e.keyCode === 38
+  );
+}
+
+function mapConfirmKey(e: KeyboardEvent): boolean {
+  return (
+    e.key === 'Enter' ||
+    e.key === 'NumpadEnter' ||
+    e.key === 'Select' ||
+    e.key === 'Accept' ||
+    e.code === 'Enter' ||
+    e.code === 'NumpadEnter' ||
+    e.keyCode === 13 ||
+    e.keyCode === 23 ||
+    e.keyCode === 66
+  );
+}
+
+function readSoarRightStick(): { x: number; y: number } {
+  if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+    return { x: 0, y: 0 };
+  }
+  try {
+    const pads = navigator.getGamepads();
+    if (!pads) return { x: 0, y: 0 };
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i];
+      if (!pad || !pad.connected || pad.axes.length < 4) continue;
+      const rx =
+        typeof pad.axes[2] === 'number' && Number.isFinite(pad.axes[2])
+          ? pad.axes[2]
+          : 0;
+      const ry =
+        typeof pad.axes[3] === 'number' && Number.isFinite(pad.axes[3])
+          ? pad.axes[3]
+          : 0;
+      if (
+        Math.abs(rx) >= RIGHT_STICK_DEADZONE ||
+        Math.abs(ry) >= RIGHT_STICK_DEADZONE
+      ) {
+        return {
+          x: Math.abs(rx) >= RIGHT_STICK_DEADZONE ? rx : 0,
+          y: Math.abs(ry) >= RIGHT_STICK_DEADZONE ? ry : 0,
+        };
+      }
+    }
+  } catch {
+    // Ignore sandboxed Gamepad API errors
+  }
+  return { x: 0, y: 0 };
+}
+
 function depthAlpha(z: number, minAlpha: number, maxAlpha: number): number {
   const span = FAR_Z - NEAR_CLIP_Z;
   const t = 1 - Math.max(0, Math.min(1, (z - NEAR_CLIP_Z) / span));
@@ -895,13 +956,26 @@ export const SoarArcadeOverlay = forwardRef<
     }
   }, [phase, nameFocus]);
 
-  // Smooth hold-to-steer listeners for keyboard & native Android TV remote
+  // Explicitly notify native MainActivity while Soar is mounted so
+  // KEYCODE_DPAD_UP/DOWN/LEFT/RIGHT/CENTER always forward into the WebView.
+  useEffect(() => {
+    try {
+      window.AmbientHomeGuard?.setGameModalActive?.(true);
+    } catch {
+      // Ignore native bridge call errors
+    }
+  }, []);
+
+  // Smooth hold-to-steer listeners for keyboard, native Android TV D-pad & gamepad
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (phaseRef.current !== 'PLAYING') return;
       const dir = mapHorizontalKey(e);
       if (dir === 'left') kbLeftHeldRef.current = true;
       if (dir === 'right') kbRightHeldRef.current = true;
+      if (!e.repeat && (mapUpKey(e) || mapConfirmKey(e))) {
+        triggerHop();
+      }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -923,6 +997,8 @@ export const SoarArcadeOverlay = forwardRef<
       } else if (dir === 'right') {
         hwRightHeldUntilRef.current = until;
         hwLeftHeldUntilRef.current = 0;
+      } else if (dir === 'up') {
+        triggerHop();
       }
     };
 
@@ -954,7 +1030,7 @@ export const SoarArcadeOverlay = forwardRef<
       document.removeEventListener('visibilitychange', onBlurOrHidden);
       clearHoldFlags();
     };
-  }, [clearHoldFlags]);
+  }, [clearHoldFlags, triggerHop]);
 
   // Capped 30fps rAF loop with background pause & watchdog compatibility
   useEffect(() => {
@@ -1014,16 +1090,29 @@ export const SoarArcadeOverlay = forwardRef<
         stageFlashSecRef.current = 1.35;
       }
 
-      // 3. Smooth inertia steering (never binary snapping)
+      // 3. Smooth inertia steering merging keyboard, native D-pad, and right stick (axes[2]/axes[3])
+      const rightStick = readSoarRightStick();
       const leftHeld =
-        kbLeftHeldRef.current || hwLeftHeldUntilRef.current > nowMs;
+        kbLeftHeldRef.current ||
+        hwLeftHeldUntilRef.current > nowMs ||
+        rightStick.x <= -RIGHT_STICK_DEADZONE;
       const rightHeld =
-        kbRightHeldRef.current || hwRightHeldUntilRef.current > nowMs;
+        kbRightHeldRef.current ||
+        hwRightHeldUntilRef.current > nowMs ||
+        rightStick.x >= RIGHT_STICK_DEADZONE;
+
+      if (rightStick.y <= -0.45) {
+        triggerHop();
+      }
 
       if (leftHeld && !rightHeld) {
-        craftVxRef.current -= STEER_ACCEL * dtSec;
+        const strength =
+          rightStick.x <= -RIGHT_STICK_DEADZONE ? Math.min(1, Math.abs(rightStick.x)) : 1;
+        craftVxRef.current -= STEER_ACCEL * Math.max(0.65, strength) * dtSec;
       } else if (rightHeld && !leftHeld) {
-        craftVxRef.current += STEER_ACCEL * dtSec;
+        const strength =
+          rightStick.x >= RIGHT_STICK_DEADZONE ? Math.min(1, Math.abs(rightStick.x)) : 1;
+        craftVxRef.current += STEER_ACCEL * Math.max(0.65, strength) * dtSec;
       } else {
         craftVxRef.current *= Math.max(0, 1 - STEER_DAMPING * dtSec);
         if (Math.abs(craftVxRef.current) < 0.25) {

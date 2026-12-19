@@ -4,6 +4,8 @@ export type GamepadDpadDirection = 'up' | 'down' | 'left' | 'right';
 
 const PRESS_THRESHOLD = 0.55;
 const RELEASE_THRESHOLD = 0.35;
+const RIGHT_STICK_DEADZONE = 0.18;
+const RIGHT_STICK_RELEASE = 0.12;
 const AXIS_SWITCH_HYSTERESIS = 0.15;
 const HAT_NEUTRAL_EPS = 0.12;
 const HAT_DIGITAL_MIN = 0.88;
@@ -12,8 +14,8 @@ const POLL_INTERVAL_MS = 30;
 const INITIAL_REPEAT_DELAY_MS = 260;
 const REPEAT_INTERVAL_MS = 135;
 const EXTERNAL_DPAD_SUPPRESS_MS = 240;
-const DEBUG_LOG_THROTTLE_MS = 150;
-const DEBUG_AXIS_DELTA = 0.15;
+const DEBUG_LOG_THROTTLE_MS = 250;
+const DEBUG_AXIS_DELTA = 0.2;
 
 interface PadAxisTracker {
   neutralSeen: Set<number>;
@@ -161,37 +163,39 @@ const readPovHat9Direction = (
 const readStickDirection = (
   ax: number,
   ay: number,
-  prevDir: GamepadDpadDirection | null
+  prevDir: GamepadDpadDirection | null,
+  pressThreshold: number = PRESS_THRESHOLD,
+  releaseThreshold: number = RELEASE_THRESHOLD
 ): GamepadDpadDirection | null => {
   const absX = Math.abs(ax);
   const absY = Math.abs(ay);
 
-  if (prevDir === 'left' && ax <= -RELEASE_THRESHOLD) {
-    if (absY >= PRESS_THRESHOLD && absY > absX + AXIS_SWITCH_HYSTERESIS) {
+  if (prevDir === 'left' && ax <= -releaseThreshold) {
+    if (absY >= pressThreshold && absY > absX + AXIS_SWITCH_HYSTERESIS) {
       return ay < 0 ? 'up' : 'down';
     }
     return 'left';
   }
-  if (prevDir === 'right' && ax >= RELEASE_THRESHOLD) {
-    if (absY >= PRESS_THRESHOLD && absY > absX + AXIS_SWITCH_HYSTERESIS) {
+  if (prevDir === 'right' && ax >= releaseThreshold) {
+    if (absY >= pressThreshold && absY > absX + AXIS_SWITCH_HYSTERESIS) {
       return ay < 0 ? 'up' : 'down';
     }
     return 'right';
   }
-  if (prevDir === 'up' && ay <= -RELEASE_THRESHOLD) {
-    if (absX >= PRESS_THRESHOLD && absX > absY + AXIS_SWITCH_HYSTERESIS) {
+  if (prevDir === 'up' && ay <= -releaseThreshold) {
+    if (absX >= pressThreshold && absX > absY + AXIS_SWITCH_HYSTERESIS) {
       return ax < 0 ? 'left' : 'right';
     }
     return 'up';
   }
-  if (prevDir === 'down' && ay >= RELEASE_THRESHOLD) {
-    if (absX >= PRESS_THRESHOLD && absX > absY + AXIS_SWITCH_HYSTERESIS) {
+  if (prevDir === 'down' && ay >= releaseThreshold) {
+    if (absX >= pressThreshold && absX > absY + AXIS_SWITCH_HYSTERESIS) {
       return ax < 0 ? 'left' : 'right';
     }
     return 'down';
   }
 
-  if (absX < PRESS_THRESHOLD && absY < PRESS_THRESHOLD) {
+  if (absX < pressThreshold && absY < pressThreshold) {
     return null;
   }
   if (absX >= absY) {
@@ -206,7 +210,9 @@ const readGuardedStickPair = (
   xIndex: number,
   yIndex: number,
   prevDir: GamepadDpadDirection | null,
-  requireNeutralSeen: boolean
+  requireNeutralSeen: boolean,
+  pressThreshold: number = PRESS_THRESHOLD,
+  releaseThreshold: number = RELEASE_THRESHOLD
 ): GamepadDpadDirection | null => {
   const ax = getFiniteAxis(pad, xIndex);
   const ay = getFiniteAxis(pad, yIndex);
@@ -218,7 +224,7 @@ const readGuardedStickPair = (
   if (requireNeutralSeen && (!tracker.neutralSeen.has(xIndex) || !tracker.neutralSeen.has(yIndex))) {
     return null;
   }
-  return readStickDirection(ax, ay, prevDir);
+  return readStickDirection(ax, ay, prevDir, pressThreshold, releaseThreshold);
 };
 
 // Temporary debug logger so exact DualShock 4 axes/buttons can be inspected
@@ -267,6 +273,10 @@ const logGamepadDebugSnapshot = (
       id: pad.id,
       mapping: pad.mapping || '(none)',
       axes: roundedAxes,
+      rightStick: {
+        x: roundedAxes.length > 2 ? roundedAxes[2] : null,
+        y: roundedAxes.length > 3 ? roundedAxes[3] : null,
+      },
       pressedButtons: pressedList,
       buttonCount: pad.buttons.length,
     })}`
@@ -306,12 +316,30 @@ const readPadDirection = (
   const leftStick = readGuardedStickPair(pad, tracker, 0, 1, prevDir, false);
   if (leftStick) return leftStick;
 
-  // 4. Right analog stick (axes[2] / axes[3] and axes[4] / axes[5] if present)
+  // 4. Right analog stick (axes[2] / axes[3] with 0.18 deadzone, plus guarded axes[4] / axes[5])
   //    Non-standard pads require neutral-at-0 observed first so resting -1.0 triggers never misfire.
-  const rightStick23 = readGuardedStickPair(pad, tracker, 2, 3, prevDir, !isStandard);
+  const rightStick23 = readGuardedStickPair(
+    pad,
+    tracker,
+    2,
+    3,
+    prevDir,
+    !isStandard,
+    RIGHT_STICK_DEADZONE,
+    RIGHT_STICK_RELEASE
+  );
   if (rightStick23) return rightStick23;
 
-  const rightStick45 = readGuardedStickPair(pad, tracker, 4, 5, prevDir, true);
+  const rightStick45 = readGuardedStickPair(
+    pad,
+    tracker,
+    4,
+    5,
+    prevDir,
+    true,
+    RIGHT_STICK_DEADZONE,
+    RIGHT_STICK_RELEASE
+  );
   if (rightStick45) return rightStick45;
 
   return null;

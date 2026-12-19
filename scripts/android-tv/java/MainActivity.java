@@ -272,7 +272,7 @@ public class MainActivity extends BridgeActivity {
                 ConsoleMessage.MessageLevel level = consoleMessage.messageLevel();
                 if (level == ConsoleMessage.MessageLevel.ERROR) {
                     if (msgText.contains("Error injecting safe area CSS")) {
-                        Log.w(WEBVIEW_CONSOLE_TAG, "Ignored pre-DOM SystemBars CSS injection notice: " + formatted);
+                        return super.onConsoleMessage(consoleMessage);
                     } else {
                         Log.e(WEBVIEW_CONSOLE_TAG, formatted);
                         if (!reactReady) {
