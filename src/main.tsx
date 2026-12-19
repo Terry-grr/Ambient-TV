@@ -15,6 +15,7 @@ interface AmbientHomeGuardBridge {
   notifyDpadHandled?: () => void;
   notifyUiAlive?: (seq: number) => void;
   setUiActivityActive?: (active: boolean) => void;
+  setGameModalActive?: (active: boolean) => void;
   consumeClearTransientOverlaysFlag?: () => boolean;
   setTextInputPassthrough?: (active: boolean) => void;
   openSystemSettings?: () => void;

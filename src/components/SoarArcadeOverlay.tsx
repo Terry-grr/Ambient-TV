@@ -399,21 +399,8 @@ export const SoarArcadeOverlay = forwardRef<
     const hitFlash = hitSlowSecRef.current > 0;
     const pulse = 0.5 + 0.5 * Math.sin(pulseClockRef.current * 8.5);
 
-    // 2. Minimal distant geometric horizon & pursuit sun-ring silhouette
+    // 2. Moving horizontal ground grid lines (modest count for TV 11 performance)
     ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(141, 233, 248, 0.28)';
-    ctx.beginPath();
-    ctx.moveTo(0, CY);
-    ctx.lineTo(CANVAS_WIDTH, CY);
-    ctx.stroke();
-
-    // Subtle thin geometric beacon arch at horizon
-    ctx.strokeStyle = 'rgba(236, 251, 255, 0.16)';
-    ctx.beginPath();
-    ctx.arc(CX, CY, 34, Math.PI, 0);
-    ctx.stroke();
-
-    // 3. Moving horizontal ground grid lines (modest count for TV 11 performance)
     const zSpan = FAR_Z - NEAR_CLIP_Z;
     const spacing = zSpan / GROUND_GRID_LINES;
     const offset = gridOffsetRef.current % spacing;

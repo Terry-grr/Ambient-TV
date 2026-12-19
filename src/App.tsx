@@ -559,8 +559,12 @@ export default function App() {
         screen === 'apps-drawer' ||
         screen === 'quick-settings'
     );
+    const gameModalActive = Boolean(
+      screen === 'apps-drawer' && snakeArcadeOpen && !modal
+    );
     try {
       window.AmbientHomeGuard?.setUiActivityActive?.(interactive);
+      window.AmbientHomeGuard?.setGameModalActive?.(gameModalActive);
     } catch {
       // Ignore native bridge call errors
     }

@@ -77,6 +77,7 @@ public class MainActivity extends BridgeActivity {
     private volatile boolean activityPaused = false;
     private volatile boolean windowHasFocus = false;
     private volatile boolean jsInteractiveActive = false;
+    private volatile boolean jsGameModalActive = false;
     private volatile boolean freezeProbeInFlight = false;
     private volatile long freezeProbeArmedAtMs = 0L;
     private volatile long freezeProbeSeq = 0L;
@@ -349,6 +350,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setGameModalActive(boolean active) {
+            jsGameModalActive = active;
+        }
+
+        @JavascriptInterface
         public boolean consumeClearTransientOverlaysFlag() {
             return AmbientDiagnosticsLog.consumeClearTransientOverlaysFlag(MainActivity.this);
         }
@@ -519,8 +525,22 @@ public class MainActivity extends BridgeActivity {
         }
 
         // 2. Check left analog stick (AXIS_X / AXIS_Y) with deadzone + hysteresis.
-        float ax = event.getAxisValue(MotionEvent.AXIS_X);
-        float ay = event.getAxisValue(MotionEvent.AXIS_Y);
+        String leftDir = resolveStickAxisDirection(
+            event.getAxisValue(MotionEvent.AXIS_X),
+            event.getAxisValue(MotionEvent.AXIS_Y)
+        );
+        if (leftDir != null) {
+            return leftDir;
+        }
+
+        // 3. Check right analog stick (AXIS_Z / AXIS_RZ on Android DualShock 4).
+        return resolveStickAxisDirection(
+            event.getAxisValue(MotionEvent.AXIS_Z),
+            event.getAxisValue(MotionEvent.AXIS_RZ)
+        );
+    }
+
+    private String resolveStickAxisDirection(float ax, float ay) {
         float absX = Math.abs(ax);
         float absY = Math.abs(ay);
 
@@ -1554,6 +1574,26 @@ public class MainActivity extends BridgeActivity {
         }
         if (isOkKeyCode(event.getKeyCode())) {
             int action = event.getAction();
+            if (jsGameModalActive && reactReady && !jsFallbackActive && !jsTextInputPassthrough && wv != null) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    if (event.getRepeatCount() == 0) {
+                        triggerForegroundFreezeProbe("game_ok_key");
+                        wv.evaluateJavascript(
+                            "window.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));",
+                            null
+                        );
+                    }
+                    return true;
+                }
+                if (action == KeyEvent.ACTION_UP) {
+                    wv.evaluateJavascript(
+                        "window.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));",
+                        null
+                    );
+                    return true;
+                }
+                return true;
+            }
             if (action == KeyEvent.ACTION_DOWN) {
                 if (event.getRepeatCount() == 0) {
                     if (!jsTextInputPassthrough) {

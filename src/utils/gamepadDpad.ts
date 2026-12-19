@@ -12,10 +12,15 @@ const POLL_INTERVAL_MS = 30;
 const INITIAL_REPEAT_DELAY_MS = 260;
 const REPEAT_INTERVAL_MS = 135;
 const EXTERNAL_DPAD_SUPPRESS_MS = 240;
+const DEBUG_LOG_THROTTLE_MS = 150;
+const DEBUG_AXIS_DELTA = 0.15;
 
 interface PadAxisTracker {
   neutralSeen: Set<number>;
   analogSeen: Set<number>;
+  lastDebugAxes: number[];
+  lastDebugButtons: string;
+  lastDebugLogMs: number;
 }
 
 const isArrowKeyboardEvent = (e: KeyboardEvent): boolean =>
@@ -106,7 +111,7 @@ const readHatPairDirection = (
   observeHatCandidateAxis(tracker, xIndex, hx);
   observeHatCandidateAxis(tracker, yIndex, hy);
 
-  // Guard against analog triggers (L2/R2) resting at -1.0 or analog sticks
+  // Guard against analog triggers (L2/R2) resting at -1.0
   if (!tracker.neutralSeen.has(xIndex) || !tracker.neutralSeen.has(yIndex)) {
     return null;
   }
@@ -153,52 +158,11 @@ const readPovHat9Direction = (
   return null;
 };
 
-const readPadDirection = (
-  pad: Gamepad,
-  tracker: PadAxisTracker,
+const readStickDirection = (
+  ax: number,
+  ay: number,
   prevDir: GamepadDpadDirection | null
 ): GamepadDpadDirection | null => {
-  // 1. D-pad input: handle standard buttons AND non-standard DualShock 4 hat-switch mappings
-  if (pad.mapping === 'standard') {
-    const stdDpad = resolveFourWay(
-      isButtonPressed(pad, 12),
-      isButtonPressed(pad, 13),
-      isButtonPressed(pad, 14),
-      isButtonPressed(pad, 15),
-      prevDir
-    );
-    if (stdDpad) return stdDpad;
-  } else {
-    // Non-standard Android TV WebView / Linux / Windows DualShock 4 mappings:
-    // a) Dual hat-switch pair on axes[6]/axes[7] (AXIS_HAT_X / AXIS_HAT_Y)
-    const hat67 = readHatPairDirection(pad, tracker, 6, 7, prevDir, false);
-    if (hat67) return hat67;
-
-    // b) Dual hat-switch pair on axes[4]/axes[5] (strictly guarded against triggers/right stick)
-    const hat45 = readHatPairDirection(pad, tracker, 4, 5, prevDir, true);
-    if (hat45) return hat45;
-
-    // c) Single 8-way POV hat-switch axis on axes[9]
-    const hat9 = readPovHat9Direction(pad, prevDir);
-    if (hat9) return hat9;
-
-    // d) Fallback to buttons[12..15] only when the pad exposes 16+ buttons
-    //    (avoids misreading PS/Touchpad on 14-button raw DualShock 4 layouts)
-    if (pad.buttons.length >= 16) {
-      const btnDpad = resolveFourWay(
-        isButtonPressed(pad, 12),
-        isButtonPressed(pad, 13),
-        isButtonPressed(pad, 14),
-        isButtonPressed(pad, 15),
-        prevDir
-      );
-      if (btnDpad) return btnDpad;
-    }
-  }
-
-  // 2. Left analog stick (axes[0] = horizontal, axes[1] = vertical)
-  const ax = getFiniteAxis(pad, 0) ?? 0;
-  const ay = getFiniteAxis(pad, 1) ?? 0;
   const absX = Math.abs(ax);
   const absY = Math.abs(ay);
 
@@ -230,11 +194,127 @@ const readPadDirection = (
   if (absX < PRESS_THRESHOLD && absY < PRESS_THRESHOLD) {
     return null;
   }
-
   if (absX >= absY) {
     return ax < 0 ? 'left' : 'right';
   }
   return ay < 0 ? 'up' : 'down';
+};
+
+const readGuardedStickPair = (
+  pad: Gamepad,
+  tracker: PadAxisTracker,
+  xIndex: number,
+  yIndex: number,
+  prevDir: GamepadDpadDirection | null,
+  requireNeutralSeen: boolean
+): GamepadDpadDirection | null => {
+  const ax = getFiniteAxis(pad, xIndex);
+  const ay = getFiniteAxis(pad, yIndex);
+  if (ax === null || ay === null) return null;
+
+  observeHatCandidateAxis(tracker, xIndex, ax);
+  observeHatCandidateAxis(tracker, yIndex, ay);
+
+  if (requireNeutralSeen && (!tracker.neutralSeen.has(xIndex) || !tracker.neutralSeen.has(yIndex))) {
+    return null;
+  }
+  return readStickDirection(ax, ay, prevDir);
+};
+
+// Temporary debug logger so exact DualShock 4 axes/buttons can be inspected
+// in Chrome DevTools or Android TV logcat (tag: AmbientTVWebView).
+const logGamepadDebugSnapshot = (
+  pad: Gamepad,
+  tracker: PadAxisTracker,
+  nowMs: number,
+  force: boolean
+) => {
+  const roundedAxes = pad.axes.map((v) =>
+    typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(3)) : 0
+  );
+  const pressedList = pad.buttons
+    .map((b, i) =>
+      b && (b.pressed || b.value > 0.1) ? `${i}:${Number(b.value.toFixed(2))}` : null
+    )
+    .filter((entry): entry is string => entry !== null);
+  const buttonsKey = pressedList.join(',');
+
+  let axesChanged = roundedAxes.length !== tracker.lastDebugAxes.length;
+  if (!axesChanged) {
+    for (let i = 0; i < roundedAxes.length; i++) {
+      if (Math.abs(roundedAxes[i] - tracker.lastDebugAxes[i]) >= DEBUG_AXIS_DELTA) {
+        axesChanged = true;
+        break;
+      }
+    }
+  }
+  const buttonsChanged = buttonsKey !== tracker.lastDebugButtons;
+
+  if (!force && !axesChanged && !buttonsChanged) {
+    return;
+  }
+  if (!force && nowMs - tracker.lastDebugLogMs < DEBUG_LOG_THROTTLE_MS) {
+    return;
+  }
+
+  tracker.lastDebugAxes = roundedAxes;
+  tracker.lastDebugButtons = buttonsKey;
+  tracker.lastDebugLogMs = nowMs;
+
+  console.log(
+    `[GamepadDebug] ${JSON.stringify({
+      idx: pad.index,
+      id: pad.id,
+      mapping: pad.mapping || '(none)',
+      axes: roundedAxes,
+      pressedButtons: pressedList,
+      buttonCount: pad.buttons.length,
+    })}`
+  );
+};
+
+const readPadDirection = (
+  pad: Gamepad,
+  tracker: PadAxisTracker,
+  prevDir: GamepadDpadDirection | null
+): GamepadDpadDirection | null => {
+  const isStandard = pad.mapping === 'standard';
+
+  // 1. D-pad buttons (12-15) — read on standard pads, or on non-standard pads with 16+ buttons
+  if (isStandard || pad.buttons.length >= 16) {
+    const btnDpad = resolveFourWay(
+      isButtonPressed(pad, 12),
+      isButtonPressed(pad, 13),
+      isButtonPressed(pad, 14),
+      isButtonPressed(pad, 15),
+      prevDir
+    );
+    if (btnDpad) return btnDpad;
+  }
+
+  // 2. D-pad HAT axes (check even on standard pads in case Chromium maps DS4 HAT separately)
+  const hat67 = readHatPairDirection(pad, tracker, 6, 7, prevDir, false);
+  if (hat67) return hat67;
+
+  const hat45 = readHatPairDirection(pad, tracker, 4, 5, prevDir, true);
+  if (hat45) return hat45;
+
+  const hat9 = readPovHat9Direction(pad, prevDir);
+  if (hat9) return hat9;
+
+  // 3. Left analog stick (axes[0] / axes[1])
+  const leftStick = readGuardedStickPair(pad, tracker, 0, 1, prevDir, false);
+  if (leftStick) return leftStick;
+
+  // 4. Right analog stick (axes[2] / axes[3] and axes[4] / axes[5] if present)
+  //    Non-standard pads require neutral-at-0 observed first so resting -1.0 triggers never misfire.
+  const rightStick23 = readGuardedStickPair(pad, tracker, 2, 3, prevDir, !isStandard);
+  if (rightStick23) return rightStick23;
+
+  const rightStick45 = readGuardedStickPair(pad, tracker, 4, 5, prevDir, true);
+  if (rightStick45) return rightStick45;
+
+  return null;
 };
 
 const safeGetGamepads = (): (Gamepad | null)[] => {
@@ -261,12 +341,12 @@ const hasConnectedGamepad = (): boolean => {
 /**
  * Listens to paired gamepads (e.g. PS4 DualShock 4) via the HTML5 Gamepad API
  * and emits the same `tv-hardware-dpad` / `tv-hardware-dpad-up` events as the
- * remote D-pad for both D-pad buttons (standard and non-standard hat-switch
- * mappings) and left analog stick directions.
+ * remote D-pad for D-pad buttons (12-15), HAT axes (axes[6/7], digital
+ * axes[4/5], 8-way axes[9]), left stick (axes[0/1]), and right stick
+ * (axes[2/3] and axes[4/5]).
  *
- * Automatically deduplicates against native Android TV D-pad and keyboard
- * arrow events so a single press never fires twice, and stops polling when no
- * gamepad is connected or the document is hidden.
+ * Also hides the mouse cursor and ignores trusted mouse/trackpad events on
+ * Android TV or while a controller is connected.
  */
 export function startGamepadDpadListener(): () => void {
   let rafId: number | null = null;
@@ -283,7 +363,13 @@ export function startGamepadDpadListener(): () => void {
   const getTracker = (padIndex: number): PadAxisTracker => {
     let t = trackers.get(padIndex);
     if (!t) {
-      t = { neutralSeen: new Set<number>(), analogSeen: new Set<number>() };
+      t = {
+        neutralSeen: new Set<number>(),
+        analogSeen: new Set<number>(),
+        lastDebugAxes: [],
+        lastDebugButtons: '',
+        lastDebugLogMs: 0,
+      };
       trackers.set(padIndex, t);
     }
     return t;
@@ -348,7 +434,11 @@ export function startGamepadDpadListener(): () => void {
         const currentPad = pads[activePadIndex];
         if (currentPad && currentPad.connected) {
           connectedCount += 1;
-          nextDir = readPadDirection(currentPad, getTracker(currentPad.index), activeDir);
+          const tracker = getTracker(currentPad.index);
+          if (currentPad.index === 0) {
+            logGamepadDebugSnapshot(currentPad, tracker, nowMs, false);
+          }
+          nextDir = readPadDirection(currentPad, tracker, activeDir);
           if (nextDir !== null) {
             nextPadIndex = activePadIndex;
           }
@@ -358,9 +448,13 @@ export function startGamepadDpadListener(): () => void {
       for (let i = 0; i < pads.length; i++) {
         const pad = pads[i];
         if (!pad || !pad.connected) continue;
-        if (i !== activePadIndex) connectedCount += 1;
         if (i !== activePadIndex) {
-          const d = readPadDirection(pad, getTracker(pad.index), null);
+          connectedCount += 1;
+          const tracker = getTracker(pad.index);
+          if (pad.index === 0) {
+            logGamepadDebugSnapshot(pad, tracker, nowMs, false);
+          }
+          const d = readPadDirection(pad, tracker, null);
           if (nextDir === null && d !== null) {
             nextDir = d;
             nextPadIndex = i;
@@ -442,6 +536,10 @@ export function startGamepadDpadListener(): () => void {
 
   const onGamepadConnected = (e: GamepadEvent) => {
     trackers.delete(e.gamepad.index);
+    const tracker = getTracker(e.gamepad.index);
+    if (e.gamepad.index === 0) {
+      logGamepadDebugSnapshot(e.gamepad, tracker, performance.now(), true);
+    }
     syncCursorSuppression();
     ensureLoopRunning();
   };
