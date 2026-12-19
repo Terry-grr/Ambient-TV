@@ -96,12 +96,12 @@ const HURDLE_CLEAR_Y = 9.5;
 const STAGE_DURATION_SEC = 30;
 const CLEAN_STAGE_THREAT_FILL = 92; // reaches ~92% at 30s if clean -> clears right before 100%
 const BASE_FORWARD_SPEED = 56;
-const SPEED_PER_STAGE = 9.5;
-const MAX_FORWARD_SPEED = 128;
+const SPEED_PER_STAGE = 14;
+const MAX_FORWARD_SPEED = 168;
 const HIT_SLOW_MULT = 0.55;
 const HIT_SLOW_DURATION_SEC = 0.65;
 const HIT_INVULN_SEC = 0.78;
-const HIT_THREAT_PENALTY = 16;
+const HIT_THREAT_PENALTY = 28;
 const PICKUP_THREAT_RELIEF = 7;
 
 // Scoring: stagesCleared * 100 + distanceFlown + pickupsCollected * 25
@@ -1071,7 +1071,7 @@ export const SoarArcadeOverlay = forwardRef<
       }
 
       // 5. Spawn pooled obstacles & diamond pickups
-      const spawnInterval = Math.max(0.48, 1.05 - (stageRef.current - 1) * 0.08);
+      const spawnInterval = Math.max(0.40, 1.02 - (stageRef.current - 1) * 0.095);
       spawnTimerRef.current -= dtSec;
       if (spawnTimerRef.current <= 0) {
         spawnObstacle(FAR_Z);
