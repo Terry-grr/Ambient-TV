@@ -82,12 +82,21 @@ export const ArcadeOverlay = forwardRef<
   const emojiMatchRef = useRef<EmojiMatchHandle | null>(null);
   const makeTenRef = useRef<MakeTenHandle | null>(null);
   const memoryMatchRef = useRef<MemoryMatchHandle | null>(null);
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const activeGameRef = useRef<ArcadeGameId | null>(activeGame);
   activeGameRef.current = activeGame;
   const focusedRowRef = useRef<number>(focusedRow);
   focusedRowRef.current = focusedRow;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!isOpen || activeGame !== null) return;
+    const el = rowRefs.current[focusedRow];
+    if (el) {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [isOpen, activeGame, focusedRow]);
 
   const refreshRecords = useCallback(() => {
     setRecords({
@@ -267,7 +276,7 @@ export const ArcadeOverlay = forwardRef<
           ? 'Memory Match mini-game'
           : 'Arcade'
       }
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xl sm:p-8"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/55 p-3 backdrop-blur-xl sm:p-5"
       onClick={(e) => {
         if (
           e.target === e.currentTarget &&
@@ -330,21 +339,21 @@ export const ArcadeOverlay = forwardRef<
           }
         />
       ) : (
-        <div className="tv-surface flex w-full max-w-[600px] flex-col gap-5 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-6 text-white shadow-2xl backdrop-blur-2xl sm:p-7">
-          <h2 className="font-display text-2xl font-light tracking-tight text-white sm:text-3xl">
+        <div className="tv-surface flex max-h-[90vh] w-full max-w-[600px] flex-col gap-3 rounded-3xl border border-white/15 bg-[#0A0D13]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:gap-4 sm:p-6">
+          <h2 className="shrink-0 font-display text-2xl font-light tracking-tight text-white sm:text-3xl">
             Arcade
           </h2>
 
-          {/* Table: Game button | High Score | Player */}
-          <div className="overflow-x-auto">
+          {/* Scrollable Table: Game button | High Score | Player */}
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
             <table className="w-full table-fixed border-collapse text-left">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-[#0A0D13]">
                 <tr className="border-b border-white/15 text-xs font-medium tracking-wide text-white/55 uppercase">
-                  <th className="w-[46%] pb-2.5 pr-4 font-medium">Game</th>
-                  <th className="w-[24%] pb-2.5 pr-4 text-right font-medium">
+                  <th className="w-[46%] pb-2 pr-4 font-medium">Game</th>
+                  <th className="w-[24%] pb-2 pr-4 text-right font-medium">
                     High Score
                   </th>
-                  <th className="w-[30%] pb-2.5 text-left font-medium">
+                  <th className="w-[30%] pb-2 text-left font-medium">
                     Player
                   </th>
                 </tr>
@@ -357,13 +366,16 @@ export const ArcadeOverlay = forwardRef<
                     rec.leaderboard.length > 0 || rec.highScore > 0;
                   return (
                     <tr key={game.id}>
-                      <td className="py-3 pr-4 align-middle">
+                      <td className="py-2 pr-4 align-middle">
                         <button
+                          ref={(el) => {
+                            rowRefs.current[idx] = el;
+                          }}
                           type="button"
                           tabIndex={-1}
                           onFocus={() => setFocusedRow(idx)}
                           onClick={() => setActiveGame(game.id)}
-                          className={`min-h-[48px] w-full max-w-[200px] rounded-xl border px-5 text-left text-sm font-medium transition-colors sm:text-base ${
+                          className={`min-h-[44px] w-full max-w-[200px] rounded-xl border px-4 text-left text-sm font-medium transition-colors sm:text-base ${
                             isFocused
                               ? 'border-white/90 bg-white/20 text-white'
                               : 'border-white/18 bg-white/8 text-white/85 hover:bg-white/15'
@@ -372,10 +384,10 @@ export const ArcadeOverlay = forwardRef<
                           {game.title}
                         </button>
                       </td>
-                      <td className="py-3 pr-4 text-right align-middle text-sm font-medium text-white tabular-nums sm:text-base">
+                      <td className="py-2 pr-4 text-right align-middle text-sm font-medium text-white tabular-nums sm:text-base">
                         {hasScore ? rec.highScore : '—'}
                       </td>
-                      <td className="truncate py-3 align-middle text-sm text-white/70 sm:text-base">
+                      <td className="truncate py-2 align-middle text-sm text-white/70 sm:text-base">
                         {hasScore ? rec.highScoreName || 'Player' : '—'}
                       </td>
                     </tr>
@@ -385,8 +397,11 @@ export const ArcadeOverlay = forwardRef<
             </table>
           </div>
 
-          <div className="flex justify-start border-t border-white/12 pt-4">
+          <div className="flex shrink-0 justify-start border-t border-white/12 pt-3">
             <button
+              ref={(el) => {
+                rowRefs.current[ARCADE_GAMES.length] = el;
+              }}
               type="button"
               tabIndex={-1}
               onFocus={() => setFocusedRow(ARCADE_GAMES.length)}

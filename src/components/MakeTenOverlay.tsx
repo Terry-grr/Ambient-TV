@@ -812,13 +812,13 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     const isCelebrate = phase === 'CELEBRATE';
 
     return (
-      <div className="tv-surface flex w-full max-w-[700px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-5 text-white shadow-2xl sm:p-6">
+      <div className="tv-surface flex max-h-[94vh] w-full max-w-[700px] flex-col gap-2.5 overflow-y-auto rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-4 text-white shadow-2xl sm:gap-3 sm:p-5">
         {/* Compact Header */}
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h2 className="font-display text-2xl font-light tracking-tight text-white sm:text-3xl">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <h2 className="font-display text-xl font-light tracking-tight text-white sm:text-2xl">
             Make 10
           </h2>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm tabular-nums sm:text-base">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums sm:text-sm">
             <div
               aria-label={`${lives} of ${INITIAL_LIVES} lives remaining`}
               className="flex items-center gap-1"
@@ -1151,11 +1151,11 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
             </div>
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
-            {/* Target + Running Total + Counting Dots */}
+          <div className="flex flex-col gap-2.5 sm:gap-3">
+            {/* Target + Equation + Total + Counting Dots */}
             <div
               key={isOvershoot ? `shake-${shakeKey}` : `bar-${round}`}
-              className={`relative flex flex-col gap-3 rounded-2xl border px-5 py-4 transition-colors ${
+              className={`relative flex flex-col gap-2 rounded-2xl border px-4 py-2.5 transition-colors sm:py-3 ${
                 isCelebrate
                   ? 'border-emerald-300/70 bg-emerald-500/15'
                   : isOvershoot
@@ -1179,22 +1179,46 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-baseline gap-2.5 tabular-nums">
-                  <span className="text-sm font-medium text-white/60 sm:text-base">
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap sm:gap-3">
+                <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
+                  <span className="text-xs font-medium text-white/60 sm:text-sm">
                     Target
                   </span>
-                  <span className="font-display text-4xl font-semibold text-amber-300 sm:text-5xl">
+                  <span className="font-display text-3xl font-semibold text-amber-300 sm:text-4xl">
                     {target}
                   </span>
                 </div>
 
-                <div className="flex items-baseline gap-2.5 tabular-nums">
-                  <span className="text-sm font-medium text-white/60 sm:text-base">
+                {/* Live equation built as tiles are pressed */}
+                <div
+                  aria-live="polite"
+                  className="flex min-h-[34px] min-w-[140px] flex-1 items-center justify-center rounded-xl bg-white/[0.04] px-3 py-0.5 text-center tabular-nums"
+                >
+                  {equationText ? (
+                    <p
+                      className={`font-display text-lg font-semibold tracking-wide sm:text-2xl ${
+                        isCelebrate
+                          ? 'animate-maketen-pop text-emerald-300'
+                          : isOvershoot
+                          ? 'text-rose-300'
+                          : 'text-white'
+                      }`}
+                    >
+                      {equationText}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-white/45 sm:text-sm">
+                      Pick tiles to make {target}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
+                  <span className="text-xs font-medium text-white/60 sm:text-sm">
                     Total
                   </span>
                   <span
-                    className={`font-display text-4xl font-semibold sm:text-5xl ${
+                    className={`font-display text-3xl font-semibold sm:text-4xl ${
                       isCelebrate
                         ? 'animate-maketen-pop text-emerald-300'
                         : isOvershoot
@@ -1207,43 +1231,19 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 </div>
               </div>
 
-              {/* Live equation built as tiles are pressed */}
-              <div
-                aria-live="polite"
-                className="flex min-h-[36px] items-center justify-center rounded-xl bg-white/[0.04] px-3 py-1 text-center tabular-nums"
-              >
-                {equationText ? (
-                  <p
-                    className={`font-display text-2xl font-semibold tracking-wide sm:text-3xl ${
-                      isCelebrate
-                        ? 'animate-maketen-pop text-emerald-300'
-                        : isOvershoot
-                        ? 'text-rose-300'
-                        : 'text-white'
-                    }`}
-                  >
-                    {equationText}
-                  </p>
-                ) : (
-                  <p className="text-sm text-white/45 sm:text-base">
-                    Pick tiles to make {target}
-                  </p>
-                )}
-              </div>
-
               {/* Friendly counting dots grouped in 5s */}
               <div
                 aria-label={`${safeTotal} of ${target} dots`}
-                className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1"
+                className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5"
               >
                 {dotGroups.map((group, gIdx) => (
-                  <div key={gIdx} className="flex items-center gap-1.5">
+                  <div key={gIdx} className="flex items-center gap-1">
                     {group.map((dotIdx) => {
                       const filled = dotIdx < safeTotal;
                       return (
                         <span
                           key={dotIdx}
-                          className={`h-4 w-4 rounded-full border transition-colors sm:h-5 sm:w-5 ${
+                          className={`h-3.5 w-3.5 rounded-full border transition-colors sm:h-4 sm:w-4 ${
                             isOvershoot
                               ? 'border-rose-300/80 bg-rose-400/70'
                               : filled
@@ -1258,25 +1258,23 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               </div>
 
               {/* Gentle status line */}
-              <div className="min-h-[24px] text-center">
-                {feedback && (
-                  <p
-                    className={`text-base font-medium sm:text-lg ${
-                      isCelebrate
-                        ? 'animate-maketen-pop text-emerald-200'
-                        : isOvershoot
-                        ? 'text-rose-200'
-                        : 'text-amber-200'
-                    }`}
-                  >
-                    {feedback}
-                  </p>
-                )}
-              </div>
+              {feedback && (
+                <p
+                  className={`text-center text-sm font-medium sm:text-base ${
+                    isCelebrate
+                      ? 'animate-maketen-pop text-emerald-200'
+                      : isOvershoot
+                      ? 'text-rose-200'
+                      : 'text-amber-200'
+                  }`}
+                >
+                  {feedback}
+                </p>
+              )}
             </div>
 
             {/* Large 2x3 Number Tile Grid */}
-            <div className="grid grid-cols-3 gap-3 sm:gap-4">
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
               {tiles.map((tile, idx) => {
                 const isPicked = pickedSet.has(tile.id);
                 const isFocused = phase === 'PLAYING' && playFocus === idx;
@@ -1293,7 +1291,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                       setPlayFocus(idx);
                       pickTile(idx);
                     }}
-                    className={`relative flex min-h-[96px] items-center justify-center rounded-2xl border-2 text-4xl font-semibold tabular-nums transition-transform focus:outline-none sm:min-h-[112px] sm:text-5xl ${
+                    className={`relative flex min-h-[72px] items-center justify-center rounded-2xl border-2 text-3xl font-semibold tabular-nums transition-transform focus:outline-none sm:min-h-[84px] sm:text-4xl ${
                       isPicked
                         ? 'border-white/10 bg-white/[0.03] text-white/25'
                         : isNegative
@@ -1309,7 +1307,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                     {isPicked && (
                       <span
                         aria-hidden="true"
-                        className="absolute right-2.5 top-2 text-sm font-semibold text-emerald-300/75"
+                        className="absolute right-2.5 top-1.5 text-sm font-semibold text-emerald-300/75"
                       >
                         ✓
                       </span>
@@ -1320,12 +1318,12 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
             </div>
 
             {/* Navigable Reset & Exit buttons (Back button intentionally disabled inside game) */}
-            <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="flex shrink-0 items-center justify-between gap-3">
               <button
                 type="button"
                 tabIndex={-1}
                 onClick={resetCurrentRound}
-                className={`min-h-[48px] min-w-[130px] rounded-xl border px-5 text-base font-medium transition-transform focus:outline-none ${
+                className={`min-h-[42px] min-w-[120px] rounded-xl border px-5 text-sm font-medium transition-transform focus:outline-none sm:min-h-[44px] sm:text-base ${
                   phase === 'PLAYING' && playFocus === 6
                     ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/75'
                     : 'border-white/18 bg-white/8 text-white/85'
@@ -1338,7 +1336,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 type="button"
                 tabIndex={-1}
                 onClick={exitGame}
-                className={`min-h-[48px] min-w-[130px] rounded-xl border px-5 text-base font-medium transition-transform focus:outline-none ${
+                className={`min-h-[42px] min-w-[120px] rounded-xl border px-5 text-sm font-medium transition-transform focus:outline-none sm:min-h-[44px] sm:text-base ${
                   phase === 'PLAYING' && playFocus === 7
                     ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/75'
                     : 'border-white/18 bg-white/8 text-white/85'
