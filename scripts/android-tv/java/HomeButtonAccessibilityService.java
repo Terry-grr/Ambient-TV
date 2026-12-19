@@ -71,7 +71,22 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         "com.android.systemui",
         "com.android.settings",
         "com.android.tv.settings",
+        "com.android.bluetooth",
+        "com.google.android.bluetooth",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
         "com.google.android.tungsten.setupwraith",
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller"
+    ));
+
+    private static final Set<String> SENSITIVE_SYSTEM_PACKAGES = new HashSet<>(Arrays.asList(
+        "com.android.settings",
+        "com.android.tv.settings",
+        "com.android.bluetooth",
+        "com.google.android.bluetooth",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
         "com.google.android.packageinstaller",
         "com.android.packageinstaller"
     ));
@@ -131,6 +146,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private volatile long lastWakeDiagLogAtMs = 0L;
     private volatile String lastForegroundPackage = "";
     private volatile boolean lastRedirectWasFromAmbientForeground = false;
+    private volatile boolean keyFilterSuspendedForSystemDialog = false;
     private boolean consumedLastHomeDown = false;
     private boolean screenReceiverRegistered = false;
 
@@ -630,6 +646,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 lastRedirectWasFromAmbientForeground = false;
                 wakeUserOpenedOtherApp = false;
                 wakeConfirmedAmbientOnce = false;
+                setKeyFilterSuspended(false, "screen_off");
                 stopWakeSequence(true, "screen_off");
                 return;
             }
@@ -749,9 +766,78 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     return;
                 }
                 instance.wakeConfirmedAmbientOnce = true;
+                instance.setKeyFilterSuspended(false, "ambient_focus");
                 instance.dismissWakeCover(false, "window_ready");
             });
         }
+    }
+
+    public static void notifySystemDialogOpened(String reason) {
+        final HomeButtonAccessibilityService instance = activeInstance;
+        if (instance == null) {
+            return;
+        }
+        instance.wakeHandler.post(() -> instance.setKeyFilterSuspended(true, reason != null ? reason : "system_dialog"));
+    }
+
+    private void setKeyFilterSuspended(boolean suspend, String reason) {
+        if (!serviceConnected) {
+            keyFilterSuspendedForSystemDialog = false;
+            return;
+        }
+        try {
+            AccessibilityServiceInfo info = getServiceInfo();
+            if (info == null) {
+                return;
+            }
+            boolean currentlyFiltered = (info.flags & AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS) != 0;
+            boolean shouldFilter = !suspend;
+            if (currentlyFiltered != shouldFilter) {
+                if (shouldFilter) {
+                    info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+                } else {
+                    info.flags &= ~AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+                }
+                setServiceInfo(info);
+                Log.i(
+                    LOG_TAG,
+                    (suspend ? "Suspended" : "Restored")
+                        + " Home key filter ("
+                        + reason
+                        + ")."
+                );
+            }
+            keyFilterSuspendedForSystemDialog = suspend;
+            if (suspend) {
+                stopWakeSequence(true, "system_dialog_" + reason);
+            }
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Failed to update key filter state (" + reason + ")", ex);
+        }
+    }
+
+    private boolean isSensitiveSystemConfirmationWindow(String pkg, CharSequence classNameCs) {
+        if (pkg == null) return false;
+        String lowerPkg = pkg.toLowerCase(Locale.ROOT);
+        if (SENSITIVE_SYSTEM_PACKAGES.contains(lowerPkg)
+            || lowerPkg.contains("bluetooth")
+            || lowerPkg.contains("permissioncontroller")
+            || lowerPkg.contains("packageinstaller")) {
+            return true;
+        }
+        if (classNameCs == null) return false;
+        String lowerCls = classNameCs.toString().toLowerCase(Locale.ROOT);
+        if (lowerCls.contains("bluetooth")
+            || lowerCls.contains("pairing")
+            || lowerCls.contains("pairdialog")
+            || lowerCls.contains("grantpermission")
+            || lowerCls.contains("packageinstaller")
+            || lowerCls.contains("installconfirm")
+            || lowerCls.contains("accessibility")) {
+            return true;
+        }
+        return (lowerPkg.equals("android") || lowerPkg.contains("systemui"))
+            && (lowerCls.contains("pair") || lowerCls.contains("permission"));
     }
 
     private static int readDeviceBootCount(Context ctx) {
@@ -1243,6 +1329,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         super.onServiceConnected();
         activeInstance = this;
         serviceConnected = true;
+        keyFilterSuspendedForSystemDialog = false;
         AccessibilityServiceInfo info = getServiceInfo();
         if (info != null) {
             info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -1397,10 +1484,20 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
 
         long now = SystemClock.uptimeMillis();
+        if (isSensitiveSystemConfirmationWindow(pkg, event.getClassName())) {
+            setKeyFilterSuspended(true, pkg);
+            return;
+        }
         if (!IGNORED_SYSTEM_PACKAGES.contains(pkg) && !pkg.contains("inputmethod")) {
             lastForegroundPackage = pkg;
+            if (keyFilterSuspendedForSystemDialog) {
+                setKeyFilterSuspended(false, "left_to:" + pkg);
+            }
         }
         if (pkg.equals(getPackageName())) {
+            if (keyFilterSuspendedForSystemDialog) {
+                setKeyFilterSuspended(false, "ambient_window");
+            }
             if (stockBypassActive && (now - stockBypassActivatedAtMs) > STOCK_BYPASS_CLEAR_GRACE_MS) {
                 stockBypassActive = false;
             }

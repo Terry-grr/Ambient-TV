@@ -25,6 +25,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -696,9 +697,41 @@ public class MainActivity extends BridgeActivity {
         final WebView wv = getBridge().getWebView();
         wv.setFocusable(true);
         wv.setFocusableInTouchMode(true);
+        hideNativeMousePointer(wv);
+        if (rootHost != null) {
+            hideNativeMousePointer(rootHost);
+        }
         if (!wv.hasFocus()) {
             wv.requestFocus();
         }
+    }
+
+    private void hideNativeMousePointer(View view) {
+        if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        try {
+            view.setPointerIcon(PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL));
+        } catch (Throwable ignored) {
+            // Best-effort cursor hiding on Android TV
+        }
+    }
+
+    private boolean isIgnoredTrackpadOrMouseEvent(MotionEvent event) {
+        if (event == null) return false;
+        int source = event.getSource();
+        if ((source & InputDevice.SOURCE_TOUCHSCREEN) == InputDevice.SOURCE_TOUCHSCREEN) {
+            return false;
+        }
+        if ((source & InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+            || (source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+            || (source & InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE) {
+            return true;
+        }
+        if (event.getPointerCount() > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
+            return true;
+        }
+        return false;
     }
 
     private void revealWebViewAndDismissSplash(boolean notifyVisibleEvent) {
@@ -1598,7 +1631,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (isIgnoredTrackpadOrMouseEvent(event)) {
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (isIgnoredTrackpadOrMouseEvent(event)) {
+            return true;
+        }
         if (event == null || !isGamepadMotionEvent(event)) {
             return super.dispatchGenericMotionEvent(event);
         }

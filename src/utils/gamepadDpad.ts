@@ -1,12 +1,22 @@
+import { isNativeAndroidPlatform } from '../services/nativeApps';
+
 export type GamepadDpadDirection = 'up' | 'down' | 'left' | 'right';
 
 const PRESS_THRESHOLD = 0.55;
 const RELEASE_THRESHOLD = 0.35;
 const AXIS_SWITCH_HYSTERESIS = 0.15;
+const HAT_NEUTRAL_EPS = 0.12;
+const HAT_DIGITAL_MIN = 0.88;
+const HAT_STEP_TOLERANCE = 0.08;
 const POLL_INTERVAL_MS = 30;
 const INITIAL_REPEAT_DELAY_MS = 260;
 const REPEAT_INTERVAL_MS = 135;
 const EXTERNAL_DPAD_SUPPRESS_MS = 240;
+
+interface PadAxisTracker {
+  neutralSeen: Set<number>;
+  analogSeen: Set<number>;
+}
 
 const isArrowKeyboardEvent = (e: KeyboardEvent): boolean =>
   e.key === 'ArrowUp' ||
@@ -40,16 +50,19 @@ const isButtonPressed = (pad: Gamepad, index: number): boolean => {
   return btn.pressed || btn.value >= PRESS_THRESHOLD;
 };
 
-const readPadDirection = (
-  pad: Gamepad,
+const getFiniteAxis = (pad: Gamepad, index: number): number | null => {
+  if (index >= pad.axes.length) return null;
+  const v = pad.axes[index];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+};
+
+const resolveFourWay = (
+  up: boolean,
+  down: boolean,
+  left: boolean,
+  right: boolean,
   prevDir: GamepadDpadDirection | null
 ): GamepadDpadDirection | null => {
-  // 1. Standard D-pad buttons (PS4 DualShock 4 / DualSense / Xbox / W3C standard)
-  const up = isButtonPressed(pad, 12);
-  const down = isButtonPressed(pad, 13);
-  const left = isButtonPressed(pad, 14);
-  const right = isButtonPressed(pad, 15);
-
   if (up && !down && !left && !right) return 'up';
   if (down && !up && !left && !right) return 'down';
   if (left && !right && !up && !down) return 'left';
@@ -64,10 +77,128 @@ const readPadDirection = (
     if (left) return 'left';
     return 'right';
   }
+  return null;
+};
+
+const observeHatCandidateAxis = (tracker: PadAxisTracker, axisIndex: number, value: number) => {
+  const absV = Math.abs(value);
+  if (absV <= HAT_NEUTRAL_EPS) {
+    tracker.neutralSeen.add(axisIndex);
+  } else if (absV > HAT_NEUTRAL_EPS && absV < HAT_DIGITAL_MIN) {
+    // Triggers and analog sticks emit continuous intermediate values;
+    // digital hat switches snap directly between -1, 0, and +1.
+    tracker.analogSeen.add(axisIndex);
+  }
+};
+
+const readHatPairDirection = (
+  pad: Gamepad,
+  tracker: PadAxisTracker,
+  xIndex: number,
+  yIndex: number,
+  prevDir: GamepadDpadDirection | null,
+  requireDigital: boolean
+): GamepadDpadDirection | null => {
+  const hx = getFiniteAxis(pad, xIndex);
+  const hy = getFiniteAxis(pad, yIndex);
+  if (hx === null || hy === null) return null;
+
+  observeHatCandidateAxis(tracker, xIndex, hx);
+  observeHatCandidateAxis(tracker, yIndex, hy);
+
+  // Guard against analog triggers (L2/R2) resting at -1.0 or analog sticks
+  if (!tracker.neutralSeen.has(xIndex) || !tracker.neutralSeen.has(yIndex)) {
+    return null;
+  }
+  if (requireDigital && (tracker.analogSeen.has(xIndex) || tracker.analogSeen.has(yIndex))) {
+    return null;
+  }
+
+  const threshold = requireDigital ? HAT_DIGITAL_MIN : PRESS_THRESHOLD;
+  return resolveFourWay(
+    hy <= -threshold,
+    hy >= threshold,
+    hx <= -threshold,
+    hx >= threshold,
+    prevDir
+  );
+};
+
+// Decodes single-axis 8-way POV hat switch used by non-standard DualShock 4 HID mappings
+// Neutral is > 1.1 (commonly 1.2857 or 3.2857); 0.0 is intentionally unmatched.
+const HAT9_STEPS: readonly { value: number; up: boolean; down: boolean; left: boolean; right: boolean }[] = [
+  { value: -1.0, up: true, down: false, left: false, right: false },
+  { value: -5 / 7, up: true, down: false, left: false, right: true },
+  { value: -3 / 7, up: false, down: false, left: false, right: true },
+  { value: -1 / 7, up: false, down: true, left: false, right: true },
+  { value: 1 / 7, up: false, down: true, left: false, right: false },
+  { value: 3 / 7, up: false, down: true, left: true, right: false },
+  { value: 5 / 7, up: false, down: false, left: true, right: false },
+  { value: 1.0, up: true, down: false, left: true, right: false },
+];
+
+const readPovHat9Direction = (
+  pad: Gamepad,
+  prevDir: GamepadDpadDirection | null
+): GamepadDpadDirection | null => {
+  if (pad.axes.length < 10) return null;
+  const v = getFiniteAxis(pad, 9);
+  if (v === null || v > 1.1 || v < -1.1) return null;
+  for (let i = 0; i < HAT9_STEPS.length; i++) {
+    const step = HAT9_STEPS[i];
+    if (Math.abs(v - step.value) <= HAT_STEP_TOLERANCE) {
+      return resolveFourWay(step.up, step.down, step.left, step.right, prevDir);
+    }
+  }
+  return null;
+};
+
+const readPadDirection = (
+  pad: Gamepad,
+  tracker: PadAxisTracker,
+  prevDir: GamepadDpadDirection | null
+): GamepadDpadDirection | null => {
+  // 1. D-pad input: handle standard buttons AND non-standard DualShock 4 hat-switch mappings
+  if (pad.mapping === 'standard') {
+    const stdDpad = resolveFourWay(
+      isButtonPressed(pad, 12),
+      isButtonPressed(pad, 13),
+      isButtonPressed(pad, 14),
+      isButtonPressed(pad, 15),
+      prevDir
+    );
+    if (stdDpad) return stdDpad;
+  } else {
+    // Non-standard Android TV WebView / Linux / Windows DualShock 4 mappings:
+    // a) Dual hat-switch pair on axes[6]/axes[7] (AXIS_HAT_X / AXIS_HAT_Y)
+    const hat67 = readHatPairDirection(pad, tracker, 6, 7, prevDir, false);
+    if (hat67) return hat67;
+
+    // b) Dual hat-switch pair on axes[4]/axes[5] (strictly guarded against triggers/right stick)
+    const hat45 = readHatPairDirection(pad, tracker, 4, 5, prevDir, true);
+    if (hat45) return hat45;
+
+    // c) Single 8-way POV hat-switch axis on axes[9]
+    const hat9 = readPovHat9Direction(pad, prevDir);
+    if (hat9) return hat9;
+
+    // d) Fallback to buttons[12..15] only when the pad exposes 16+ buttons
+    //    (avoids misreading PS/Touchpad on 14-button raw DualShock 4 layouts)
+    if (pad.buttons.length >= 16) {
+      const btnDpad = resolveFourWay(
+        isButtonPressed(pad, 12),
+        isButtonPressed(pad, 13),
+        isButtonPressed(pad, 14),
+        isButtonPressed(pad, 15),
+        prevDir
+      );
+      if (btnDpad) return btnDpad;
+    }
+  }
 
   // 2. Left analog stick (axes[0] = horizontal, axes[1] = vertical)
-  const ax = typeof pad.axes[0] === 'number' && Number.isFinite(pad.axes[0]) ? pad.axes[0] : 0;
-  const ay = typeof pad.axes[1] === 'number' && Number.isFinite(pad.axes[1]) ? pad.axes[1] : 0;
+  const ax = getFiniteAxis(pad, 0) ?? 0;
+  const ay = getFiniteAxis(pad, 1) ?? 0;
   const absX = Math.abs(ax);
   const absY = Math.abs(ay);
 
@@ -130,7 +261,8 @@ const hasConnectedGamepad = (): boolean => {
 /**
  * Listens to paired gamepads (e.g. PS4 DualShock 4) via the HTML5 Gamepad API
  * and emits the same `tv-hardware-dpad` / `tv-hardware-dpad-up` events as the
- * remote D-pad for both D-pad buttons and left analog stick directions.
+ * remote D-pad for both D-pad buttons (standard and non-standard hat-switch
+ * mappings) and left analog stick directions.
  *
  * Automatically deduplicates against native Android TV D-pad and keyboard
  * arrow events so a single press never fires twice, and stops polling when no
@@ -146,6 +278,16 @@ export function startGamepadDpadListener(): () => void {
   let activePadIndex: number | null = null;
   let nextRepeatMs = 0;
   let lastExternalDpadMs = -Infinity;
+  const trackers = new Map<number, PadAxisTracker>();
+
+  const getTracker = (padIndex: number): PadAxisTracker => {
+    let t = trackers.get(padIndex);
+    if (!t) {
+      t = { neutralSeen: new Set<number>(), analogSeen: new Set<number>() };
+      trackers.set(padIndex, t);
+    }
+    return t;
+  };
 
   const emitDown = (dir: GamepadDpadDirection, repeat: boolean) => {
     seq += 1;
@@ -206,7 +348,7 @@ export function startGamepadDpadListener(): () => void {
         const currentPad = pads[activePadIndex];
         if (currentPad && currentPad.connected) {
           connectedCount += 1;
-          nextDir = readPadDirection(currentPad, activeDir);
+          nextDir = readPadDirection(currentPad, getTracker(currentPad.index), activeDir);
           if (nextDir !== null) {
             nextPadIndex = activePadIndex;
           }
@@ -217,9 +359,9 @@ export function startGamepadDpadListener(): () => void {
         const pad = pads[i];
         if (!pad || !pad.connected) continue;
         if (i !== activePadIndex) connectedCount += 1;
-        if (nextDir === null && i !== activePadIndex) {
-          const d = readPadDirection(pad, null);
-          if (d !== null) {
+        if (i !== activePadIndex) {
+          const d = readPadDirection(pad, getTracker(pad.index), null);
+          if (nextDir === null && d !== null) {
             nextDir = d;
             nextPadIndex = i;
           }
@@ -235,8 +377,6 @@ export function startGamepadDpadListener(): () => void {
       const externalSuppressed = nowMs - lastExternalDpadMs < EXTERNAL_DPAD_SUPPRESS_MS;
 
       if (externalSuppressed) {
-        // Native Android TV or keyboard arrows are actively driving this input.
-        // Keep tracking silently without emitting duplicate events.
         activeDir = nextDir;
         activePadIndex = nextPadIndex;
         nextRepeatMs = 0;
@@ -269,11 +409,49 @@ export function startGamepadDpadListener(): () => void {
     rafId = window.requestAnimationFrame(poll);
   };
 
-  const onGamepadConnected = () => {
+  const isNative = isNativeAndroidPlatform();
+  let lastTouchPointerMs = -Infinity;
+
+  const syncCursorSuppression = () => {
+    const shouldHide = isNative || hasConnectedGamepad();
+    document.documentElement.classList.toggle('tv-hide-cursor', shouldHide);
+  };
+
+  const shouldSuppressPointer = (): boolean =>
+    isNative || hasConnectedGamepad();
+
+  const onBlockedPointerEvent = (e: Event) => {
+    if (!e.isTrusted) return;
+    if (e instanceof PointerEvent && e.pointerType === 'touch') {
+      lastTouchPointerMs = performance.now();
+      return;
+    }
+    if (!shouldSuppressPointer()) return;
+    if (e instanceof PointerEvent && e.pointerType !== 'mouse') return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const onBlockedMouseEvent = (e: MouseEvent) => {
+    if (!e.isTrusted || !shouldSuppressPointer()) return;
+    // Allow compatibility mouse/click events generated right after real touch input
+    if (performance.now() - lastTouchPointerMs < 600) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const onGamepadConnected = (e: GamepadEvent) => {
+    trackers.delete(e.gamepad.index);
+    syncCursorSuppression();
     ensureLoopRunning();
   };
 
-  const onGamepadDisconnected = () => {
+  const onGamepadDisconnected = (e: GamepadEvent) => {
+    trackers.delete(e.gamepad.index);
+    if (activePadIndex === e.gamepad.index) {
+      releaseActive(true);
+    }
+    syncCursorSuppression();
     if (!hasConnectedGamepad()) {
       releaseActive(true);
       stopLoop();
@@ -314,13 +492,27 @@ export function startGamepadDpadListener(): () => void {
   window.addEventListener('focus', onVisibilityOrFocus);
   window.addEventListener('blur', onBlur);
   document.addEventListener('visibilitychange', onVisibilityOrFocus);
+  window.addEventListener('pointermove', onBlockedPointerEvent, true);
+  window.addEventListener('pointerdown', onBlockedPointerEvent, true);
+  window.addEventListener('pointerup', onBlockedPointerEvent, true);
+  window.addEventListener('mousemove', onBlockedMouseEvent, true);
+  window.addEventListener('mousedown', onBlockedMouseEvent, true);
+  window.addEventListener('mouseup', onBlockedMouseEvent, true);
+  window.addEventListener('click', onBlockedMouseEvent, true);
+  window.addEventListener('contextmenu', onBlockedMouseEvent, true);
+  window.addEventListener('wheel', onBlockedMouseEvent, { capture: true, passive: false });
 
+  syncCursorSuppression();
   ensureLoopRunning();
 
   return () => {
     disposed = true;
     stopLoop();
     releaseActive(false);
+    trackers.clear();
+    if (!isNative) {
+      document.documentElement.classList.remove('tv-hide-cursor');
+    }
     window.removeEventListener('gamepadconnected', onGamepadConnected);
     window.removeEventListener('gamepaddisconnected', onGamepadDisconnected);
     window.removeEventListener('tv-hardware-dpad', onExternalHwDpad);
@@ -328,5 +520,14 @@ export function startGamepadDpadListener(): () => void {
     window.removeEventListener('focus', onVisibilityOrFocus);
     window.removeEventListener('blur', onBlur);
     document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    window.removeEventListener('pointermove', onBlockedPointerEvent, true);
+    window.removeEventListener('pointerdown', onBlockedPointerEvent, true);
+    window.removeEventListener('pointerup', onBlockedPointerEvent, true);
+    window.removeEventListener('mousemove', onBlockedMouseEvent, true);
+    window.removeEventListener('mousedown', onBlockedMouseEvent, true);
+    window.removeEventListener('mouseup', onBlockedMouseEvent, true);
+    window.removeEventListener('click', onBlockedMouseEvent, true);
+    window.removeEventListener('contextmenu', onBlockedMouseEvent, true);
+    window.removeEventListener('wheel', onBlockedMouseEvent, true);
   };
 }

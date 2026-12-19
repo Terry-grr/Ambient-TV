@@ -283,6 +283,7 @@ public class TvSystemSettingsPlugin extends Plugin {
     @PluginMethod
     public void openBluetoothSettings(PluginCall call) {
         try {
+            HomeButtonAccessibilityService.notifySystemDialogOpened("open_bluetooth_settings");
             String target = launchSettingsAction(Settings.ACTION_BLUETOOTH_SETTINGS);
             JSObject result = new JSObject();
             result.put("target", target);
@@ -873,6 +874,7 @@ public class TvSystemSettingsPlugin extends Plugin {
         }
 
         try {
+            HomeButtonAccessibilityService.notifySystemDialogOpened("toggle_bluetooth_settings");
             launchSettingsAction(Settings.ACTION_BLUETOOTH_SETTINGS);
             JSObject res = new JSObject();
             res.put("changed", false);

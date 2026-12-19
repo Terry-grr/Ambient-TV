@@ -246,3 +246,10 @@ input[data-tv-text-editing="true"] {
     0 0 0 4px rgba(125, 211, 252, 0.95),
     0 0 16px rgba(56, 189, 248, 0.45) !important;
 }
+
+/* Hide mouse cursor on Android TV and when a gamepad controller is active */
+html.tv-hide-cursor,
+html.tv-hide-cursor * {
+  cursor: none !important;
+}
+

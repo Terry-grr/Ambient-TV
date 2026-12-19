@@ -542,6 +542,7 @@ export const EmojiMatchOverlay = forwardRef<
   const idleMsRef = useRef<number>(0);
   const invalidStreakRef = useRef<number>(0);
   const hintPairRef = useRef<{ a: CellPos; b: CellPos } | null>(null);
+  const hintShownThisRunRef = useRef<boolean>(false);
 
   const onBackToArcadeRef = useRef(onBackToArcade);
   onBackToArcadeRef.current = onBackToArcade;
@@ -863,6 +864,7 @@ export const EmojiMatchOverlay = forwardRef<
       idleMsRef.current = 0;
       invalidStreakRef.current = 0;
       hintPairRef.current = null;
+      hintShownThisRunRef.current = false;
       phaseRef.current = nextPhase;
       setPhase(nextPhase);
       setScore(0);
@@ -1266,10 +1268,14 @@ export const EmojiMatchOverlay = forwardRef<
       if (phaseRef.current === 'PLAYING') {
         const state = animStateRef.current;
         if (state === 'IDLE') {
-          if (!hintPairRef.current) {
+          if (!hintPairRef.current && !hintShownThisRunRef.current) {
             idleMsRef.current += deltaMs;
             if (idleMsRef.current >= 4200) {
-              hintPairRef.current = findFirstValidSwap(gridRef.current);
+              const found = findFirstValidSwap(gridRef.current);
+              if (found) {
+                hintPairRef.current = found;
+                hintShownThisRunRef.current = true;
+              }
             }
           }
         } else if (state === 'SWAPPING') {
@@ -1301,8 +1307,16 @@ export const EmojiMatchOverlay = forwardRef<
                 cursorRef.current = { row: pair.a.row, col: pair.a.col };
                 invalidStreakRef.current += 1;
                 pushNotice('No match');
-                if (invalidStreakRef.current >= 2) {
-                  hintPairRef.current = findFirstValidSwap(grid);
+                if (
+                  invalidStreakRef.current >= 2 &&
+                  !hintShownThisRunRef.current &&
+                  !hintPairRef.current
+                ) {
+                  const found = findFirstValidSwap(grid);
+                  if (found) {
+                    hintPairRef.current = found;
+                    hintShownThisRunRef.current = true;
+                  }
                 }
                 animStateRef.current = 'REVERTING';
                 animElapsedMsRef.current = 0;
