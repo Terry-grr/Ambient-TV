@@ -21,8 +21,10 @@ import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -51,13 +53,18 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_PREVENT_STOCK_AMBIENT = "prevent_stock_ambient_mode";
     private static final int LAUNCHER_BG_COLOR = 0xFF050608;
     private static final long OK_LONG_PRESS_MS = 420L;
+    private static final long DPAD_INITIAL_REPEAT_MS = 260L;
     private static final long DPAD_REPEAT_INTERVAL_MS = 135L;
+    private static final float JOYSTICK_PRESS_THRESHOLD = 0.55f;
+    private static final float JOYSTICK_RELEASE_THRESHOLD = 0.35f;
+    private static final float JOYSTICK_AXIS_SWITCH_HYSTERESIS = 0.15f;
     private static final long NATIVE_BOOT_WATCHDOG_MS = 6500L;
     private static final long FREEZE_WATCHDOG_MS = 15000L;
     private static final long ACTIVE_UI_PROBE_INTERVAL_MS = 4500L;
 
     private final int activityToken = System.identityHashCode(this);
     private final Handler okHandler = new Handler(Looper.getMainLooper());
+    private final Handler motionHandler = new Handler(Looper.getMainLooper());
     private final Handler bootHandler = new Handler(Looper.getMainLooper());
     private final Handler freezeHandler = new Handler(Looper.getMainLooper());
     private boolean okLongPressTriggered = false;
@@ -79,6 +86,25 @@ public class MainActivity extends BridgeActivity {
     private volatile long nativeDpadSeq = 0L;
     private volatile long jsAckedDpadSeq = 0L;
     private long lastDpadHoldDispatchMs = 0L;
+    private String nativeDpadKeyHeldDir = null;
+    private String activeMotionDir = null;
+    private final Runnable motionDpadRepeatRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (activeMotionDir == null
+                || !reactReady
+                || jsFallbackActive
+                || jsTextInputPassthrough
+                || activityPaused
+                || activityStopped
+                || !windowHasFocus) {
+                clearActiveMotionDpad(true);
+                return;
+            }
+            dispatchGamepadDpadEvent(activeMotionDir, true);
+            motionHandler.postDelayed(this, DPAD_REPEAT_INTERVAL_MS);
+        }
+    };
     private long lastMemoryTrimLogAtMs = 0L;
     private int lastMemoryTrimLevelLogged = -1;
     private long lastPostReadySubresourceErrorLogMs = 0L;
@@ -329,6 +355,9 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setTextInputPassthrough(boolean active) {
             jsTextInputPassthrough = active;
+            if (active) {
+                motionHandler.post(() -> clearActiveMotionDpad(true));
+            }
         }
     }
 
@@ -462,6 +491,103 @@ public class MainActivity extends BridgeActivity {
                 return "right";
             default:
                 return null;
+        }
+    }
+
+    private boolean isGamepadMotionEvent(MotionEvent event) {
+        int source = event.getSource();
+        return (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            || (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            || (source & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD;
+    }
+
+    private String resolveMotionDirection(MotionEvent event) {
+        // 1. Check D-pad hat switch (used by DualShock 4 on many Android TV kernels)
+        //    only when no hardware KEYCODE_DPAD_* key is actively held.
+        if (nativeDpadKeyHeldDir == null) {
+            float hx = event.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            float absHx = Math.abs(hx);
+            float absHy = Math.abs(hy);
+            if (absHx >= JOYSTICK_PRESS_THRESHOLD || absHy >= JOYSTICK_PRESS_THRESHOLD) {
+                if (absHx >= absHy) {
+                    return hx < 0f ? "left" : "right";
+                }
+                return hy < 0f ? "up" : "down";
+            }
+        }
+
+        // 2. Check left analog stick (AXIS_X / AXIS_Y) with deadzone + hysteresis.
+        float ax = event.getAxisValue(MotionEvent.AXIS_X);
+        float ay = event.getAxisValue(MotionEvent.AXIS_Y);
+        float absX = Math.abs(ax);
+        float absY = Math.abs(ay);
+
+        if ("left".equals(activeMotionDir) && ax <= -JOYSTICK_RELEASE_THRESHOLD) {
+            if (absY >= JOYSTICK_PRESS_THRESHOLD && absY > absX + JOYSTICK_AXIS_SWITCH_HYSTERESIS) {
+                return ay < 0f ? "up" : "down";
+            }
+            return "left";
+        }
+        if ("right".equals(activeMotionDir) && ax >= JOYSTICK_RELEASE_THRESHOLD) {
+            if (absY >= JOYSTICK_PRESS_THRESHOLD && absY > absX + JOYSTICK_AXIS_SWITCH_HYSTERESIS) {
+                return ay < 0f ? "up" : "down";
+            }
+            return "right";
+        }
+        if ("up".equals(activeMotionDir) && ay <= -JOYSTICK_RELEASE_THRESHOLD) {
+            if (absX >= JOYSTICK_PRESS_THRESHOLD && absX > absY + JOYSTICK_AXIS_SWITCH_HYSTERESIS) {
+                return ax < 0f ? "left" : "right";
+            }
+            return "up";
+        }
+        if ("down".equals(activeMotionDir) && ay >= JOYSTICK_RELEASE_THRESHOLD) {
+            if (absX >= JOYSTICK_PRESS_THRESHOLD && absX > absY + JOYSTICK_AXIS_SWITCH_HYSTERESIS) {
+                return ax < 0f ? "left" : "right";
+            }
+            return "down";
+        }
+
+        if (absX < JOYSTICK_PRESS_THRESHOLD && absY < JOYSTICK_PRESS_THRESHOLD) {
+            return null;
+        }
+        if (absX >= absY) {
+            return ax < 0f ? "left" : "right";
+        }
+        return ay < 0f ? "up" : "down";
+    }
+
+    private void dispatchGamepadDpadEvent(String dir, boolean isRepeat) {
+        final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv == null) return;
+        final long seq = ++nativeDpadSeq;
+        final String js = "window.dispatchEvent(new CustomEvent('tv-hardware-dpad',{detail:{dir:'"
+            + dir
+            + "',repeat:"
+            + (isRepeat ? "true" : "false")
+            + ",seq:"
+            + seq
+            + "}}));";
+        wv.evaluateJavascript(js, null);
+    }
+
+    private void dispatchGamepadDpadUpEvent(String dir) {
+        final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv == null) return;
+        final String upJs = "window.dispatchEvent(new CustomEvent('tv-hardware-dpad-up',{detail:{dir:'"
+            + dir
+            + "'}}));";
+        wv.evaluateJavascript(upJs, null);
+    }
+
+    private void clearActiveMotionDpad(boolean emitUp) {
+        motionHandler.removeCallbacks(motionDpadRepeatRunnable);
+        if (activeMotionDir != null) {
+            String prev = activeMotionDir;
+            activeMotionDir = null;
+            if (emitUp && reactReady && !jsFallbackActive) {
+                dispatchGamepadDpadUpEvent(prev);
+            }
         }
     }
 
@@ -1237,6 +1363,8 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         activityStopped = true;
         activityPaused = true;
+        nativeDpadKeyHeldDir = null;
+        clearActiveMotionDpad(true);
         disarmForegroundFreezeWatchdog("onStop");
         super.onStop();
         try {
@@ -1299,6 +1427,8 @@ public class MainActivity extends BridgeActivity {
             ensureWebViewFocus();
             scheduleActiveUiHeartbeatIfNeeded();
         } else {
+            nativeDpadKeyHeldDir = null;
+            clearActiveMotionDpad(true);
             HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, false);
             disarmForegroundFreezeWatchdog("focus_lost");
         }
@@ -1422,6 +1552,7 @@ public class MainActivity extends BridgeActivity {
         if (dpadDir != null && reactReady && !jsFallbackActive && !jsTextInputPassthrough && wv != null) {
             int action = event.getAction();
             if (action == KeyEvent.ACTION_DOWN) {
+                nativeDpadKeyHeldDir = dpadDir;
                 boolean isRepeat = event.getRepeatCount() > 0;
                 long nowMs = SystemClock.uptimeMillis();
                 if (!isRepeat) {
@@ -1444,6 +1575,9 @@ public class MainActivity extends BridgeActivity {
                 return true;
             }
             if (action == KeyEvent.ACTION_UP) {
+                if (dpadDir.equals(nativeDpadKeyHeldDir)) {
+                    nativeDpadKeyHeldDir = null;
+                }
                 lastDpadHoldDispatchMs = 0L;
                 final String upJs = "window.dispatchEvent(new CustomEvent('tv-hardware-dpad-up',{detail:{dir:'"
                     + dpadDir
@@ -1464,9 +1598,62 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event == null || !isGamepadMotionEvent(event)) {
+            return super.dispatchGenericMotionEvent(event);
+        }
+        if (nativeFallbackView != null
+            || splashOverlay != null
+            || !reactReady
+            || jsFallbackActive
+            || jsTextInputPassthrough) {
+            clearActiveMotionDpad(true);
+            return super.dispatchGenericMotionEvent(event);
+        }
+        final int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            clearActiveMotionDpad(true);
+            return super.dispatchGenericMotionEvent(event);
+        }
+        if (action != MotionEvent.ACTION_MOVE) {
+            return super.dispatchGenericMotionEvent(event);
+        }
+
+        final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv != null && !wv.hasFocus()) {
+            wv.requestFocus();
+        }
+
+        final String nextDir = resolveMotionDirection(event);
+        final boolean hadActive = activeMotionDir != null;
+
+        if (nextDir == null) {
+            if (hadActive) {
+                clearActiveMotionDpad(true);
+                return true;
+            }
+            return super.dispatchGenericMotionEvent(event);
+        }
+
+        if (!nextDir.equals(activeMotionDir)) {
+            if (hadActive) {
+                dispatchGamepadDpadUpEvent(activeMotionDir);
+            }
+            activeMotionDir = nextDir;
+            triggerForegroundFreezeProbe("gamepad_" + nextDir);
+            dispatchGamepadDpadEvent(nextDir, false);
+            motionHandler.removeCallbacks(motionDpadRepeatRunnable);
+            motionHandler.postDelayed(motionDpadRepeatRunnable, DPAD_INITIAL_REPEAT_MS);
+        }
+        return true;
+    }
+
+    @Override
     public void onDestroy() {
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, false);
         disarmForegroundFreezeWatchdog("onDestroy");
+        nativeDpadKeyHeldDir = null;
+        clearActiveMotionDpad(false);
         okHandler.removeCallbacks(okLongPressRunnable);
         bootHandler.removeCallbacks(bootWatchdogRunnable);
         super.onDestroy();

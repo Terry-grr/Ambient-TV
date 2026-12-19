@@ -3,7 +3,12 @@ export const MAX_LEADERBOARD_ENTRIES = 10;
 export const MAX_RECENT_NAMES = 6;
 export const MAX_PLAYER_NAME_LENGTH = 16;
 
-export type ArcadeGameId = 'snake' | 'block-breaker' | 'soar';
+export type ArcadeGameId =
+  | 'snake-one'
+  | 'snake'
+  | 'block-breaker'
+  | 'soar'
+  | 'emoji-match';
 
 export interface ArcadeLeaderboardEntry {
   name: string;
@@ -139,6 +144,9 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
     const rawGames = root.games;
     if (rawGames && typeof rawGames === 'object' && !Array.isArray(rawGames)) {
       const gamesObj = rawGames as Record<string, unknown>;
+      if (gamesObj['snake-one']) {
+        games['snake-one'] = normalizeGameRecord(gamesObj['snake-one']);
+      }
       if (gamesObj.snake) {
         games.snake = normalizeGameRecord(gamesObj.snake);
       }
@@ -147,6 +155,9 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
       }
       if (gamesObj.soar) {
         games.soar = normalizeGameRecord(gamesObj.soar);
+      }
+      if (gamesObj['emoji-match']) {
+        games['emoji-match'] = normalizeGameRecord(gamesObj['emoji-match']);
       }
     }
 

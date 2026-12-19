@@ -107,6 +107,7 @@ import {
   syncTextInputPassthrough,
   unlockTextInputOnPointerDown,
 } from './utils/tvTextInput';
+import { startGamepadDpadListener } from './utils/gamepadDpad';
 import {
   fetchNativeInstalledApps,
   isNativeAndroidPlatform,
@@ -3603,8 +3604,10 @@ export default function App() {
     window.addEventListener('tv-hardware-dpad-up', onHardwareDpadUp);
     window.addEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
     window.addEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
+    const stopGamepadDpad = startGamepadDpadListener();
     window.addEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
     return () => {
+      stopGamepadDpad();
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keypress', onKeyPress, true);
       window.removeEventListener('keyup', onKeyUp, true);

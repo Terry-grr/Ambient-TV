@@ -23,7 +23,9 @@ import {
 } from '../utils/tvTextInput';
 
 export type SnakeDirection = 'up' | 'down' | 'left' | 'right';
+export type SnakeVariant = 'snake-one' | 'snake-two';
 type SnakePhase = 'READY' | 'PLAYING' | 'NAME_ENTRY';
+type SnakePowerUpKind = 'slow' | 'double' | 'trim';
 
 export interface SnakeArcadeHandle {
   handleDirection: (dir: SnakeDirection) => void;
@@ -32,6 +34,7 @@ export interface SnakeArcadeHandle {
 }
 
 interface SnakeArcadeOverlayProps {
+  variant?: SnakeVariant;
   onBackToArcade: () => void;
   onScoreSaved?: (record: ArcadeGameRecord) => void;
 }
@@ -41,6 +44,50 @@ interface GridPoint {
   y: number;
 }
 
+interface SnakePowerUp {
+  kind: SnakePowerUpKind;
+  x: number;
+  y: number;
+  remainingMs: number;
+}
+
+interface SnakeVariantConfig {
+  gameId: 'snake-one' | 'snake';
+  title: string;
+  subtitle: string;
+  startHint: string;
+  wrapWalls: boolean;
+  hasPowerUps: boolean;
+  baseStepMs: number;
+  stepSpeedupMs: number;
+  minStepMs: number;
+}
+
+const SNAKE_VARIANTS: Record<SnakeVariant, SnakeVariantConfig> = {
+  'snake-one': {
+    gameId: 'snake-one',
+    title: 'Snake One',
+    subtitle: 'Wrapping walls',
+    startHint: 'D-pad to steer · Edges wrap to the opposite side',
+    wrapWalls: true,
+    hasPowerUps: false,
+    baseStepMs: 185,
+    stepSpeedupMs: 1.5,
+    minStepMs: 105,
+  },
+  'snake-two': {
+    gameId: 'snake',
+    title: 'Snake Two',
+    subtitle: 'Solid walls',
+    startHint: 'D-pad to steer · Solid walls · SL, 2X & -T power-ups',
+    wrapWalls: false,
+    hasPowerUps: true,
+    baseStepMs: 145,
+    stepSpeedupMs: 3,
+    minStepMs: 70,
+  },
+};
+
 // Modest 16:9 internal canvas resolution aligned to exact whole-pixel 20px cells
 const CANVAS_WIDTH = 640;
 const CANVAS_HEIGHT = 360;
@@ -48,11 +95,26 @@ const CELL_SIZE = 20;
 const GRID_COLS = CANVAS_WIDTH / CELL_SIZE; // 32
 const GRID_ROWS = CANVAS_HEIGHT / CELL_SIZE; // 18
 
-const BASE_STEP_MS = 145;
-const STEP_SPEEDUP_MS = 3;
-const MIN_STEP_MS = 70;
 const MAX_FRAME_DELTA_MS = 100;
 const MAX_DIRECTION_QUEUE = 2;
+
+// Snake Two power-up tuning
+const POWER_UP_LIFETIME_MS = 10000;
+const POWER_UP_BLINK_MS = 2500;
+const POWER_UP_SPAWN_CHANCE_ON_FOOD = 0.28;
+const POWER_UP_COOLDOWN_MS = 6500;
+const SLOW_DURATION_MS = 7000;
+const SLOW_STEP_MULTIPLIER = 1.45;
+const DOUBLE_DURATION_MS = 8000;
+const TRIM_SEGMENTS = 4;
+const MIN_SNAKE_LENGTH = 4;
+const TRIM_NOTICE_MS = 2200;
+
+const POWER_UP_LABELS: Record<SnakePowerUpKind, string> = {
+  slow: 'SL',
+  double: '2X',
+  trim: '-T',
+};
 
 const DIR_VECTORS: Record<SnakeDirection, GridPoint> = {
   up: { x: 0, y: -1 },
@@ -81,11 +143,17 @@ function createInitialSnake(): GridPoint[] {
   ];
 }
 
-function spawnFood(snake: GridPoint[]): GridPoint {
+function findFreeCell(
+  snake: GridPoint[],
+  extraOccupied?: GridPoint | null
+): GridPoint | null {
   const occupied = new Set(snake.map((seg) => seg.y * GRID_COLS + seg.x));
+  if (extraOccupied) {
+    occupied.add(extraOccupied.y * GRID_COLS + extraOccupied.x);
+  }
   const totalCells = GRID_COLS * GRID_ROWS;
   if (occupied.size >= totalCells) {
-    return { x: 0, y: 0 };
+    return null;
   }
   for (let attempt = 0; attempt < 48; attempt++) {
     const x = Math.floor(Math.random() * GRID_COLS);
@@ -104,7 +172,39 @@ function spawnFood(snake: GridPoint[]): GridPoint {
       seenFree++;
     }
   }
-  return { x: 0, y: 0 };
+  return null;
+}
+
+function spawnFood(
+  snake: GridPoint[],
+  avoid?: GridPoint | null
+): GridPoint {
+  return findFreeCell(snake, avoid) ?? { x: 0, y: 0 };
+}
+
+function pickPowerUpKind(snakeLength: number): SnakePowerUpKind {
+  // Gently avoid offering Trim Tail when snake is already near minimum length
+  if (snakeLength <= MIN_SNAKE_LENGTH + 1) {
+    return Math.random() < 0.5 ? 'slow' : 'double';
+  }
+  const r = Math.random();
+  if (r < 0.34) return 'slow';
+  if (r < 0.68) return 'double';
+  return 'trim';
+}
+
+function spawnPowerUp(
+  snake: GridPoint[],
+  food: GridPoint
+): SnakePowerUp | null {
+  const cell = findFreeCell(snake, food);
+  if (!cell) return null;
+  return {
+    kind: pickPowerUpKind(snake.length),
+    x: cell.x,
+    y: cell.y,
+    remainingMs: POWER_UP_LIFETIME_MS,
+  };
 }
 
 function drawRoundedRect(
@@ -134,7 +234,11 @@ type NameEntryFocus =
 export const SnakeArcadeOverlay = forwardRef<
   SnakeArcadeHandle,
   SnakeArcadeOverlayProps
->(({ onBackToArcade, onScoreSaved }, ref) => {
+>(({ variant = 'snake-two', onBackToArcade, onScoreSaved }, ref) => {
+  const config = SNAKE_VARIANTS[variant];
+  const configRef = useRef(config);
+  configRef.current = config;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -146,8 +250,19 @@ export const SnakeArcadeOverlay = forwardRef<
   const dirRef = useRef<SnakeDirection>('right');
   const dirQueueRef = useRef<SnakeDirection[]>([]);
   const foodRef = useRef<GridPoint>(spawnFood(snakeRef.current));
+  const powerUpRef = useRef<SnakePowerUp | null>(null);
+  const powerUpCooldownMsRef = useRef<number>(POWER_UP_COOLDOWN_MS);
+  const slowRemainingMsRef = useRef<number>(0);
+  const doubleRemainingMsRef = useRef<number>(0);
+  const trimNoticeMsRef = useRef<number>(0);
+  const trimNoticeTextRef = useRef<string | null>(null);
   const scoreRef = useRef<number>(0);
   const accumulatorMsRef = useRef<number>(0);
+  const hudEffectsCacheRef = useRef<{
+    slowSec: number;
+    doubleSec: number;
+    trimNote: string | null;
+  }>({ slowSec: 0, doubleSec: 0, trimNote: null });
   const onBackToArcadeRef = useRef(onBackToArcade);
   onBackToArcadeRef.current = onBackToArcade;
   const onScoreSavedRef = useRef(onScoreSaved);
@@ -155,8 +270,11 @@ export const SnakeArcadeOverlay = forwardRef<
 
   const [phase, setPhase] = useState<SnakePhase>('READY');
   const [score, setScore] = useState<number>(0);
+  const [slowSec, setSlowSec] = useState<number>(0);
+  const [doubleSec, setDoubleSec] = useState<number>(0);
+  const [trimNote, setTrimNote] = useState<string | null>(null);
   const [record, setRecord] = useState<ArcadeGameRecord>(() =>
-    getArcadeGameRecord('snake')
+    getArcadeGameRecord(config.gameId)
   );
   const [recentNames, setRecentNames] = useState<string[]>(() =>
     getArcadeRecentNames()
@@ -178,6 +296,33 @@ export const SnakeArcadeOverlay = forwardRef<
   readyFocusRef.current = readyFocus;
   const nameFocusRef = useRef(nameFocus);
   nameFocusRef.current = nameFocus;
+
+  const syncEffectsHud = useCallback((force = false) => {
+    const nextSlow =
+      slowRemainingMsRef.current > 0
+        ? Math.ceil(slowRemainingMsRef.current / 1000)
+        : 0;
+    const nextDouble =
+      doubleRemainingMsRef.current > 0
+        ? Math.ceil(doubleRemainingMsRef.current / 1000)
+        : 0;
+    const nextTrim =
+      trimNoticeMsRef.current > 0 ? trimNoticeTextRef.current : null;
+    const cache = hudEffectsCacheRef.current;
+
+    if (force || cache.slowSec !== nextSlow) {
+      cache.slowSec = nextSlow;
+      setSlowSec(nextSlow);
+    }
+    if (force || cache.doubleSec !== nextDouble) {
+      cache.doubleSec = nextDouble;
+      setDoubleSec(nextDouble);
+    }
+    if (force || cache.trimNote !== nextTrim) {
+      cache.trimNote = nextTrim;
+      setTrimNote(nextTrim);
+    }
+  }, []);
 
   const renderFrame = useCallback((nowMs: number) => {
     const canvas = canvasRef.current;
@@ -214,6 +359,40 @@ export const SnakeArcadeOverlay = forwardRef<
     ctx.beginPath();
     ctx.arc(fx, fy, 3.2, 0, Math.PI * 2);
     ctx.fill();
+
+    // 3b. Snake Two power-up diamond pickup (SL, 2X, -T)
+    const powerUp = powerUpRef.current;
+    if (powerUp && configRef.current.hasPowerUps) {
+      const expiring = powerUp.remainingMs <= POWER_UP_BLINK_MS;
+      const blinkVisible =
+        !expiring || Math.floor(powerUp.remainingMs / 170) % 2 === 0;
+      if (blinkVisible) {
+        const px = powerUp.x * CELL_SIZE + CELL_SIZE / 2;
+        const py = powerUp.y * CELL_SIZE + CELL_SIZE / 2;
+        const dPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.009);
+        const r = 8.4 + dPulse * 1.1;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(7, 8, 10, 0.92)';
+        ctx.strokeStyle = `rgba(255, 255, 255, ${0.72 + dPulse * 0.28})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(px, py - r);
+        ctx.lineTo(px + r, py);
+        ctx.lineTo(px, py + r);
+        ctx.lineTo(px - r, py);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '600 8px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(POWER_UP_LABELS[powerUp.kind], px, py + 0.5);
+        ctx.restore();
+      }
+    }
 
     // 4. Snake body segments (crisp white head tapering to cool silver tail)
     const snake = snakeRef.current;
@@ -274,10 +453,18 @@ export const SnakeArcadeOverlay = forwardRef<
       }
     }
 
-    // 5. Crisp solid wall boundary frame
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
-    ctx.lineWidth = 2;
+    // 5. Wall boundary frame (dashed for wrapping Snake One, solid for Snake Two)
+    ctx.save();
+    if (configRef.current.wrapWalls) {
+      ctx.setLineDash([7, 7]);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 1.5;
+    } else {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+      ctx.lineWidth = 2;
+    }
     ctx.strokeRect(1, 1, CANVAS_WIDTH - 2, CANVAS_HEIGHT - 2);
+    ctx.restore();
   }, []);
 
   const resetBoard = useCallback(
@@ -286,15 +473,22 @@ export const SnakeArcadeOverlay = forwardRef<
       snakeRef.current = freshSnake;
       dirRef.current = 'right';
       dirQueueRef.current = [];
+      powerUpRef.current = null;
+      powerUpCooldownMsRef.current = POWER_UP_COOLDOWN_MS;
+      slowRemainingMsRef.current = 0;
+      doubleRemainingMsRef.current = 0;
+      trimNoticeMsRef.current = 0;
+      trimNoticeTextRef.current = null;
       foodRef.current = spawnFood(freshSnake);
       scoreRef.current = 0;
       accumulatorMsRef.current = 0;
       phaseRef.current = nextPhase;
       setPhase(nextPhase);
       setScore(0);
+      syncEffectsHud(true);
       renderFrame(performance.now());
     },
-    [renderFrame]
+    [renderFrame, syncEffectsHud]
   );
 
   const blurNameInputClean = useCallback(() => {
@@ -329,7 +523,11 @@ export const SnakeArcadeOverlay = forwardRef<
       const finalScore = scoreRef.current;
       const cleanName = sanitizePlayerName(rawName) || 'Player';
       blurNameInputClean();
-      const result = recordArcadeScore('snake', cleanName, finalScore);
+      const result = recordArcadeScore(
+        configRef.current.gameId,
+        cleanName,
+        finalScore
+      );
       setRecord(result.record);
       setRecentNames(result.recentNames);
       recentNamesRef.current = result.recentNames;
@@ -495,6 +693,7 @@ export const SnakeArcadeOverlay = forwardRef<
     lastFrameMsRef.current = performance.now();
 
     const stepSimulation = () => {
+      const cfg = configRef.current;
       const queue = dirQueueRef.current;
       if (queue.length > 0) {
         const nextDir = queue.shift()!;
@@ -506,11 +705,22 @@ export const SnakeArcadeOverlay = forwardRef<
       const snake = snakeRef.current;
       const head = snake[0];
       const vec = DIR_VECTORS[dirRef.current];
-      const nextX = head.x + vec.x;
-      const nextY = head.y + vec.y;
+      let nextX = head.x + vec.x;
+      let nextY = head.y + vec.y;
 
-      // Solid walls end the game immediately (no wrap-around)
-      if (nextX < 0 || nextX >= GRID_COLS || nextY < 0 || nextY >= GRID_ROWS) {
+      if (cfg.wrapWalls) {
+        // Snake One: wrap cleanly to opposite edge
+        if (nextX < 0) nextX = GRID_COLS - 1;
+        else if (nextX >= GRID_COLS) nextX = 0;
+        if (nextY < 0) nextY = GRID_ROWS - 1;
+        else if (nextY >= GRID_ROWS) nextY = 0;
+      } else if (
+        nextX < 0 ||
+        nextX >= GRID_COLS ||
+        nextY < 0 ||
+        nextY >= GRID_ROWS
+      ) {
+        // Snake Two: solid walls end the run immediately
         enterNameEntry(scoreRef.current);
         return;
       }
@@ -530,12 +740,55 @@ export const SnakeArcadeOverlay = forwardRef<
 
       snake.unshift(nextHead);
       if (willEat) {
-        const nextScore = scoreRef.current + 1;
+        const points =
+          cfg.hasPowerUps && doubleRemainingMsRef.current > 0 ? 2 : 1;
+        const nextScore = scoreRef.current + points;
         scoreRef.current = nextScore;
         setScore(nextScore);
-        foodRef.current = spawnFood(snake);
+        foodRef.current = spawnFood(snake, powerUpRef.current);
+
+        // Snake Two: chance to spawn a power-up right after eating food
+        if (
+          cfg.hasPowerUps &&
+          !powerUpRef.current &&
+          Math.random() < POWER_UP_SPAWN_CHANCE_ON_FOOD
+        ) {
+          powerUpRef.current = spawnPowerUp(snake, foodRef.current);
+          powerUpCooldownMsRef.current = POWER_UP_COOLDOWN_MS;
+        }
       } else {
         snake.pop();
+      }
+
+      // Snake Two: check power-up pickup collision
+      const activePowerUp = powerUpRef.current;
+      if (
+        cfg.hasPowerUps &&
+        activePowerUp &&
+        nextHead.x === activePowerUp.x &&
+        nextHead.y === activePowerUp.y
+      ) {
+        const pickedKind = activePowerUp.kind;
+        powerUpRef.current = null;
+        powerUpCooldownMsRef.current = POWER_UP_COOLDOWN_MS;
+
+        if (pickedKind === 'slow') {
+          slowRemainingMsRef.current = SLOW_DURATION_MS;
+        } else if (pickedKind === 'double') {
+          doubleRemainingMsRef.current = DOUBLE_DURATION_MS;
+        } else {
+          const removable = Math.min(
+            TRIM_SEGMENTS,
+            Math.max(0, snake.length - MIN_SNAKE_LENGTH)
+          );
+          if (removable > 0) {
+            snake.splice(snake.length - removable, removable);
+          }
+          trimNoticeTextRef.current =
+            removable > 0 ? `Trimmed -${removable}` : 'Trim';
+          trimNoticeMsRef.current = TRIM_NOTICE_MS;
+        }
+        syncEffectsHud(true);
       }
     };
 
@@ -546,11 +799,59 @@ export const SnakeArcadeOverlay = forwardRef<
         rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
 
       if (phaseRef.current === 'PLAYING') {
+        const cfg = configRef.current;
+
+        if (cfg.hasPowerUps) {
+          if (slowRemainingMsRef.current > 0) {
+            slowRemainingMsRef.current = Math.max(
+              0,
+              slowRemainingMsRef.current - deltaMs
+            );
+          }
+          if (doubleRemainingMsRef.current > 0) {
+            doubleRemainingMsRef.current = Math.max(
+              0,
+              doubleRemainingMsRef.current - deltaMs
+            );
+          }
+          if (trimNoticeMsRef.current > 0) {
+            trimNoticeMsRef.current = Math.max(
+              0,
+              trimNoticeMsRef.current - deltaMs
+            );
+            if (trimNoticeMsRef.current === 0) {
+              trimNoticeTextRef.current = null;
+            }
+          }
+
+          if (powerUpRef.current) {
+            powerUpRef.current.remainingMs -= deltaMs;
+            if (powerUpRef.current.remainingMs <= 0) {
+              powerUpRef.current = null;
+              powerUpCooldownMsRef.current = POWER_UP_COOLDOWN_MS;
+            }
+          } else {
+            powerUpCooldownMsRef.current -= deltaMs;
+            if (powerUpCooldownMsRef.current <= 0) {
+              powerUpRef.current = spawnPowerUp(
+                snakeRef.current,
+                foodRef.current
+              );
+              powerUpCooldownMsRef.current = POWER_UP_COOLDOWN_MS;
+            }
+          }
+
+          syncEffectsHud(false);
+        }
+
         accumulatorMsRef.current += deltaMs;
-        const stepMs = Math.max(
-          MIN_STEP_MS,
-          BASE_STEP_MS - scoreRef.current * STEP_SPEEDUP_MS
+        let stepMs = Math.max(
+          cfg.minStepMs,
+          cfg.baseStepMs - scoreRef.current * cfg.stepSpeedupMs
         );
+        if (cfg.hasPowerUps && slowRemainingMsRef.current > 0) {
+          stepMs *= SLOW_STEP_MULTIPLIER;
+        }
         let guardSteps = 0;
         while (
           accumulatorMsRef.current >= stepMs &&
@@ -583,17 +884,34 @@ export const SnakeArcadeOverlay = forwardRef<
         rafIdRef.current = null;
       }
     };
-  }, [resetBoard, renderFrame, enterNameEntry]);
+  }, [resetBoard, renderFrame, enterNameEntry, syncEffectsHud]);
 
   return (
     <div className="tv-surface flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
       {/* Header HUD (zero pills) */}
-      <div className="flex items-baseline justify-between gap-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <div className="flex items-baseline gap-3">
           <h2 className="font-display text-lg font-medium tracking-tight text-white sm:text-xl">
-            Snake
+            {config.title}
           </h2>
-          <span className="text-xs text-white/45 sm:text-sm">Solid walls</span>
+          <span className="text-xs text-white/45 sm:text-sm">
+            {config.subtitle}
+          </span>
+          {config.hasPowerUps && slowSec > 0 && (
+            <span className="text-xs font-medium text-white/85 tabular-nums sm:text-sm">
+              SL {slowSec}s
+            </span>
+          )}
+          {config.hasPowerUps && doubleSec > 0 && (
+            <span className="text-xs font-medium text-white/85 tabular-nums sm:text-sm">
+              2X {doubleSec}s
+            </span>
+          )}
+          {config.hasPowerUps && trimNote && (
+            <span className="text-xs font-medium text-white/85 sm:text-sm">
+              {trimNote}
+            </span>
+          )}
         </div>
 
         <div className="flex items-baseline gap-5 text-sm tabular-nums">
@@ -628,10 +946,10 @@ export const SnakeArcadeOverlay = forwardRef<
             <div className="flex flex-1 flex-col justify-center gap-3">
               <div>
                 <p className="font-display text-2xl font-light tracking-tight text-white sm:text-3xl">
-                  Snake
+                  {config.title}
                 </p>
                 <p className="mt-1 text-xs text-white/60 sm:text-sm">
-                  D-pad to steer · Hitting a wall ends the run
+                  {config.startHint}
                 </p>
                 {lastRunScore !== null && (
                   <p className="mt-2 text-xs text-white/75 tabular-nums sm:text-sm">

@@ -20,6 +20,10 @@ import {
   SnakeArcadeOverlay,
   SnakeDirection,
 } from './SnakeArcadeOverlay';
+import {
+  EmojiMatchHandle,
+  EmojiMatchOverlay,
+} from './EmojiMatchOverlay';
 import { SoarArcadeHandle, SoarArcadeOverlay } from './SoarArcadeOverlay';
 
 export interface ArcadeOverlayHandle {
@@ -40,9 +44,11 @@ interface ArcadeGameDefinition {
 
 // Extensible game registry — future mini-games plug in here
 const ARCADE_GAMES: ArcadeGameDefinition[] = [
-  { id: 'snake', title: 'Snake' },
+  { id: 'snake-one', title: 'Snake One' },
+  { id: 'snake', title: 'Snake Two' },
   { id: 'block-breaker', title: 'Block Breaker' },
   { id: 'soar', title: 'Soar' },
+  { id: 'emoji-match', title: 'Emoji Match' },
 ];
 
 export const ArcadeOverlay = forwardRef<
@@ -53,15 +59,18 @@ export const ArcadeOverlay = forwardRef<
   const [focusedRow, setFocusedRow] = useState<number>(0); // 0..games.length-1 = game buttons, games.length = Back button
   const [records, setRecords] = useState<Record<ArcadeGameId, ArcadeGameRecord>>(
     () => ({
+      'snake-one': getArcadeGameRecord('snake-one'),
       snake: getArcadeGameRecord('snake'),
       'block-breaker': getArcadeGameRecord('block-breaker'),
       soar: getArcadeGameRecord('soar'),
+      'emoji-match': getArcadeGameRecord('emoji-match'),
     })
   );
 
   const snakeRef = useRef<SnakeArcadeHandle | null>(null);
   const blockBreakerRef = useRef<BlockBreakerHandle | null>(null);
   const soarRef = useRef<SoarArcadeHandle | null>(null);
+  const emojiMatchRef = useRef<EmojiMatchHandle | null>(null);
   const activeGameRef = useRef<ArcadeGameId | null>(activeGame);
   activeGameRef.current = activeGame;
   const focusedRowRef = useRef<number>(focusedRow);
@@ -71,9 +80,11 @@ export const ArcadeOverlay = forwardRef<
 
   const refreshRecords = useCallback(() => {
     setRecords({
+      'snake-one': getArcadeGameRecord('snake-one'),
       snake: getArcadeGameRecord('snake'),
       'block-breaker': getArcadeGameRecord('block-breaker'),
       soar: getArcadeGameRecord('soar'),
+      'emoji-match': getArcadeGameRecord('emoji-match'),
     });
   }, []);
 
@@ -93,7 +104,10 @@ export const ArcadeOverlay = forwardRef<
   }, [refreshRecords]);
 
   const handleDirection = useCallback((dir: SnakeDirection) => {
-    if (activeGameRef.current === 'snake') {
+    if (
+      activeGameRef.current === 'snake-one' ||
+      activeGameRef.current === 'snake'
+    ) {
       snakeRef.current?.handleDirection(dir);
       return;
     }
@@ -105,6 +119,10 @@ export const ArcadeOverlay = forwardRef<
       soarRef.current?.handleDirection(dir);
       return;
     }
+    if (activeGameRef.current === 'emoji-match') {
+      emojiMatchRef.current?.handleDirection(dir);
+      return;
+    }
     const maxIdx = ARCADE_GAMES.length; // Back button sits right after games
     if (dir === 'up') {
       setFocusedRow((prev) => Math.max(0, prev - 1));
@@ -114,7 +132,10 @@ export const ArcadeOverlay = forwardRef<
   }, []);
 
   const handleConfirm = useCallback(() => {
-    if (activeGameRef.current === 'snake') {
+    if (
+      activeGameRef.current === 'snake-one' ||
+      activeGameRef.current === 'snake'
+    ) {
       snakeRef.current?.handleConfirm();
       return;
     }
@@ -124,6 +145,10 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'soar') {
       soarRef.current?.handleConfirm();
+      return;
+    }
+    if (activeGameRef.current === 'emoji-match') {
+      emojiMatchRef.current?.handleConfirm();
       return;
     }
     const idx = focusedRowRef.current;
@@ -138,7 +163,10 @@ export const ArcadeOverlay = forwardRef<
   }, []);
 
   const handleBack = useCallback(() => {
-    if (activeGameRef.current === 'snake') {
+    if (
+      activeGameRef.current === 'snake-one' ||
+      activeGameRef.current === 'snake'
+    ) {
       snakeRef.current?.handleBack();
       return;
     }
@@ -148,6 +176,10 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'soar') {
       soarRef.current?.handleBack();
+      return;
+    }
+    if (activeGameRef.current === 'emoji-match') {
+      emojiMatchRef.current?.handleBack();
       return;
     }
     onCloseRef.current();
@@ -170,12 +202,16 @@ export const ArcadeOverlay = forwardRef<
       role="dialog"
       aria-modal="true"
       aria-label={
-        activeGame === 'snake'
-          ? 'Snake mini-game'
+        activeGame === 'snake-one'
+          ? 'Snake One mini-game'
+          : activeGame === 'snake'
+          ? 'Snake Two mini-game'
           : activeGame === 'block-breaker'
           ? 'Block Breaker mini-game'
           : activeGame === 'soar'
           ? 'Soar mini-game'
+          : activeGame === 'emoji-match'
+          ? 'Emoji Match mini-game'
           : 'Arcade'
       }
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xl sm:p-8"
@@ -183,12 +219,14 @@ export const ArcadeOverlay = forwardRef<
         if (e.target === e.currentTarget) handleBack();
       }}
     >
-      {activeGame === 'snake' ? (
+      {activeGame === 'snake-one' || activeGame === 'snake' ? (
         <SnakeArcadeOverlay
+          key={activeGame}
           ref={snakeRef}
+          variant={activeGame === 'snake-one' ? 'snake-one' : 'snake-two'}
           onBackToArcade={handleReturnToArcade}
           onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, snake: updated }))
+            setRecords((prev) => ({ ...prev, [activeGame]: updated }))
           }
         />
       ) : activeGame === 'block-breaker' ? (
@@ -205,6 +243,14 @@ export const ArcadeOverlay = forwardRef<
           onBackToArcade={handleReturnToArcade}
           onScoreSaved={(updated) =>
             setRecords((prev) => ({ ...prev, soar: updated }))
+          }
+        />
+      ) : activeGame === 'emoji-match' ? (
+        <EmojiMatchOverlay
+          ref={emojiMatchRef}
+          onBackToArcade={handleReturnToArcade}
+          onScoreSaved={(updated) =>
+            setRecords((prev) => ({ ...prev, 'emoji-match': updated }))
           }
         />
       ) : (
