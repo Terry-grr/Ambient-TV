@@ -971,11 +971,24 @@ export const BlockBreakerOverlay = forwardRef<
     }
   }, [startRun, launchStuckBalls, commitScoreWithName, skipScoreRecording]);
 
+  const exitGame = useCallback(() => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+    }
+    clearHoldFlags();
+    onBackToArcadeRef.current();
+  }, [clearHoldFlags]);
+
   const handleBack = useCallback(() => {
     const el = nameInputRef.current;
     if (el && isActivelyEditingTextElement(el)) {
       armTextInputBorderOnly(el);
       el.blur();
+      return;
+    }
+    if (phaseRef.current === 'PLAYING') {
       return;
     }
     clearHoldFlags();
@@ -1670,7 +1683,7 @@ export const BlockBreakerOverlay = forwardRef<
       <div className="flex items-center justify-between gap-4 text-xs text-white/55 sm:text-sm">
         <span>
           {phase === 'PLAYING'
-            ? 'Left / Right slide · OK launch · Back menu'
+            ? 'Left / Right slide · OK launch'
             : phase === 'NAME_ENTRY'
             ? 'D-pad choose · OK select · Skip leaves leaderboard unchanged'
             : 'OK start · Back to Arcade'}
@@ -1678,7 +1691,7 @@ export const BlockBreakerOverlay = forwardRef<
         <button
           type="button"
           tabIndex={-1}
-          onClick={handleBack}
+          onClick={exitGame}
           className={`inline-flex min-h-[44px] items-center rounded-xl border px-4 text-xs font-medium transition-colors sm:text-sm ${
             phase === 'READY' && readyFocus === 'back'
               ? 'border-white/85 bg-white/18 text-white'

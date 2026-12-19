@@ -8,7 +8,9 @@ export type ArcadeGameId =
   | 'snake'
   | 'block-breaker'
   | 'soar'
-  | 'emoji-match';
+  | 'emoji-match'
+  | 'math_make10'
+  | 'memory_match';
 
 export interface ArcadeLeaderboardEntry {
   name: string;
@@ -22,6 +24,7 @@ export interface ArcadeGameRecord {
   lastScore: number;
   updatedAt: number;
   leaderboard: ArcadeLeaderboardEntry[];
+  bestMoves4x3?: number;
 }
 
 export interface ArcadeScoresStore {
@@ -117,6 +120,12 @@ function normalizeGameRecord(raw: unknown): ArcadeGameRecord {
     ];
   }
 
+  const rawBestMoves = obj.bestMoves4x3;
+  const bestMoves4x3 =
+    typeof rawBestMoves === 'number' && Number.isFinite(rawBestMoves) && rawBestMoves > 0
+      ? Math.floor(rawBestMoves)
+      : undefined;
+
   const top = leaderboard[0];
   return {
     highScore: top ? top.score : legacyHigh,
@@ -124,6 +133,7 @@ function normalizeGameRecord(raw: unknown): ArcadeGameRecord {
     lastScore: sanitizeScoreInt(obj.lastScore),
     updatedAt,
     leaderboard,
+    ...(bestMoves4x3 !== undefined ? { bestMoves4x3 } : {}),
   };
 }
 
@@ -158,6 +168,12 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
       }
       if (gamesObj['emoji-match']) {
         games['emoji-match'] = normalizeGameRecord(gamesObj['emoji-match']);
+      }
+      if (gamesObj.math_make10) {
+        games.math_make10 = normalizeGameRecord(gamesObj.math_make10);
+      }
+      if (gamesObj.memory_match) {
+        games.memory_match = normalizeGameRecord(gamesObj.memory_match);
       }
     }
 
@@ -210,6 +226,9 @@ export function recordArcadeScore(
     lastScore: safeScore,
     updatedAt: now,
     leaderboard: nextLeaderboard,
+    ...(existing.bestMoves4x3 !== undefined
+      ? { bestMoves4x3: existing.bestMoves4x3 }
+      : {}),
   };
 
   const nextRecentNames = dedupeRecentNames([
@@ -239,4 +258,104 @@ export function recordArcadeScore(
     recentNames: nextRecentNames,
     isNewTopScore,
   };
+}
+
+/**
+ * Updates a game's best score/streak directly (used by no-typing games like Make 10)
+ * without adding duplicate leaderboard rows or polluting recentNames.
+ */
+export function recordArcadeBestScore(
+  gameId: ArcadeGameId,
+  score: number,
+  defaultName: string = 'Player'
+): { record: ArcadeGameRecord; isNewTopScore: boolean } {
+  const safeScore = sanitizeScoreInt(score);
+  const cleanName = sanitizePlayerName(defaultName) || 'Player';
+  const now = Date.now();
+  const store = readArcadeScoresStore();
+  const existing = store.games[gameId] ?? emptyGameRecord();
+  const prevTop = Math.max(existing.highScore, existing.leaderboard[0]?.score ?? 0);
+  const isNewTopScore = safeScore > prevTop;
+  const bestScore = isNewTopScore ? safeScore : prevTop;
+  const bestName = isNewTopScore
+    ? cleanName
+    : existing.highScoreName || existing.leaderboard[0]?.name || cleanName;
+
+  const nextLeaderboard: ArcadeLeaderboardEntry[] =
+    bestScore > 0
+      ? [{ name: bestName, score: bestScore, playedAt: isNewTopScore ? now : existing.updatedAt || now }]
+      : [];
+
+  const nextRecord: ArcadeGameRecord = {
+    highScore: bestScore,
+    highScoreName: bestScore > 0 ? bestName : '',
+    lastScore: safeScore,
+    updatedAt: now,
+    leaderboard: nextLeaderboard,
+  };
+
+  const nextStore: ArcadeScoresStore = {
+    recentNames: store.recentNames,
+    games: {
+      ...store.games,
+      [gameId]: nextRecord,
+    },
+  };
+
+  try {
+    window.localStorage.setItem(
+      ARCADE_SCORES_STORAGE_KEY,
+      JSON.stringify(nextStore)
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+
+  return {
+    record: nextRecord,
+    isNewTopScore,
+  };
+}
+
+/**
+ * Updates Memory Match best fewest moves for the 4x3 round while preserving
+ * the leaderboard and recentNames inside ambient_tv_arcade_scores.
+ */
+export function recordMemoryMatchBestMoves(
+  moves: number
+): ArcadeGameRecord {
+  const safeMoves = sanitizeScoreInt(moves);
+  const now = Date.now();
+  const store = readArcadeScoresStore();
+  const existing = store.games.memory_match ?? emptyGameRecord();
+  const prevBest = existing.bestMoves4x3;
+  const nextBest =
+    safeMoves > 0 && (prevBest === undefined || safeMoves < prevBest)
+      ? safeMoves
+      : prevBest;
+
+  const nextRecord: ArcadeGameRecord = {
+    ...existing,
+    updatedAt: now,
+    ...(nextBest !== undefined ? { bestMoves4x3: nextBest } : {}),
+  };
+
+  const nextStore: ArcadeScoresStore = {
+    recentNames: store.recentNames,
+    games: {
+      ...store.games,
+      memory_match: nextRecord,
+    },
+  };
+
+  try {
+    window.localStorage.setItem(
+      ARCADE_SCORES_STORAGE_KEY,
+      JSON.stringify(nextStore)
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+
+  return nextRecord;
 }

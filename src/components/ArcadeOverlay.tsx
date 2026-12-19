@@ -24,6 +24,11 @@ import {
   EmojiMatchHandle,
   EmojiMatchOverlay,
 } from './EmojiMatchOverlay';
+import { MakeTenHandle, MakeTenOverlay } from './MakeTenOverlay';
+import {
+  MemoryMatchHandle,
+  MemoryMatchOverlay,
+} from './MemoryMatchOverlay';
 import { SoarArcadeHandle, SoarArcadeOverlay } from './SoarArcadeOverlay';
 
 export interface ArcadeOverlayHandle {
@@ -49,6 +54,8 @@ const ARCADE_GAMES: ArcadeGameDefinition[] = [
   { id: 'block-breaker', title: 'Block Breaker' },
   { id: 'soar', title: 'Soar' },
   { id: 'emoji-match', title: 'Emoji Match' },
+  { id: 'math_make10', title: 'Make 10' },
+  { id: 'memory_match', title: 'Memory Match' },
 ];
 
 export const ArcadeOverlay = forwardRef<
@@ -64,6 +71,8 @@ export const ArcadeOverlay = forwardRef<
       'block-breaker': getArcadeGameRecord('block-breaker'),
       soar: getArcadeGameRecord('soar'),
       'emoji-match': getArcadeGameRecord('emoji-match'),
+      math_make10: getArcadeGameRecord('math_make10'),
+      memory_match: getArcadeGameRecord('memory_match'),
     })
   );
 
@@ -71,6 +80,8 @@ export const ArcadeOverlay = forwardRef<
   const blockBreakerRef = useRef<BlockBreakerHandle | null>(null);
   const soarRef = useRef<SoarArcadeHandle | null>(null);
   const emojiMatchRef = useRef<EmojiMatchHandle | null>(null);
+  const makeTenRef = useRef<MakeTenHandle | null>(null);
+  const memoryMatchRef = useRef<MemoryMatchHandle | null>(null);
   const activeGameRef = useRef<ArcadeGameId | null>(activeGame);
   activeGameRef.current = activeGame;
   const focusedRowRef = useRef<number>(focusedRow);
@@ -85,6 +96,8 @@ export const ArcadeOverlay = forwardRef<
       'block-breaker': getArcadeGameRecord('block-breaker'),
       soar: getArcadeGameRecord('soar'),
       'emoji-match': getArcadeGameRecord('emoji-match'),
+      math_make10: getArcadeGameRecord('math_make10'),
+      memory_match: getArcadeGameRecord('memory_match'),
     });
   }, []);
 
@@ -135,6 +148,14 @@ export const ArcadeOverlay = forwardRef<
       emojiMatchRef.current?.handleDirection(dir);
       return;
     }
+    if (activeGameRef.current === 'math_make10') {
+      makeTenRef.current?.handleDirection(dir);
+      return;
+    }
+    if (activeGameRef.current === 'memory_match') {
+      memoryMatchRef.current?.handleDirection(dir);
+      return;
+    }
     const maxIdx = ARCADE_GAMES.length; // Back button sits right after games
     if (dir === 'up') {
       setFocusedRow((prev) => Math.max(0, prev - 1));
@@ -161,6 +182,14 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'emoji-match') {
       emojiMatchRef.current?.handleConfirm();
+      return;
+    }
+    if (activeGameRef.current === 'math_make10') {
+      makeTenRef.current?.handleConfirm();
+      return;
+    }
+    if (activeGameRef.current === 'memory_match') {
+      memoryMatchRef.current?.handleConfirm();
       return;
     }
     const idx = focusedRowRef.current;
@@ -194,6 +223,14 @@ export const ArcadeOverlay = forwardRef<
       emojiMatchRef.current?.handleBack();
       return;
     }
+    if (activeGameRef.current === 'math_make10') {
+      makeTenRef.current?.handleBack();
+      return;
+    }
+    if (activeGameRef.current === 'memory_match') {
+      memoryMatchRef.current?.handleBack();
+      return;
+    }
     onCloseRef.current();
   }, []);
 
@@ -224,11 +261,22 @@ export const ArcadeOverlay = forwardRef<
           ? 'Soar mini-game'
           : activeGame === 'emoji-match'
           ? 'Emoji Match mini-game'
+          : activeGame === 'math_make10'
+          ? 'Make 10 mini-game'
+          : activeGame === 'memory_match'
+          ? 'Memory Match mini-game'
           : 'Arcade'
       }
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xl sm:p-8"
       onClick={(e) => {
-        if (e.target === e.currentTarget) handleBack();
+        if (
+          e.target === e.currentTarget &&
+          activeGame !== 'math_make10' &&
+          activeGame !== 'emoji-match' &&
+          activeGame !== 'memory_match'
+        ) {
+          handleBack();
+        }
       }}
     >
       {activeGame === 'snake-one' || activeGame === 'snake' ? (
@@ -263,6 +311,22 @@ export const ArcadeOverlay = forwardRef<
           onBackToArcade={handleReturnToArcade}
           onScoreSaved={(updated) =>
             setRecords((prev) => ({ ...prev, 'emoji-match': updated }))
+          }
+        />
+      ) : activeGame === 'math_make10' ? (
+        <MakeTenOverlay
+          ref={makeTenRef}
+          onBackToArcade={handleReturnToArcade}
+          onScoreSaved={(updated) =>
+            setRecords((prev) => ({ ...prev, math_make10: updated }))
+          }
+        />
+      ) : activeGame === 'memory_match' ? (
+        <MemoryMatchOverlay
+          ref={memoryMatchRef}
+          onBackToArcade={handleReturnToArcade}
+          onScoreSaved={(updated) =>
+            setRecords((prev) => ({ ...prev, memory_match: updated }))
           }
         />
       ) : (

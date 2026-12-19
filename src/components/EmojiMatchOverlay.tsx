@@ -75,7 +75,8 @@ type NameEntryFocus =
   | { kind: 'quick'; index: number }
   | { kind: 'input' }
   | { kind: 'save' }
-  | { kind: 'skip' };
+  | { kind: 'skip' }
+  | { kind: 'exit' };
 
 const GRID_SIZE = 8;
 const CELL_PX = 56;
@@ -563,7 +564,8 @@ export const EmojiMatchOverlay = forwardRef<
   const [lastRunScore, setLastRunScore] = useState<number | null>(null);
   const [lastRunNote, setLastRunNote] = useState<string | null>(null);
   const [playerName, setPlayerName] = useState<string>('');
-  const [readyFocus, setReadyFocus] = useState<'start' | 'back'>('start');
+  const [readyFocus, setReadyFocus] = useState<'start' | 'exit'>('start');
+  const [playExitFocused, setPlayExitFocused] = useState<boolean>(false);
   const [nameFocus, setNameFocus] = useState<NameEntryFocus>({ kind: 'input' });
 
   const highScore = record.highScore;
@@ -575,6 +577,8 @@ export const EmojiMatchOverlay = forwardRef<
   playerNameRef.current = playerName;
   const readyFocusRef = useRef(readyFocus);
   readyFocusRef.current = readyFocus;
+  const playExitFocusedRef = useRef(playExitFocused);
+  playExitFocusedRef.current = playExitFocused;
   const nameFocusRef = useRef(nameFocus);
   nameFocusRef.current = nameFocus;
   const statusNoteCacheRef = useRef<string | null>(null);
@@ -816,7 +820,7 @@ export const EmojiMatchOverlay = forwardRef<
           CELL_PX - 5,
           CELL_PX - 5
         );
-      } else {
+      } else if (!playExitFocusedRef.current) {
         const cur = cursorRef.current;
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
         ctx.lineWidth = 2.2;
@@ -865,6 +869,8 @@ export const EmojiMatchOverlay = forwardRef<
       invalidStreakRef.current = 0;
       hintPairRef.current = null;
       hintShownThisRunRef.current = false;
+      playExitFocusedRef.current = false;
+      setPlayExitFocused(false);
       phaseRef.current = nextPhase;
       setPhase(nextPhase);
       setScore(0);
@@ -1033,6 +1039,11 @@ export const EmojiMatchOverlay = forwardRef<
     animElapsedMsRef.current = 0;
   }, []);
 
+  const exitGame = useCallback(() => {
+    blurNameInputClean();
+    onBackToArcadeRef.current();
+  }, [blurNameInputClean]);
+
   const handleDirection = useCallback(
     (dir: EmojiMatchDirection) => {
       const currentPhase = phaseRef.current;
@@ -1041,6 +1052,14 @@ export const EmojiMatchOverlay = forwardRef<
         if (animStateRef.current !== 'IDLE') return;
         const dr = dir === 'up' ? -1 : dir === 'down' ? 1 : 0;
         const dc = dir === 'left' ? -1 : dir === 'right' ? 1 : 0;
+
+        if (playExitFocusedRef.current) {
+          if (dir === 'up') {
+            playExitFocusedRef.current = false;
+            setPlayExitFocused(false);
+          }
+          return;
+        }
 
         if (selectedRef.current) {
           const from = selectedRef.current;
@@ -1058,6 +1077,12 @@ export const EmojiMatchOverlay = forwardRef<
           return;
         }
 
+        if (dir === 'down' && cursorRef.current.row === GRID_SIZE - 1) {
+          playExitFocusedRef.current = true;
+          setPlayExitFocused(true);
+          return;
+        }
+
         cursorRef.current = {
           row: Math.max(0, Math.min(GRID_SIZE - 1, cursorRef.current.row + dr)),
           col: Math.max(0, Math.min(GRID_SIZE - 1, cursorRef.current.col + dc)),
@@ -1066,8 +1091,8 @@ export const EmojiMatchOverlay = forwardRef<
       }
 
       if (currentPhase === 'READY') {
-        if (dir === 'up' || dir === 'down') {
-          setReadyFocus((prev) => (prev === 'start' ? 'back' : 'start'));
+        if (dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right') {
+          setReadyFocus((prev) => (prev === 'start' ? 'exit' : 'start'));
         }
         return;
       }
@@ -1102,6 +1127,8 @@ export const EmojiMatchOverlay = forwardRef<
             setNameFocus({ kind: 'input' });
           } else if (dir === 'right') {
             setNameFocus({ kind: 'skip' });
+          } else if (dir === 'down') {
+            setNameFocus({ kind: 'exit' });
           }
           return;
         }
@@ -1111,6 +1138,15 @@ export const EmojiMatchOverlay = forwardRef<
             setNameFocus({ kind: 'input' });
           } else if (dir === 'left') {
             setNameFocus({ kind: 'save' });
+          } else if (dir === 'down' || dir === 'right') {
+            setNameFocus({ kind: 'exit' });
+          }
+          return;
+        }
+
+        if (current.kind === 'exit') {
+          if (dir === 'up' || dir === 'left') {
+            setNameFocus({ kind: 'skip' });
           }
         }
       }
@@ -1122,8 +1158,8 @@ export const EmojiMatchOverlay = forwardRef<
     const currentPhase = phaseRef.current;
 
     if (currentPhase === 'READY') {
-      if (readyFocusRef.current === 'back') {
-        onBackToArcadeRef.current();
+      if (readyFocusRef.current === 'exit') {
+        exitGame();
       } else {
         startRun();
       }
@@ -1131,6 +1167,10 @@ export const EmojiMatchOverlay = forwardRef<
     }
 
     if (currentPhase === 'PLAYING') {
+      if (playExitFocusedRef.current) {
+        exitGame();
+        return;
+      }
       if (animStateRef.current !== 'IDLE') return;
       const cur = cursorRef.current;
       const sel = selectedRef.current;
@@ -1155,10 +1195,13 @@ export const EmojiMatchOverlay = forwardRef<
         commitScoreWithName(playerNameRef.current);
       } else if (current.kind === 'skip') {
         skipScoreRecording();
+      } else if (current.kind === 'exit') {
+        exitGame();
       }
     }
-  }, [startRun, commitScoreWithName, skipScoreRecording]);
+  }, [startRun, exitGame, commitScoreWithName, skipScoreRecording]);
 
+  // Back/Escape does NOT exit Emoji Match; players navigate to the Exit button instead.
   const handleBack = useCallback(() => {
     const el = nameInputRef.current;
     if (el && isActivelyEditingTextElement(el)) {
@@ -1170,7 +1213,7 @@ export const EmojiMatchOverlay = forwardRef<
       selectedRef.current = null;
       return;
     }
-    onBackToArcadeRef.current();
+    // Safe no-op — use the navigable Exit button to leave
   }, []);
 
   const handleCanvasClick = useCallback(
@@ -1188,6 +1231,8 @@ export const EmojiMatchOverlay = forwardRef<
       const row = Math.floor(relY * GRID_SIZE);
       if (row < 0 || row >= GRID_SIZE || col < 0 || col >= GRID_SIZE) return;
 
+      playExitFocusedRef.current = false;
+      setPlayExitFocused(false);
       cursorRef.current = { row, col };
       const sel = selectedRef.current;
       if (!sel) {
@@ -1675,22 +1720,26 @@ export const EmojiMatchOverlay = forwardRef<
       <div className="flex items-center justify-between gap-4 text-xs text-white/55 sm:text-sm">
         <span>
           {phase === 'PLAYING'
-            ? 'D-pad move · OK lock · D-pad swap · Back menu'
+            ? playExitFocused
+              ? 'OK to Exit · Up back to board'
+              : 'D-pad move · OK lock · D-pad swap · Down to Exit'
             : phase === 'NAME_ENTRY'
             ? 'D-pad choose · OK select · Skip leaves leaderboard unchanged'
-            : 'OK start · Back to Arcade'}
+            : 'D-pad choose · OK select'}
         </span>
         <button
           type="button"
           tabIndex={-1}
-          onClick={handleBack}
+          onClick={exitGame}
           className={`inline-flex min-h-[44px] items-center rounded-xl border px-4 text-xs font-medium transition-colors sm:text-sm ${
-            phase === 'READY' && readyFocus === 'back'
-              ? 'border-white/85 bg-white/18 text-white'
-              : 'border-transparent text-white/75 hover:bg-white/10 hover:text-white'
+            (phase === 'READY' && readyFocus === 'exit') ||
+            (phase === 'PLAYING' && playExitFocused) ||
+            (phase === 'NAME_ENTRY' && nameFocus.kind === 'exit')
+              ? 'border-white/90 bg-white/22 text-white ring-2 ring-white/40'
+              : 'border-white/18 bg-white/8 text-white/80 hover:bg-white/12 hover:text-white'
           }`}
         >
-          Back
+          Exit
         </button>
       </div>
     </div>

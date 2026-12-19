@@ -651,11 +651,23 @@ export const SnakeArcadeOverlay = forwardRef<
     }
   }, [startRun, commitScoreWithName, skipScoreRecording]);
 
+  const exitGame = useCallback(() => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+    }
+    onBackToArcadeRef.current();
+  }, []);
+
   const handleBack = useCallback(() => {
     const el = nameInputRef.current;
     if (el && isActivelyEditingTextElement(el)) {
       armTextInputBorderOnly(el);
       el.blur();
+      return;
+    }
+    if (phaseRef.current === 'PLAYING') {
       return;
     }
     onBackToArcadeRef.current();
@@ -1150,7 +1162,7 @@ export const SnakeArcadeOverlay = forwardRef<
       <div className="flex items-center justify-between gap-4 text-xs text-white/55 sm:text-sm">
         <span>
           {phase === 'PLAYING'
-            ? 'D-pad steer · Back menu'
+            ? 'D-pad steer'
             : phase === 'NAME_ENTRY'
             ? 'D-pad choose · OK select · Skip leaves leaderboard unchanged'
             : 'OK start · Back to Arcade'}
@@ -1158,7 +1170,7 @@ export const SnakeArcadeOverlay = forwardRef<
         <button
           type="button"
           tabIndex={-1}
-          onClick={handleBack}
+          onClick={exitGame}
           className={`inline-flex min-h-[44px] items-center rounded-xl border px-4 text-xs font-medium transition-colors sm:text-sm ${
             phase === 'READY' && readyFocus === 'back'
               ? 'border-white/85 bg-white/18 text-white'

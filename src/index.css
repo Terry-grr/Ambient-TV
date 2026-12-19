@@ -253,3 +253,158 @@ html.tv-hide-cursor * {
   cursor: none !important;
 }
 
+/* Lightweight transform-only animations for Make 10 */
+@keyframes makeTenShake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  18% {
+    transform: translate3d(-10px, 0, 0);
+  }
+  36% {
+    transform: translate3d(10px, 0, 0);
+  }
+  54% {
+    transform: translate3d(-7px, 0, 0);
+  }
+  72% {
+    transform: translate3d(6px, 0, 0);
+  }
+  88% {
+    transform: translate3d(-3px, 0, 0);
+  }
+}
+
+@keyframes makeTenPop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes makeTenSparkA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-68px, -42px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes makeTenSparkB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(68px, -42px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes makeTenSparkC {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-34px, -62px, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes makeTenSparkD {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(34px, -62px, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes makeTenSparkE {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-86px, 4px, 0) scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes makeTenSparkF {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(86px, 4px, 0) scale(1);
+    opacity: 0;
+  }
+}
+
+.animate-maketen-shake {
+  animation: makeTenShake 460ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-maketen-pop {
+  animation: makeTenPop 360ms cubic-bezier(0.16, 1, 0.36, 1) both;
+}
+
+.animate-maketen-spark-a {
+  animation: makeTenSparkA 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-maketen-spark-b {
+  animation: makeTenSparkB 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-maketen-spark-c {
+  animation: makeTenSparkC 960ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-maketen-spark-d {
+  animation: makeTenSparkD 960ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-maketen-spark-e {
+  animation: makeTenSparkE 880ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-maketen-spark-f {
+  animation: makeTenSparkF 880ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+
