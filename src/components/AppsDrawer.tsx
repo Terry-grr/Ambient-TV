@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Gamepad2,
   Plus,
 } from 'lucide-react';
 import {
@@ -53,6 +54,7 @@ interface AppsDrawerProps {
   onDoneEditing: () => void;
   onOpenSortDrawer?: () => void;
   onOpenArcade?: () => void;
+  arcadeDiscovered?: boolean;
   onRowWidthChange?: (width: number) => void;
   onOpenWeatherDetail: () => void;
   onBackHome: () => void;
@@ -87,6 +89,7 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
   onDoneEditing,
   onOpenSortDrawer,
   onOpenArcade,
+  arcadeDiscovered = false,
   onRowWidthChange,
   onOpenWeatherDetail,
   onBackHome,
@@ -404,7 +407,7 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
           </div>
         </div>
 
-        {/* Horizontal Divider Line + Left-Edge Sort Signifier */}
+        {/* Horizontal Divider Line + Left-Edge Sort Signifier + Right-Edge Arcade Signifier (once discovered) */}
         <div className="relative z-10 my-6 flex items-center gap-3">
           {!isEditingPositions && onOpenSortDrawer ? (
             <button
@@ -430,6 +433,23 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
           )}
           <span className="text-xs text-white/50 sm:text-sm">Installed Apps</span>
           <div className="h-px flex-1 bg-white/20" />
+          {!isEditingPositions && arcadeDiscovered && onOpenArcade && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={onOpenArcade}
+              aria-label="Open Arcade"
+              className="group inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-white/80 transition-colors hover:border-white/30 hover:bg-white/14 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:text-sm"
+            >
+              <span>Arcade</span>
+              <Gamepad2 size={14} className="text-white/85" aria-hidden="true" />
+              <ChevronRight
+                size={15}
+                className="text-white/70 transition-transform group-hover:translate-x-0.5"
+                aria-hidden="true"
+              />
+            </button>
+          )}
         </div>
 
         {/* Rows 2+: Remaining Apps */}
@@ -502,8 +522,9 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
         )}
       </div>
 
-      {/* Subtle bottom-right chevron cue when focused on the very last app */}
+      {/* Subtle bottom-right chevron cue while Arcade is still hidden */}
       {!isEditingPositions &&
+        !arcadeDiscovered &&
         apps.length > 0 &&
         focusedIndex === apps.length - 1 && (
           <button

@@ -158,6 +158,7 @@ import {
   ArcadeOverlay,
   ArcadeOverlayHandle,
 } from './components/ArcadeOverlay';
+import { ARCADE_SCORES_STORAGE_KEY } from './utils/arcadeScores';
 import { TouchRemote } from './components/TouchRemote';
 import {
   AppColorSignature,
@@ -258,6 +259,23 @@ export default function App() {
   const [moveBlockedReason, setMoveBlockedReason] = useState<DrawerMoveBlockedReason>(null);
   const [sortDrawerOpen, setSortDrawerOpen] = useState<boolean>(false);
   const [snakeArcadeOpen, setSnakeArcadeOpen] = useState<boolean>(false);
+  const [arcadeDiscovered, setArcadeDiscovered] = useState<boolean>(() => {
+    try {
+      if (window.localStorage.getItem('ambient_tv_arcade_discovered') === '1') {
+        return true;
+      }
+      const raw = window.localStorage.getItem(ARCADE_SCORES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { games?: Record<string, unknown> };
+        if (parsed?.games && Object.keys(parsed.games).length > 0) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return false;
+  });
   const [justSavedDefault, setJustSavedDefault] = useState<boolean>(false);
   const [colorSignatures, setColorSignatures] = useState<Record<string, AppColorSignature>>({});
   const [homeRowWidth, setHomeRowWidth] = useState<number>(() =>
@@ -569,6 +587,16 @@ export default function App() {
       // Ignore native bridge call errors
     }
   }, [modal, isEditingPositions, movingAppId, sortDrawerOpen, snakeArcadeOpen, screen]);
+
+  useEffect(() => {
+    if (!snakeArcadeOpen) return;
+    setArcadeDiscovered(true);
+    try {
+      window.localStorage.setItem('ambient_tv_arcade_discovered', '1');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [snakeArcadeOpen]);
 
   const prevScreenLogRef = useRef<LauncherScreen>(screen);
   useEffect(() => {
@@ -2791,6 +2819,20 @@ export default function App() {
           }
         }
 
+        if (dir === 'right' && !isEditingPositions && arcadeDiscovered) {
+          const isRightEdge =
+            (drawerFocusIndex < effectiveHomeCount &&
+              drawerFocusIndex === effectiveHomeCount - 1) ||
+            (drawerFocusIndex >= effectiveHomeCount &&
+              (drawerFocusIndex === sortedApps.length - 1 ||
+                (drawerFocusIndex - effectiveHomeCount) % cols === cols - 1));
+          if (isRightEdge) {
+            setSortDrawerOpen(false);
+            setSnakeArcadeOpen(true);
+            return;
+          }
+        }
+
         const step = computeDrawerBrowseDpadStep({
           dir,
           currentIndex: drawerFocusIndex,
@@ -2820,6 +2862,7 @@ export default function App() {
       screen,
       sortDrawerOpen,
       snakeArcadeOpen,
+      arcadeDiscovered,
       homeFocusIndex,
       pinnedApps.length,
       drawerFocusIndex,
@@ -3045,8 +3088,10 @@ export default function App() {
     movingAppId === null &&
     sortedApps.length > 0 &&
     drawerFocusIndex === sortedApps.length - 1;
-  const canTriggerSnakeArcadeRef = useRef<boolean>(isAtLastDrawerApp);
-  canTriggerSnakeArcadeRef.current = isAtLastDrawerApp;
+  const canTriggerSnakeArcadeRef = useRef<boolean>(
+    !arcadeDiscovered && isAtLastDrawerApp
+  );
+  canTriggerSnakeArcadeRef.current = !arcadeDiscovered && isAtLastDrawerApp;
 
   const cancelRightHold = useCallback(() => {
     if (rightHoldTimerRef.current !== null) {
@@ -3067,10 +3112,11 @@ export default function App() {
   }, [isAtLastDrawerApp, cancelRightHold]);
 
   const openSnakeArcadeIfEligible = useCallback(() => {
-    if (!canTriggerSnakeArcadeRef.current) return;
+    if (!arcadeDiscovered && !canTriggerSnakeArcadeRef.current) return;
     cancelRightHoldRef.current();
+    setSortDrawerOpen(false);
     setSnakeArcadeOpen(true);
-  }, []);
+  }, [arcadeDiscovered]);
   const openSnakeArcadeIfEligibleRef = useRef(openSnakeArcadeIfEligible);
   openSnakeArcadeIfEligibleRef.current = openSnakeArcadeIfEligible;
 
@@ -3901,6 +3947,7 @@ export default function App() {
             onDoneEditing={exitEditPositionMode}
             onOpenSortDrawer={() => setSortDrawerOpen(true)}
             onOpenArcade={openSnakeArcadeIfEligible}
+            arcadeDiscovered={arcadeDiscovered}
             onRowWidthChange={setHomeRowWidth}
             onOpenWeatherDetail={() => {
               setSortDrawerOpen(false);
