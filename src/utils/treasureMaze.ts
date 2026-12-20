@@ -21,6 +21,7 @@ export interface TreasureHuntSaveState {
   treasureCollected: boolean;
   inventory: Partial<Record<TreasureKind, number>>;
   camera: GridPoint;
+  playerName?: string;
   updatedAt: number;
 }
 
@@ -450,6 +451,9 @@ export function loadTreasureHuntSave(): TreasureHuntSaveState | null {
       treasureCollected: Boolean(obj.treasureCollected),
       inventory,
       camera,
+      ...(typeof obj.playerName === 'string' && obj.playerName.trim().length > 0
+        ? { playerName: obj.playerName.trim().slice(0, 16) }
+        : {}),
       updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
     };
   } catch {

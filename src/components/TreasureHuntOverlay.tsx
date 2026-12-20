@@ -8,9 +8,19 @@ import React, {
 } from 'react';
 import {
   ArcadeGameRecord,
+  getAllArcadePlayerNames,
   getArcadeGameRecord,
-  recordArcadeBestScore,
+  MAX_PLAYER_NAME_LENGTH,
+  recordArcadePlayerBest,
+  sanitizePlayerName,
 } from '../utils/arcadeScores';
+import {
+  activateTextInputEdit,
+  armTextInputBorderOnly,
+  isActivelyEditingTextElement,
+  shouldUseReadOnlyNavigationGuard,
+  unlockTextInputOnPointerDown,
+} from '../utils/tvTextInput';
 import {
   centerCameraOn,
   generateTreasureLevel,
@@ -44,9 +54,21 @@ interface TreasureHuntOverlayProps {
   onScoreSaved?: (record: ArcadeGameRecord) => void;
 }
 
-type GamePhase = 'START' | 'PLAYING' | 'PAUSED' | 'LEVEL_COMPLETE';
+type GamePhase =
+  | 'START'
+  | 'WHO_PLAYING'
+  | 'PLAYING'
+  | 'PAUSED'
+  | 'LEVEL_COMPLETE'
+  | 'SAVE_NAME';
 
-const PAUSE_OPTIONS: PauseMenuOption[] = [
+type NamePickerFocus =
+  | { kind: 'quick'; index: number }
+  | { kind: 'input' }
+  | { kind: 'primary' }
+  | { kind: 'cancel' };
+
+const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
   { id: 'continue', label: 'Continue' },
   { id: 'restart', label: 'Restart Round' },
   { id: 'save-exit', label: 'Save & Exit' },
@@ -69,16 +91,23 @@ export const TreasureHuntOverlay = forwardRef<
   TreasureHuntHandle,
   TreasureHuntOverlayProps
 >(({ onBackToArcade, onScoreSaved }, ref) => {
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
   const [savedSnapshot, setSavedSnapshot] = useState<TreasureHuntSaveState | null>(
     () => loadTreasureHuntSave()
   );
   const [record, setRecord] = useState<ArcadeGameRecord>(() =>
     getArcadeGameRecord('treasure_hunt')
   );
+  const [playerNames, setPlayerNames] = useState<string[]>(() =>
+    getAllArcadePlayerNames()
+  );
 
   // Mutable game state held in refs; React state updates only on discrete changes
   const phaseRef = useRef<GamePhase>('START');
+  const saveReturnPhaseRef = useRef<'PAUSED' | 'LEVEL_COMPLETE'>('PAUSED');
   const gameRef = useRef<TreasureHuntSaveState | null>(null);
+  const activePlayerRef = useRef<string>(savedSnapshot?.playerName ?? 'Explorer');
   const startFocusRef = useRef<number>(0);
   const pauseFocusRef = useRef<number>(0);
   const completeFocusRef = useRef<number>(0);
@@ -91,11 +120,23 @@ export const TreasureHuntOverlay = forwardRef<
 
   const [phase, setPhase] = useState<GamePhase>('START');
   const [game, setGame] = useState<TreasureHuntSaveState | null>(null);
+  const [activePlayer, setActivePlayer] = useState<string>(
+    savedSnapshot?.playerName ?? 'Explorer'
+  );
+  const [playerNameInput, setPlayerNameInput] = useState<string>('');
+  const [nameFocus, setNameFocus] = useState<NamePickerFocus>({ kind: 'input' });
   const [startFocus, setStartFocus] = useState<number>(0);
   const [pauseFocus, setPauseFocus] = useState<number>(0);
   const [completeFocus, setCompleteFocus] = useState<number>(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [bumpKey, setBumpKey] = useState<number>(0);
+
+  const playerNamesRef = useRef(playerNames);
+  playerNamesRef.current = playerNames;
+  const playerNameInputRef = useRef(playerNameInput);
+  playerNameInputRef.current = playerNameInput;
+  const nameFocusRef = useRef(nameFocus);
+  nameFocusRef.current = nameFocus;
 
   const hasSave = savedSnapshot !== null;
   const bestLevel = record.highScore;
@@ -104,6 +145,15 @@ export const TreasureHuntOverlay = forwardRef<
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
       noticeTimerRef.current = null;
+    }
+  }, []);
+
+  const blurNameInputClean = useCallback(() => {
+    const el = nameInputRef.current;
+    if (!el) return;
+    armTextInputBorderOnly(el);
+    if (document.activeElement === el) {
+      el.blur();
     }
   }, []);
 
@@ -119,46 +169,81 @@ export const TreasureHuntOverlay = forwardRef<
     [clearNoticeTimer]
   );
 
-  const updateBestLevel = useCallback((level: number) => {
-    const res = recordArcadeBestScore('treasure_hunt', level, 'Explorer');
+  const updateBestLevel = useCallback((level: number, playerName?: string) => {
+    const resolvedName =
+      sanitizePlayerName(playerName ?? activePlayerRef.current) || 'Explorer';
+    const res = recordArcadePlayerBest('treasure_hunt', resolvedName, level);
     setRecord(res.record);
     onScoreSavedRef.current?.(res.record);
   }, []);
 
   const startLevelState = useCallback(
-    (nextState: TreasureHuntSaveState) => {
+    (nextState: TreasureHuntSaveState, chosenPlayer?: string) => {
       clearNoticeTimer();
-      gameRef.current = nextState;
+      const resolvedName =
+        sanitizePlayerName(
+          chosenPlayer ?? nextState.playerName ?? activePlayerRef.current
+        ) || 'Explorer';
+      activePlayerRef.current = resolvedName;
+      setActivePlayer(resolvedName);
+      const stamped: TreasureHuntSaveState = {
+        ...nextState,
+        playerName: resolvedName,
+      };
+      gameRef.current = stamped;
       phaseRef.current = 'PLAYING';
-      setGame(nextState);
+      setGame(stamped);
       setPhase('PLAYING');
       setNotice(null);
-      updateBestLevel(nextState.level);
+      updateBestLevel(stamped.level, resolvedName);
     },
     [clearNoticeTimer, updateBestLevel]
   );
 
-  const startNewGame = useCallback(() => {
-    const fresh = generateTreasureLevel(1, undefined, {});
-    startLevelState(fresh);
-  }, [startLevelState]);
+  const openWhoPlaying = useCallback(() => {
+    clearNoticeTimer();
+    const names = getAllArcadePlayerNames();
+    setPlayerNames(names);
+    playerNamesRef.current = names;
+    setPlayerNameInput('');
+    playerNameInputRef.current = '';
+    const initialFocus: NamePickerFocus =
+      names.length > 0 ? { kind: 'quick', index: 0 } : { kind: 'input' };
+    nameFocusRef.current = initialFocus;
+    setNameFocus(initialFocus);
+    phaseRef.current = 'WHO_PLAYING';
+    setPhase('WHO_PLAYING');
+  }, [clearNoticeTimer]);
+
+  const startNewGameAs = useCallback(
+    (rawName: string) => {
+      blurNameInputClean();
+      const cleanName = sanitizePlayerName(rawName) || 'Explorer';
+      const fresh = generateTreasureLevel(1, undefined, {});
+      startLevelState(fresh, cleanName);
+    },
+    [blurNameInputClean, startLevelState]
+  );
 
   const continueSavedGame = useCallback(() => {
     const snapshot = loadTreasureHuntSave() ?? savedSnapshot;
     if (!snapshot) {
-      startNewGame();
+      openWhoPlaying();
       return;
     }
-    startLevelState({
-      ...snapshot,
-      inventory: { ...snapshot.inventory },
-    });
-  }, [savedSnapshot, startLevelState, startNewGame]);
+    startLevelState(
+      {
+        ...snapshot,
+        inventory: { ...snapshot.inventory },
+      },
+      snapshot.playerName
+    );
+  }, [savedSnapshot, startLevelState, openWhoPlaying]);
 
   const advanceToNextLevel = useCallback(() => {
     const cur = gameRef.current;
     if (!cur) {
-      startNewGame();
+      openWhoPlaying();
       return;
     }
     // Exit side of current maze becomes the entrance side of next level
@@ -167,13 +252,13 @@ export const TreasureHuntOverlay = forwardRef<
       cur.exitSide,
       cur.inventory
     );
-    startLevelState(next);
-  }, [startLevelState, startNewGame]);
+    startLevelState(next, cur.playerName ?? activePlayerRef.current);
+  }, [startLevelState, openWhoPlaying]);
 
   const restartCurrentRound = useCallback(() => {
     const cur = gameRef.current;
     if (!cur) {
-      startNewGame();
+      openWhoPlaying();
       return;
     }
     clearNoticeTimer();
@@ -199,30 +284,80 @@ export const TreasureHuntOverlay = forwardRef<
     setGame(resetState);
     setPhase('PLAYING');
     setNotice(null);
-  }, [clearNoticeTimer, startNewGame]);
+  }, [clearNoticeTimer, openWhoPlaying]);
 
-  const saveAndExit = useCallback(() => {
+  const openSaveNamePrompt = useCallback(() => {
     clearNoticeTimer();
-    const cur = gameRef.current;
-    if (cur) {
-      const toSave: TreasureHuntSaveState =
-        phaseRef.current === 'LEVEL_COMPLETE'
-          ? generateTreasureLevel(cur.level + 1, cur.exitSide, cur.inventory)
-          : {
-              ...cur,
-              updatedAt: Date.now(),
-            };
-      saveTreasureHuntState(toSave);
-      setSavedSnapshot(toSave);
-      updateBestLevel(cur.level);
-    }
-    onBackToArcadeRef.current();
-  }, [clearNoticeTimer, updateBestLevel]);
+    const curPhase = phaseRef.current;
+    saveReturnPhaseRef.current =
+      curPhase === 'LEVEL_COMPLETE' ? 'LEVEL_COMPLETE' : 'PAUSED';
+    const names = getAllArcadePlayerNames();
+    setPlayerNames(names);
+    playerNamesRef.current = names;
+    const prefill =
+      sanitizePlayerName(
+        gameRef.current?.playerName ?? activePlayerRef.current
+      ) || '';
+    setPlayerNameInput(prefill);
+    playerNameInputRef.current = prefill;
+    const initialFocus: NamePickerFocus =
+      names.length > 0 ? { kind: 'quick', index: 0 } : { kind: 'input' };
+    nameFocusRef.current = initialFocus;
+    setNameFocus(initialFocus);
+    phaseRef.current = 'SAVE_NAME';
+    setPhase('SAVE_NAME');
+  }, [clearNoticeTimer]);
+
+  const commitSaveAndExit = useCallback(
+    (rawName: string) => {
+      blurNameInputClean();
+      clearNoticeTimer();
+      const cleanName =
+        sanitizePlayerName(rawName) ||
+        sanitizePlayerName(activePlayerRef.current) ||
+        'Explorer';
+      activePlayerRef.current = cleanName;
+      setActivePlayer(cleanName);
+      const cur = gameRef.current;
+      if (cur) {
+        const toSave: TreasureHuntSaveState =
+          saveReturnPhaseRef.current === 'LEVEL_COMPLETE'
+            ? {
+                ...generateTreasureLevel(cur.level + 1, cur.exitSide, cur.inventory),
+                playerName: cleanName,
+              }
+            : {
+                ...cur,
+                playerName: cleanName,
+                updatedAt: Date.now(),
+              };
+        saveTreasureHuntState(toSave);
+        setSavedSnapshot(toSave);
+        updateBestLevel(cur.level, cleanName);
+      }
+      onBackToArcadeRef.current();
+    },
+    [blurNameInputClean, clearNoticeTimer, updateBestLevel]
+  );
+
+  const cancelSaveNamePrompt = useCallback(() => {
+    blurNameInputClean();
+    const backTo = saveReturnPhaseRef.current;
+    phaseRef.current = backTo;
+    setPhase(backTo);
+  }, [blurNameInputClean]);
+
+  const cancelWhoPlaying = useCallback(() => {
+    blurNameInputClean();
+    phaseRef.current = 'START';
+    setPhase('START');
+  }, [blurNameInputClean]);
 
   const exitGame = useCallback(() => {
+    blurNameInputClean();
     clearNoticeTimer();
     onBackToArcadeRef.current();
-  }, [clearNoticeTimer]);
+  }, [blurNameInputClean, clearNoticeTimer]);
 
   const openPause = useCallback(() => {
     if (phaseRef.current !== 'PLAYING') return;
@@ -246,12 +381,12 @@ export const TreasureHuntOverlay = forwardRef<
       } else if (id === 'restart') {
         restartCurrentRound();
       } else if (id === 'save-exit') {
-        saveAndExit();
+        openSaveNamePrompt();
       } else if (id === 'exit') {
         exitGame();
       }
     },
-    [closePause, restartCurrentRound, saveAndExit, exitGame]
+    [closePause, restartCurrentRound, openSaveNamePrompt, exitGame]
   );
 
   const attemptMove = useCallback(
@@ -315,14 +450,16 @@ export const TreasureHuntOverlay = forwardRef<
       setGame(updated);
 
       if (pickedJustNow) {
-        showBriefNotice(`Found the ${labelForTreasure(cur.treasureKind)}! Head to the Exit.`);
+        showBriefNotice(
+          `Found the ${labelForTreasure(cur.treasureKind)}! Head to the Exit.`
+        );
         return;
       }
 
       if (nx === cur.exitPos.x && ny === cur.exitPos.y) {
         if (nextCollected) {
           clearNoticeTimer();
-          updateBestLevel(cur.level);
+          updateBestLevel(cur.level, cur.playerName ?? activePlayerRef.current);
           completeFocusRef.current = 0;
           setCompleteFocus(0);
           phaseRef.current = 'LEVEL_COMPLETE';
@@ -350,6 +487,45 @@ export const TreasureHuntOverlay = forwardRef<
           startFocusRef.current = next;
           return next;
         });
+        return;
+      }
+
+      if (curPhase === 'WHO_PLAYING' || curPhase === 'SAVE_NAME') {
+        const names = playerNamesRef.current;
+        const current = nameFocusRef.current;
+        const hasQuick = names.length > 0;
+        let next: NamePickerFocus = current;
+
+        if (current.kind === 'quick') {
+          if (dir === 'left' && current.index > 0) {
+            next = { kind: 'quick', index: current.index - 1 };
+          } else if (dir === 'right' && current.index < names.length - 1) {
+            next = { kind: 'quick', index: current.index + 1 };
+          } else if (dir === 'down') {
+            next = { kind: 'input' };
+          }
+        } else if (current.kind === 'input') {
+          if (dir === 'up' && hasQuick) {
+            next = { kind: 'quick', index: 0 };
+          } else if (dir === 'down' || dir === 'right') {
+            next = { kind: 'primary' };
+          }
+        } else if (current.kind === 'primary') {
+          if (dir === 'up' || dir === 'left') {
+            next = { kind: 'input' };
+          } else if (dir === 'right' || dir === 'down') {
+            next = { kind: 'cancel' };
+          }
+        } else if (current.kind === 'cancel') {
+          if (dir === 'up') {
+            next = { kind: 'input' };
+          } else if (dir === 'left') {
+            next = { kind: 'primary' };
+          }
+        }
+
+        nameFocusRef.current = next;
+        setNameFocus(next);
         return;
       }
 
@@ -389,11 +565,33 @@ export const TreasureHuntOverlay = forwardRef<
       const idx = startFocusRef.current;
       if (hasSave) {
         if (idx === 0) continueSavedGame();
-        else if (idx === 1) startNewGame();
+        else if (idx === 1) openWhoPlaying();
         else exitGame();
       } else {
-        if (idx === 0) startNewGame();
+        if (idx === 0) openWhoPlaying();
         else exitGame();
+      }
+      return;
+    }
+
+    if (curPhase === 'WHO_PLAYING' || curPhase === 'SAVE_NAME') {
+      const current = nameFocusRef.current;
+      if (current.kind === 'quick') {
+        const chosen = playerNamesRef.current[current.index];
+        if (chosen) {
+          if (curPhase === 'WHO_PLAYING') startNewGameAs(chosen);
+          else commitSaveAndExit(chosen);
+        }
+      } else if (current.kind === 'input') {
+        if (nameInputRef.current) {
+          activateTextInputEdit(nameInputRef.current);
+        }
+      } else if (current.kind === 'primary') {
+        if (curPhase === 'WHO_PLAYING') startNewGameAs(playerNameInputRef.current);
+        else commitSaveAndExit(playerNameInputRef.current);
+      } else if (current.kind === 'cancel') {
+        if (curPhase === 'WHO_PLAYING') cancelWhoPlaying();
+        else cancelSaveNamePrompt();
       }
       return;
     }
@@ -407,22 +605,40 @@ export const TreasureHuntOverlay = forwardRef<
     if (curPhase === 'LEVEL_COMPLETE') {
       const idx = completeFocusRef.current;
       if (idx === 0) advanceToNextLevel();
-      else if (idx === 1) saveAndExit();
+      else if (idx === 1) openSaveNamePrompt();
       else exitGame();
       return;
     }
   }, [
     hasSave,
     continueSavedGame,
-    startNewGame,
+    openWhoPlaying,
+    startNewGameAs,
+    commitSaveAndExit,
+    cancelWhoPlaying,
+    cancelSaveNamePrompt,
     exitGame,
     handlePauseSelect,
     advanceToNextLevel,
-    saveAndExit,
+    openSaveNamePrompt,
   ]);
 
   const handleBack = useCallback(() => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+      return;
+    }
     const curPhase = phaseRef.current;
+    if (curPhase === 'WHO_PLAYING') {
+      cancelWhoPlaying();
+      return;
+    }
+    if (curPhase === 'SAVE_NAME') {
+      cancelSaveNamePrompt();
+      return;
+    }
     if (curPhase === 'PLAYING') {
       openPause();
       return;
@@ -434,7 +650,7 @@ export const TreasureHuntOverlay = forwardRef<
     if (curPhase === 'START' || curPhase === 'LEVEL_COMPLETE') {
       exitGame();
     }
-  }, [openPause, closePause, exitGame]);
+  }, [cancelWhoPlaying, cancelSaveNamePrompt, openPause, closePause, exitGame]);
 
   useImperativeHandle(
     ref,
@@ -445,6 +661,22 @@ export const TreasureHuntOverlay = forwardRef<
     }),
     [handleDirection, handleConfirm, handleBack]
   );
+
+  // Sync TV-safe readonly border-only focus when resting on the name input
+  useEffect(() => {
+    if (phase !== 'WHO_PLAYING' && phase !== 'SAVE_NAME') return;
+    const el = nameInputRef.current;
+    if (!el) return;
+    if (nameFocus.kind === 'input') {
+      if (document.activeElement !== el) {
+        armTextInputBorderOnly(el);
+        el.focus({ preventScroll: true });
+      }
+    } else if (document.activeElement === el) {
+      armTextInputBorderOnly(el);
+      el.blur();
+    }
+  }, [phase, nameFocus]);
 
   useEffect(() => {
     try {
@@ -457,14 +689,20 @@ export const TreasureHuntOverlay = forwardRef<
     };
   }, [clearNoticeTimer]);
 
+  const continueLabel = savedSnapshot?.playerName
+    ? `Continue · ${savedSnapshot.playerName} (Lvl ${savedSnapshot.level})`
+    : savedSnapshot
+    ? `Continue (Lvl ${savedSnapshot.level})`
+    : 'Continue';
+
   const startOptions = hasSave
     ? [
-        { id: 'continue', label: `Continue (Lvl ${savedSnapshot.level})`, action: continueSavedGame },
-        { id: 'new', label: 'New Game', action: startNewGame },
+        { id: 'continue', label: continueLabel, action: continueSavedGame },
+        { id: 'new', label: 'New Game', action: openWhoPlaying },
         { id: 'exit', label: 'Exit', action: exitGame },
       ]
     : [
-        { id: 'new', label: 'New Game', action: startNewGame },
+        { id: 'new', label: 'Start', action: openWhoPlaying },
         { id: 'exit', label: 'Exit', action: exitGame },
       ];
 
@@ -479,13 +717,22 @@ export const TreasureHuntOverlay = forwardRef<
   const canScrollUp = Boolean(game && game.camera.y > 0);
   const canScrollDown = Boolean(game && game.camera.y + visibleRows < game.size);
 
+  const isSaveNameMode = phase === 'SAVE_NAME';
+
   return (
     <div className="tv-surface relative flex max-h-[94vh] w-full max-w-[820px] flex-col gap-3 overflow-hidden rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-4 text-white shadow-2xl sm:p-5">
       {/* Compact Header */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <h2 className="font-display text-xl font-light tracking-tight text-white sm:text-2xl">
-          Treasure Hunt
-        </h2>
+        <div className="flex items-baseline gap-3">
+          <h2 className="font-display text-xl font-light tracking-tight text-white sm:text-2xl">
+            Treasure Hunt
+          </h2>
+          {game && phase !== 'START' && phase !== 'WHO_PLAYING' && (
+            <span className="text-xs font-medium text-emerald-300/90 sm:text-sm">
+              {game.playerName ?? activePlayer}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-4 text-xs tabular-nums sm:text-sm">
           {game && (
             <>
@@ -501,7 +748,13 @@ export const TreasureHuntOverlay = forwardRef<
             </>
           )}
           <span className="text-white/60">
-            Best <span className="font-medium text-amber-300">{bestLevel > 0 ? `Lvl ${bestLevel}` : '—'}</span>
+            Best{' '}
+            <span className="font-medium text-amber-300">
+              {bestLevel > 0 ? `Lvl ${bestLevel}` : '—'}
+            </span>
+            {record.highScoreName && bestLevel > 0 && (
+              <span className="ml-1 text-white/45">· {record.highScoreName}</span>
+            )}
           </span>
         </div>
       </div>
@@ -523,7 +776,7 @@ export const TreasureHuntOverlay = forwardRef<
               </div>
             </div>
 
-            <div className="flex w-full max-w-[300px] flex-col gap-2.5">
+            <div className="flex w-full max-w-[340px] flex-col gap-2.5">
               {startOptions.map((opt, idx) => (
                 <button
                   key={opt.id}
@@ -580,6 +833,142 @@ export const TreasureHuntOverlay = forwardRef<
             )}
           </div>
         </div>
+      ) : phase === 'WHO_PLAYING' || phase === 'SAVE_NAME' ? (
+        <div className="flex flex-col items-center justify-center gap-5 rounded-2xl border border-white/12 bg-[#050608] px-6 py-7 text-center">
+          <div>
+            <p className="font-display text-2xl font-semibold tracking-tight text-amber-300 sm:text-3xl">
+              {isSaveNameMode ? 'Save Progress' : "Who's playing?"}
+            </p>
+            <p className="mt-1 text-xs text-white/65 sm:text-sm">
+              {isSaveNameMode
+                ? `Pick a player name or type a new one to save Level ${game?.level ?? 1}.`
+                : 'Pick a name from the leaderboard or enter a new one.'}
+            </p>
+          </div>
+
+          {playerNames.length > 0 && (
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-2.5">
+              {playerNames.map((name, idx) => {
+                const isFocused =
+                  nameFocus.kind === 'quick' && nameFocus.index === idx;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    tabIndex={-1}
+                    onFocus={() => {
+                      nameFocusRef.current = { kind: 'quick', index: idx };
+                      setNameFocus({ kind: 'quick', index: idx });
+                    }}
+                    onClick={() => {
+                      if (isSaveNameMode) commitSaveAndExit(name);
+                      else startNewGameAs(name);
+                    }}
+                    className={`min-h-[46px] rounded-2xl border px-5 text-sm font-semibold transition-transform focus:outline-none sm:text-base ${
+                      isFocused
+                        ? 'scale-[1.04] border-sky-300 bg-sky-400/25 text-white ring-2 ring-sky-300/85'
+                        : 'border-white/20 bg-white/[0.08] text-white/85 hover:bg-white/16'
+                    }`}
+                  >
+                    {name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <form
+            className="flex w-full max-w-md flex-col items-center gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const inputEl = nameInputRef.current;
+              if (inputEl?.dataset.tvActivating === 'true') return;
+              if (isSaveNameMode) commitSaveAndExit(playerNameInputRef.current);
+              else startNewGameAs(playerNameInputRef.current);
+            }}
+          >
+            <input
+              ref={nameInputRef}
+              type="text"
+              maxLength={MAX_PLAYER_NAME_LENGTH}
+              value={playerNameInput}
+              readOnly={shouldUseReadOnlyNavigationGuard()}
+              placeholder="New player name"
+              aria-label="Player name"
+              onPointerDown={(e) => unlockTextInputOnPointerDown(e.currentTarget)}
+              onFocus={() => {
+                nameFocusRef.current = { kind: 'input' };
+                setNameFocus({ kind: 'input' });
+              }}
+              onChange={(e) => {
+                playerNameInputRef.current = e.target.value;
+                setPlayerNameInput(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (
+                    e.repeat ||
+                    e.currentTarget.dataset.tvActivating === 'true' ||
+                    !isActivelyEditingTextElement(e.currentTarget)
+                  ) {
+                    return;
+                  }
+                  const trimmed = e.currentTarget.value.trim();
+                  if (trimmed.length > 0) {
+                    if (isSaveNameMode) commitSaveAndExit(trimmed);
+                    else startNewGameAs(trimmed);
+                  } else {
+                    armTextInputBorderOnly(e.currentTarget);
+                    e.currentTarget.blur();
+                    nameFocusRef.current = { kind: 'primary' };
+                    setNameFocus({ kind: 'primary' });
+                  }
+                }
+              }}
+              className={`min-h-[48px] w-full rounded-2xl border bg-white/[0.08] px-4 text-center text-base text-white placeholder-white/40 focus:outline-none ${
+                nameFocus.kind === 'input'
+                  ? 'border-sky-300 ring-2 ring-sky-300/75'
+                  : 'border-white/20'
+              }`}
+            />
+
+            <div className="flex w-full items-center justify-center gap-3">
+              <button
+                type="submit"
+                tabIndex={-1}
+                onFocus={() => {
+                  nameFocusRef.current = { kind: 'primary' };
+                  setNameFocus({ kind: 'primary' });
+                }}
+                className={`min-h-[48px] flex-1 rounded-2xl border px-5 text-base font-semibold transition-transform focus:outline-none ${
+                  nameFocus.kind === 'primary'
+                    ? 'scale-[1.03] border-sky-300 bg-emerald-500/30 text-white ring-2 ring-sky-300/85'
+                    : 'border-emerald-300/40 bg-emerald-500/15 text-emerald-100'
+                }`}
+              >
+                {isSaveNameMode ? 'Save & Exit' : 'Start'}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onFocus={() => {
+                  nameFocusRef.current = { kind: 'cancel' };
+                  setNameFocus({ kind: 'cancel' });
+                }}
+                onClick={isSaveNameMode ? cancelSaveNamePrompt : cancelWhoPlaying}
+                className={`min-h-[48px] flex-1 rounded-2xl border px-5 text-base font-medium transition-transform focus:outline-none ${
+                  nameFocus.kind === 'cancel'
+                    ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/85'
+                    : 'border-white/20 bg-white/[0.07] text-white/80'
+                }`}
+              >
+                Back
+              </button>
+            </div>
+          </form>
+        </div>
       ) : phase === 'LEVEL_COMPLETE' && game ? (
         <div className="flex flex-col items-center gap-5 rounded-2xl border-2 border-emerald-300/50 bg-[#050608] px-6 py-8 text-center">
           <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15">
@@ -597,7 +986,7 @@ export const TreasureHuntOverlay = forwardRef<
           <div className="flex w-full max-w-[460px] flex-wrap items-center justify-center gap-3">
             {[
               { id: 'next', label: 'Next Level', action: advanceToNextLevel },
-              { id: 'save', label: 'Save & Exit', action: saveAndExit },
+              { id: 'save', label: 'Save & Exit', action: openSaveNamePrompt },
               { id: 'exit', label: 'Exit', action: exitGame },
             ].map((opt, idx) => (
               <button
