@@ -21,6 +21,13 @@ import {
   shouldUseReadOnlyNavigationGuard,
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
+import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+
+const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
+  { id: 'continue', label: 'Continue' },
+  { id: 'restart', label: 'Restart Round' },
+  { id: 'exit', label: 'Exit' },
+];
 
 export type EmojiMatchDirection = 'up' | 'down' | 'left' | 'right';
 type GamePhase = 'READY' | 'PLAYING' | 'NAME_ENTRY';
@@ -522,6 +529,8 @@ export const EmojiMatchOverlay = forwardRef<
 
   // All mutable board & animation state stays inside refs
   const phaseRef = useRef<GamePhase>('READY');
+  const isPausedRef = useRef<boolean>(false);
+  const pauseFocusRef = useRef<number>(0);
   const gridRef = useRef<number[][]>(generatePlayableGrid());
   const animStateRef = useRef<BoardAnimState>('IDLE');
   const animElapsedMsRef = useRef<number>(0);
@@ -567,6 +576,8 @@ export const EmojiMatchOverlay = forwardRef<
   const [readyFocus, setReadyFocus] = useState<'start' | 'exit'>('start');
   const [playExitFocused, setPlayExitFocused] = useState<boolean>(false);
   const [nameFocus, setNameFocus] = useState<NameEntryFocus>({ kind: 'input' });
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [pauseFocus, setPauseFocus] = useState<number>(0);
 
   const highScore = record.highScore;
   const isNewTopPending = score > highScore;
@@ -1040,12 +1051,58 @@ export const EmojiMatchOverlay = forwardRef<
   }, []);
 
   const exitGame = useCallback(() => {
+    isPausedRef.current = false;
+    setIsPaused(false);
     blurNameInputClean();
     onBackToArcadeRef.current();
   }, [blurNameInputClean]);
 
+  const openPause = useCallback(() => {
+    if (phaseRef.current !== 'PLAYING') return;
+    pauseFocusRef.current = 0;
+    setPauseFocus(0);
+    isPausedRef.current = true;
+    setIsPaused(true);
+  }, []);
+
+  const closePause = useCallback(() => {
+    if (!isPausedRef.current) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    lastFrameMsRef.current = performance.now();
+    frameAccumMsRef.current = 0;
+  }, []);
+
+  const handlePauseSelect = useCallback(
+    (id: PauseMenuOption['id']) => {
+      if (id === 'continue') {
+        closePause();
+      } else if (id === 'restart') {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        startRun();
+      } else if (id === 'exit') {
+        exitGame();
+      }
+    },
+    [closePause, startRun, exitGame]
+  );
+
   const handleDirection = useCallback(
     (dir: EmojiMatchDirection) => {
+      if (isPausedRef.current) {
+        if (dir === 'up' || dir === 'left') {
+          const next = (pauseFocusRef.current - 1 + PAUSE_OPTIONS.length) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        } else if (dir === 'down' || dir === 'right') {
+          const next = (pauseFocusRef.current + 1) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        }
+        return;
+      }
+
       const currentPhase = phaseRef.current;
 
       if (currentPhase === 'PLAYING') {
@@ -1155,6 +1212,12 @@ export const EmojiMatchOverlay = forwardRef<
   );
 
   const handleConfirm = useCallback(() => {
+    if (isPausedRef.current) {
+      const option = PAUSE_OPTIONS[pauseFocusRef.current];
+      if (option) handlePauseSelect(option.id);
+      return;
+    }
+
     const currentPhase = phaseRef.current;
 
     if (currentPhase === 'READY') {
@@ -1199,9 +1262,8 @@ export const EmojiMatchOverlay = forwardRef<
         exitGame();
       }
     }
-  }, [startRun, exitGame, commitScoreWithName, skipScoreRecording]);
+  }, [startRun, exitGame, commitScoreWithName, skipScoreRecording, handlePauseSelect]);
 
-  // Back/Escape does NOT exit Emoji Match; players navigate to the Exit button instead.
   const handleBack = useCallback(() => {
     const el = nameInputRef.current;
     if (el && isActivelyEditingTextElement(el)) {
@@ -1209,16 +1271,23 @@ export const EmojiMatchOverlay = forwardRef<
       el.blur();
       return;
     }
-    if (phaseRef.current === 'PLAYING' && selectedRef.current) {
-      selectedRef.current = null;
+    if (isPausedRef.current) {
+      closePause();
       return;
     }
-    // Safe no-op — use the navigable Exit button to leave
-  }, []);
+    if (phaseRef.current === 'PLAYING') {
+      openPause();
+      return;
+    }
+  }, [closePause, openPause]);
 
   const handleCanvasClick = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
-      if (phaseRef.current !== 'PLAYING' || animStateRef.current !== 'IDLE') {
+      if (
+        isPausedRef.current ||
+        phaseRef.current !== 'PLAYING' ||
+        animStateRef.current !== 'IDLE'
+      ) {
         return;
       }
       const canvas = canvasRef.current;
@@ -1410,7 +1479,7 @@ export const EmojiMatchOverlay = forwardRef<
       const rawDelta = nowMs - lastFrameMsRef.current;
       lastFrameMsRef.current = nowMs;
 
-      if (!isHiddenRef.current) {
+      if (!isHiddenRef.current && !isPausedRef.current) {
         const clampedMs = rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
         frameAccumMsRef.current += clampedMs;
         if (frameAccumMsRef.current >= TARGET_FRAME_INTERVAL_MS) {
@@ -1459,7 +1528,7 @@ export const EmojiMatchOverlay = forwardRef<
   ]);
 
   return (
-    <div className="tv-surface flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-5 text-white shadow-2xl sm:p-6">
+    <div className="tv-surface relative flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-5 text-white shadow-2xl sm:p-6">
       {/* Header HUD (zero pills) */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <div className="flex items-baseline gap-3">
@@ -1742,6 +1811,18 @@ export const EmojiMatchOverlay = forwardRef<
           Exit
         </button>
       </div>
+      {isPaused && (
+        <ArcadePauseOverlay
+          title="Emoji Match"
+          options={PAUSE_OPTIONS}
+          focusedIndex={pauseFocus}
+          onFocusIndex={(idx) => {
+            pauseFocusRef.current = idx;
+            setPauseFocus(idx);
+          }}
+          onSelect={handlePauseSelect}
+        />
+      )}
     </div>
   );
 });

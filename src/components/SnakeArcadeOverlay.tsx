@@ -21,6 +21,13 @@ import {
   shouldUseReadOnlyNavigationGuard,
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
+import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+
+const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
+  { id: 'continue', label: 'Continue' },
+  { id: 'restart', label: 'Restart Round' },
+  { id: 'exit', label: 'Exit' },
+];
 
 export type SnakeDirection = 'up' | 'down' | 'left' | 'right';
 export type SnakeVariant = 'snake-one' | 'snake-two';
@@ -246,6 +253,8 @@ export const SnakeArcadeOverlay = forwardRef<
 
   // All mutable game-loop state stays in refs (never ticking React per frame)
   const phaseRef = useRef<SnakePhase>('READY');
+  const isPausedRef = useRef<boolean>(false);
+  const pauseFocusRef = useRef<number>(0);
   const snakeRef = useRef<GridPoint[]>(createInitialSnake());
   const dirRef = useRef<SnakeDirection>('right');
   const dirQueueRef = useRef<SnakeDirection[]>([]);
@@ -284,6 +293,8 @@ export const SnakeArcadeOverlay = forwardRef<
   const [playerName, setPlayerName] = useState<string>('');
   const [readyFocus, setReadyFocus] = useState<'start' | 'back'>('start');
   const [nameFocus, setNameFocus] = useState<NameEntryFocus>({ kind: 'input' });
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [pauseFocus, setPauseFocus] = useState<number>(0);
 
   const highScore = record.highScore;
   const isNewTopPending = score > highScore;
@@ -554,6 +565,19 @@ export const SnakeArcadeOverlay = forwardRef<
   }, [blurNameInputClean, resetBoard]);
 
   const handleDirection = useCallback((dir: SnakeDirection) => {
+    if (isPausedRef.current) {
+      if (dir === 'up' || dir === 'left') {
+        const next = (pauseFocusRef.current - 1 + PAUSE_OPTIONS.length) % PAUSE_OPTIONS.length;
+        pauseFocusRef.current = next;
+        setPauseFocus(next);
+      } else if (dir === 'down' || dir === 'right') {
+        const next = (pauseFocusRef.current + 1) % PAUSE_OPTIONS.length;
+        pauseFocusRef.current = next;
+        setPauseFocus(next);
+      }
+      return;
+    }
+
     const currentPhase = phaseRef.current;
 
     if (currentPhase === 'PLAYING') {
@@ -622,7 +646,54 @@ export const SnakeArcadeOverlay = forwardRef<
     }
   }, []);
 
+  const exitGame = useCallback(() => {
+    isPausedRef.current = false;
+    setIsPaused(false);
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+    }
+    onBackToArcadeRef.current();
+  }, []);
+
+  const openPause = useCallback(() => {
+    if (phaseRef.current !== 'PLAYING') return;
+    pauseFocusRef.current = 0;
+    setPauseFocus(0);
+    isPausedRef.current = true;
+    setIsPaused(true);
+  }, []);
+
+  const closePause = useCallback(() => {
+    if (!isPausedRef.current) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    lastFrameMsRef.current = performance.now();
+  }, []);
+
+  const handlePauseSelect = useCallback(
+    (id: PauseMenuOption['id']) => {
+      if (id === 'continue') {
+        closePause();
+      } else if (id === 'restart') {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        startRun();
+      } else if (id === 'exit') {
+        exitGame();
+      }
+    },
+    [closePause, startRun, exitGame]
+  );
+
   const handleConfirm = useCallback(() => {
+    if (isPausedRef.current) {
+      const option = PAUSE_OPTIONS[pauseFocusRef.current];
+      if (option) handlePauseSelect(option.id);
+      return;
+    }
+
     const currentPhase = phaseRef.current;
 
     if (currentPhase === 'READY') {
@@ -649,16 +720,7 @@ export const SnakeArcadeOverlay = forwardRef<
         skipScoreRecording();
       }
     }
-  }, [startRun, commitScoreWithName, skipScoreRecording]);
-
-  const exitGame = useCallback(() => {
-    const el = nameInputRef.current;
-    if (el && isActivelyEditingTextElement(el)) {
-      armTextInputBorderOnly(el);
-      el.blur();
-    }
-    onBackToArcadeRef.current();
-  }, []);
+  }, [startRun, commitScoreWithName, skipScoreRecording, handlePauseSelect]);
 
   const handleBack = useCallback(() => {
     const el = nameInputRef.current;
@@ -667,11 +729,16 @@ export const SnakeArcadeOverlay = forwardRef<
       el.blur();
       return;
     }
+    if (isPausedRef.current) {
+      closePause();
+      return;
+    }
     if (phaseRef.current === 'PLAYING') {
+      openPause();
       return;
     }
     onBackToArcadeRef.current();
-  }, []);
+  }, [closePause, openPause]);
 
   useImperativeHandle(
     ref,
@@ -807,6 +874,10 @@ export const SnakeArcadeOverlay = forwardRef<
     const tick = (nowMs: number) => {
       const rawDelta = nowMs - lastFrameMsRef.current;
       lastFrameMsRef.current = nowMs;
+      if (isPausedRef.current) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+        return;
+      }
       const deltaMs =
         rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
 
@@ -899,7 +970,7 @@ export const SnakeArcadeOverlay = forwardRef<
   }, [resetBoard, renderFrame, enterNameEntry, syncEffectsHud]);
 
   return (
-    <div className="tv-surface flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
+    <div className="tv-surface relative flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
       {/* Header HUD (zero pills) */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <div className="flex items-baseline gap-3">
@@ -1180,6 +1251,18 @@ export const SnakeArcadeOverlay = forwardRef<
           Back
         </button>
       </div>
+      {isPaused && (
+        <ArcadePauseOverlay
+          title={config.title}
+          options={PAUSE_OPTIONS}
+          focusedIndex={pauseFocus}
+          onFocusIndex={(idx) => {
+            pauseFocusRef.current = idx;
+            setPauseFocus(idx);
+          }}
+          onSelect={handlePauseSelect}
+        />
+      )}
     </div>
   );
 });

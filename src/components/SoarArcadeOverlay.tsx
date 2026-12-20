@@ -21,6 +21,13 @@ import {
   shouldUseReadOnlyNavigationGuard,
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
+import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+
+const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
+  { id: 'continue', label: 'Continue' },
+  { id: 'restart', label: 'Restart Round' },
+  { id: 'exit', label: 'Exit' },
+];
 
 export type SoarDirection = 'up' | 'down' | 'left' | 'right';
 type GamePhase = 'READY' | 'PLAYING' | 'NAME_ENTRY';
@@ -254,6 +261,8 @@ export const SoarArcadeOverlay = forwardRef<
 
   // All mutable physics, pools & HUD values live strictly inside refs
   const phaseRef = useRef<GamePhase>('READY');
+  const isPausedRef = useRef<boolean>(false);
+  const pauseFocusRef = useRef<number>(0);
   const stageRef = useRef<number>(1);
   const stagesClearedRef = useRef<number>(0);
   const stageElapsedSecRef = useRef<number>(0);
@@ -309,6 +318,8 @@ export const SoarArcadeOverlay = forwardRef<
   const [playerName, setPlayerName] = useState<string>('');
   const [readyFocus, setReadyFocus] = useState<'start' | 'back'>('start');
   const [nameFocus, setNameFocus] = useState<NameEntryFocus>({ kind: 'input' });
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [pauseFocus, setPauseFocus] = useState<number>(0);
 
   const highScore = record.highScore;
   const isNewTopPending = score > highScore;
@@ -813,6 +824,19 @@ export const SoarArcadeOverlay = forwardRef<
 
   const handleDirection = useCallback(
     (dir: SoarDirection) => {
+      if (isPausedRef.current) {
+        if (dir === 'up' || dir === 'left') {
+          const next = (pauseFocusRef.current - 1 + PAUSE_OPTIONS.length) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        } else if (dir === 'down' || dir === 'right') {
+          const next = (pauseFocusRef.current + 1) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        }
+        return;
+      }
+
       const currentPhase = phaseRef.current;
 
       if (currentPhase === 'PLAYING') {
@@ -885,7 +909,58 @@ export const SoarArcadeOverlay = forwardRef<
     [triggerHop]
   );
 
+  const exitGame = useCallback(() => {
+    isPausedRef.current = false;
+    setIsPaused(false);
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+    }
+    clearHoldFlags();
+    onBackToArcadeRef.current();
+  }, [clearHoldFlags]);
+
+  const openPause = useCallback(() => {
+    if (phaseRef.current !== 'PLAYING') return;
+    clearHoldFlags();
+    pauseFocusRef.current = 0;
+    setPauseFocus(0);
+    isPausedRef.current = true;
+    setIsPaused(true);
+  }, [clearHoldFlags]);
+
+  const closePause = useCallback(() => {
+    if (!isPausedRef.current) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    clearHoldFlags();
+    lastRafMsRef.current = performance.now();
+    frameAccumMsRef.current = 0;
+  }, [clearHoldFlags]);
+
+  const handlePauseSelect = useCallback(
+    (id: PauseMenuOption['id']) => {
+      if (id === 'continue') {
+        closePause();
+      } else if (id === 'restart') {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        startRun();
+      } else if (id === 'exit') {
+        exitGame();
+      }
+    },
+    [closePause, startRun, exitGame]
+  );
+
   const handleConfirm = useCallback(() => {
+    if (isPausedRef.current) {
+      const option = PAUSE_OPTIONS[pauseFocusRef.current];
+      if (option) handlePauseSelect(option.id);
+      return;
+    }
+
     const currentPhase = phaseRef.current;
 
     if (currentPhase === 'READY') {
@@ -917,17 +992,7 @@ export const SoarArcadeOverlay = forwardRef<
         skipScoreRecording();
       }
     }
-  }, [startRun, triggerHop, commitScoreWithName, skipScoreRecording]);
-
-  const exitGame = useCallback(() => {
-    const el = nameInputRef.current;
-    if (el && isActivelyEditingTextElement(el)) {
-      armTextInputBorderOnly(el);
-      el.blur();
-    }
-    clearHoldFlags();
-    onBackToArcadeRef.current();
-  }, [clearHoldFlags]);
+  }, [startRun, triggerHop, commitScoreWithName, skipScoreRecording, handlePauseSelect]);
 
   const handleBack = useCallback(() => {
     const el = nameInputRef.current;
@@ -936,12 +1001,17 @@ export const SoarArcadeOverlay = forwardRef<
       el.blur();
       return;
     }
+    if (isPausedRef.current) {
+      closePause();
+      return;
+    }
     if (phaseRef.current === 'PLAYING') {
+      openPause();
       return;
     }
     clearHoldFlags();
     onBackToArcadeRef.current();
-  }, [clearHoldFlags]);
+  }, [clearHoldFlags, closePause, openPause]);
 
   useImperativeHandle(
     ref,
@@ -982,7 +1052,7 @@ export const SoarArcadeOverlay = forwardRef<
   // Smooth hold-to-steer listeners for keyboard, native Android TV D-pad & gamepad
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (phaseRef.current !== 'PLAYING') return;
+      if (isPausedRef.current || phaseRef.current !== 'PLAYING') return;
       const dir = mapHorizontalKey(e);
       if (dir === 'left') kbLeftHeldRef.current = true;
       if (dir === 'right') kbRightHeldRef.current = true;
@@ -998,7 +1068,7 @@ export const SoarArcadeOverlay = forwardRef<
     };
 
     const onHwDpad = (e: Event) => {
-      if (phaseRef.current !== 'PLAYING') return;
+      if (isPausedRef.current || phaseRef.current !== 'PLAYING') return;
       const raw = (
         e as CustomEvent<'left' | 'right' | 'up' | 'down' | { dir?: string }>
       ).detail;
@@ -1247,7 +1317,7 @@ export const SoarArcadeOverlay = forwardRef<
         frameAccumMsRef.current += clampedMs;
 
         // Cap simulation & rendering to ~30fps
-        if (frameAccumMsRef.current >= TARGET_FRAME_INTERVAL_MS) {
+        if (!isPausedRef.current && frameAccumMsRef.current >= TARGET_FRAME_INTERVAL_MS) {
           const stepMs = Math.min(frameAccumMsRef.current, MAX_FRAME_DELTA_MS);
           frameAccumMsRef.current = 0;
           stepSimulation(stepMs / 1000, nowMs);
@@ -1287,7 +1357,7 @@ export const SoarArcadeOverlay = forwardRef<
   ]);
 
   return (
-    <div className="tv-surface flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#050608]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
+    <div className="tv-surface relative flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#050608]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
       {/* Header HUD (zero pills) */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <div className="flex items-baseline gap-3">
@@ -1325,7 +1395,7 @@ export const SoarArcadeOverlay = forwardRef<
       <div
         className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#8DE9F8]/25 bg-[#050608]"
         onClick={() => {
-          if (phaseRef.current === 'PLAYING') {
+          if (!isPausedRef.current && phaseRef.current === 'PLAYING') {
             triggerHop();
           }
         }}
@@ -1573,6 +1643,18 @@ export const SoarArcadeOverlay = forwardRef<
           Back
         </button>
       </div>
+      {isPaused && (
+        <ArcadePauseOverlay
+          title="Soar"
+          options={PAUSE_OPTIONS}
+          focusedIndex={pauseFocus}
+          onFocusIndex={(idx) => {
+            pauseFocusRef.current = idx;
+            setPauseFocus(idx);
+          }}
+          onSelect={handlePauseSelect}
+        />
+      )}
     </div>
   );
 });

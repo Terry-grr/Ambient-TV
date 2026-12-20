@@ -3296,6 +3296,9 @@ export default function App() {
         (e.key === 'Backspace' && !isActivelyEditingTextInput)
       ) {
         e.preventDefault();
+        if (snakeArcadeOpenRef.current) {
+          e.stopPropagation();
+        }
         setTouchRemoteSuppressed(true);
         cancelRightHoldRef.current();
         if (isActivelyEditingTextInput && isTextInput && targetEl) {
@@ -3335,6 +3338,9 @@ export default function App() {
       if (dir === 'up' || dir === 'down') {
         if (tag === 'SELECT') return;
         e.preventDefault();
+        if (snakeArcadeOpenRef.current) {
+          e.stopPropagation();
+        }
         setTouchRemoteSuppressed(true);
         cancelRightHoldRef.current();
         if (isActivelyEditingTextInput && isTextInput && targetEl) {
@@ -3382,6 +3388,9 @@ export default function App() {
 
       if (dir === 'left' || dir === 'right') {
         e.preventDefault();
+        if (snakeArcadeOpenRef.current) {
+          e.stopPropagation();
+        }
         setTouchRemoteSuppressed(true);
         if (dir === 'left') {
           cancelRightHoldRef.current();
@@ -3407,6 +3416,9 @@ export default function App() {
         if (tag === 'SELECT') return;
         if (isActivelyEditingTextInput) return;
         e.preventDefault();
+        if (snakeArcadeOpenRef.current) {
+          e.stopPropagation();
+        }
         cancelRightHoldRef.current();
         if (e.repeat) {
           return;

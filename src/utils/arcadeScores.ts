@@ -10,7 +10,8 @@ export type ArcadeGameId =
   | 'soar'
   | 'emoji-match'
   | 'math_make10'
-  | 'memory_match';
+  | 'memory_match'
+  | 'treasure_hunt';
 
 export interface ArcadeLeaderboardEntry {
   name: string;
@@ -174,6 +175,9 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
       }
       if (gamesObj.memory_match) {
         games.memory_match = normalizeGameRecord(gamesObj.memory_match);
+      }
+      if (gamesObj.treasure_hunt) {
+        games.treasure_hunt = normalizeGameRecord(gamesObj.treasure_hunt);
       }
     }
 

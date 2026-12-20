@@ -21,6 +21,13 @@ import {
   shouldUseReadOnlyNavigationGuard,
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
+import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+
+const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
+  { id: 'continue', label: 'Continue' },
+  { id: 'restart', label: 'Restart Round' },
+  { id: 'exit', label: 'Exit' },
+];
 
 export type ArcadeDirection = 'up' | 'down' | 'left' | 'right';
 type GamePhase = 'READY' | 'PLAYING' | 'NAME_ENTRY';
@@ -348,6 +355,8 @@ export const BlockBreakerOverlay = forwardRef<
 
   // All mutable simulation state stays strictly inside refs
   const phaseRef = useRef<GamePhase>('READY');
+  const isPausedRef = useRef<boolean>(false);
+  const pauseFocusRef = useRef<number>(0);
   const paddleXRef = useRef<number>((CANVAS_WIDTH - NORMAL_PADDLE_WIDTH) / 2);
   const paddleWRef = useRef<number>(NORMAL_PADDLE_WIDTH);
   const ballsRef = useRef<Ball[]>([]);
@@ -397,6 +406,8 @@ export const BlockBreakerOverlay = forwardRef<
   const [playerName, setPlayerName] = useState<string>('');
   const [readyFocus, setReadyFocus] = useState<'start' | 'back'>('start');
   const [nameFocus, setNameFocus] = useState<NameEntryFocus>({ kind: 'input' });
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [pauseFocus, setPauseFocus] = useState<number>(0);
 
   const highScore = record.highScore;
   const isNewTopPending = score > highScore;
@@ -866,6 +877,19 @@ export const BlockBreakerOverlay = forwardRef<
 
   const handleDirection = useCallback(
     (dir: ArcadeDirection) => {
+      if (isPausedRef.current) {
+        if (dir === 'up' || dir === 'left') {
+          const next = (pauseFocusRef.current - 1 + PAUSE_OPTIONS.length) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        } else if (dir === 'down' || dir === 'right') {
+          const next = (pauseFocusRef.current + 1) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        }
+        return;
+      }
+
       const currentPhase = phaseRef.current;
 
       if (currentPhase === 'PLAYING') {
@@ -937,7 +961,57 @@ export const BlockBreakerOverlay = forwardRef<
     [nudgePaddle, launchStuckBalls]
   );
 
+  const exitGame = useCallback(() => {
+    isPausedRef.current = false;
+    setIsPaused(false);
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+    }
+    clearHoldFlags();
+    onBackToArcadeRef.current();
+  }, [clearHoldFlags]);
+
+  const openPause = useCallback(() => {
+    if (phaseRef.current !== 'PLAYING') return;
+    clearHoldFlags();
+    pauseFocusRef.current = 0;
+    setPauseFocus(0);
+    isPausedRef.current = true;
+    setIsPaused(true);
+  }, [clearHoldFlags]);
+
+  const closePause = useCallback(() => {
+    if (!isPausedRef.current) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    clearHoldFlags();
+    lastFrameMsRef.current = performance.now();
+  }, [clearHoldFlags]);
+
+  const handlePauseSelect = useCallback(
+    (id: PauseMenuOption['id']) => {
+      if (id === 'continue') {
+        closePause();
+      } else if (id === 'restart') {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        startRun();
+      } else if (id === 'exit') {
+        exitGame();
+      }
+    },
+    [closePause, startRun, exitGame]
+  );
+
   const handleConfirm = useCallback(() => {
+    if (isPausedRef.current) {
+      const option = PAUSE_OPTIONS[pauseFocusRef.current];
+      if (option) handlePauseSelect(option.id);
+      return;
+    }
+
     const currentPhase = phaseRef.current;
 
     if (currentPhase === 'READY') {
@@ -969,17 +1043,7 @@ export const BlockBreakerOverlay = forwardRef<
         skipScoreRecording();
       }
     }
-  }, [startRun, launchStuckBalls, commitScoreWithName, skipScoreRecording]);
-
-  const exitGame = useCallback(() => {
-    const el = nameInputRef.current;
-    if (el && isActivelyEditingTextElement(el)) {
-      armTextInputBorderOnly(el);
-      el.blur();
-    }
-    clearHoldFlags();
-    onBackToArcadeRef.current();
-  }, [clearHoldFlags]);
+  }, [startRun, launchStuckBalls, commitScoreWithName, skipScoreRecording, handlePauseSelect]);
 
   const handleBack = useCallback(() => {
     const el = nameInputRef.current;
@@ -988,12 +1052,17 @@ export const BlockBreakerOverlay = forwardRef<
       el.blur();
       return;
     }
+    if (isPausedRef.current) {
+      closePause();
+      return;
+    }
     if (phaseRef.current === 'PLAYING') {
+      openPause();
       return;
     }
     clearHoldFlags();
     onBackToArcadeRef.current();
-  }, [clearHoldFlags]);
+  }, [clearHoldFlags, closePause, openPause]);
 
   useImperativeHandle(
     ref,
@@ -1024,7 +1093,7 @@ export const BlockBreakerOverlay = forwardRef<
   // Smooth hold-to-slide tracking for both keyboard & native Android TV remote
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (phaseRef.current !== 'PLAYING') return;
+      if (isPausedRef.current || phaseRef.current !== 'PLAYING') return;
       const dir = mapHorizontalKey(e);
       if (dir === 'left') kbLeftHeldRef.current = true;
       if (dir === 'right') kbRightHeldRef.current = true;
@@ -1037,7 +1106,7 @@ export const BlockBreakerOverlay = forwardRef<
     };
 
     const onHwDpad = (e: Event) => {
-      if (phaseRef.current !== 'PLAYING') return;
+      if (isPausedRef.current || phaseRef.current !== 'PLAYING') return;
       const raw = (
         e as CustomEvent<'left' | 'right' | 'up' | 'down' | { dir?: string }>
       ).detail;
@@ -1369,6 +1438,10 @@ export const BlockBreakerOverlay = forwardRef<
     const tick = (nowMs: number) => {
       const rawDelta = nowMs - lastFrameMsRef.current;
       lastFrameMsRef.current = nowMs;
+      if (isPausedRef.current) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+        return;
+      }
       const deltaMs =
         rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
 
@@ -1409,7 +1482,7 @@ export const BlockBreakerOverlay = forwardRef<
   ]);
 
   return (
-    <div className="tv-surface flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
+    <div className="tv-surface relative flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
       {/* Header HUD (zero pills) */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <div className="flex items-baseline gap-3">
@@ -1452,7 +1525,7 @@ export const BlockBreakerOverlay = forwardRef<
       <div
         className="relative aspect-video w-full overflow-hidden rounded-2xl border border-white/15 bg-[#07080A]"
         onClick={() => {
-          if (phaseRef.current === 'PLAYING') {
+          if (!isPausedRef.current && phaseRef.current === 'PLAYING') {
             launchStuckBalls();
           }
         }}
@@ -1701,6 +1774,18 @@ export const BlockBreakerOverlay = forwardRef<
           Back
         </button>
       </div>
+      {isPaused && (
+        <ArcadePauseOverlay
+          title="Block Breaker"
+          options={PAUSE_OPTIONS}
+          focusedIndex={pauseFocus}
+          onFocusIndex={(idx) => {
+            pauseFocusRef.current = idx;
+            setPauseFocus(idx);
+          }}
+          onSelect={handlePauseSelect}
+        />
+      )}
     </div>
   );
 });

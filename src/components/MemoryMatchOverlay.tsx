@@ -24,6 +24,13 @@ import {
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
 import { MEMORY_ICON_DEFS, MemoryCardIcon, MemoryIconDef } from './MemoryMatchIcons';
+import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+
+const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
+  { id: 'continue', label: 'Continue' },
+  { id: 'restart', label: 'Restart Round' },
+  { id: 'exit', label: 'Exit' },
+];
 
 export type MemoryMatchDirection = 'up' | 'down' | 'left' | 'right';
 
@@ -162,6 +169,9 @@ export const MemoryMatchOverlay = forwardRef<
   const startFocusRef = useRef<StartFocus>({ kind: 'start' });
   const mismatchTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const isPausedRef = useRef<boolean>(false);
+  const pauseFocusRef = useRef<number>(0);
+  const pendingMismatchFlipRef = useRef<boolean>(false);
 
   const onBackToArcadeRef = useRef(onBackToArcade);
   onBackToArcadeRef.current = onBackToArcade;
@@ -199,6 +209,8 @@ export const MemoryMatchOverlay = forwardRef<
   const [lastMatchPair, setLastMatchPair] = useState<number[]>([]);
   const [new4x3Best, setNew4x3Best] = useState<boolean>(false);
   const [completedAllMsg, setCompletedAllMsg] = useState<string>('');
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [pauseFocus, setPauseFocus] = useState<number>(0);
 
   const recentNamesRef = useRef(recentNames);
   recentNamesRef.current = recentNames;
@@ -315,11 +327,69 @@ export const MemoryMatchOverlay = forwardRef<
   }, [startLevel]);
 
   const exitGame = useCallback(() => {
+    isPausedRef.current = false;
+    setIsPaused(false);
+    pendingMismatchFlipRef.current = false;
     clearTimers();
     blurInputsClean();
     commitRunToLeaderboard();
     onBackToArcadeRef.current();
   }, [clearTimers, blurInputsClean, commitRunToLeaderboard]);
+
+  const finishMismatchFlip = useCallback(() => {
+    pendingMismatchFlipRef.current = false;
+    flippedRef.current = [];
+    lockedRef.current = false;
+    setFlippedIndices([]);
+    setStatusNote(null);
+    if (modeRef.current === 2) {
+      const nextPlayer: 0 | 1 = currentPlayerRef.current === 0 ? 1 : 0;
+      currentPlayerRef.current = nextPlayer;
+      setCurrentPlayer(nextPlayer);
+    }
+  }, []);
+
+  const openPause = useCallback(() => {
+    if (phaseRef.current !== 'PLAYING') return;
+    if (mismatchTimerRef.current !== null) {
+      window.clearTimeout(mismatchTimerRef.current);
+      mismatchTimerRef.current = null;
+      pendingMismatchFlipRef.current = true;
+    }
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    pauseFocusRef.current = 0;
+    setPauseFocus(0);
+    isPausedRef.current = true;
+    setIsPaused(true);
+  }, []);
+
+  const closePause = useCallback(() => {
+    if (!isPausedRef.current) return;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    if (pendingMismatchFlipRef.current) {
+      finishMismatchFlip();
+    }
+  }, [finishMismatchFlip]);
+
+  const handlePauseSelect = useCallback(
+    (id: PauseMenuOption['id']) => {
+      if (id === 'continue') {
+        closePause();
+      } else if (id === 'restart') {
+        isPausedRef.current = false;
+        setIsPaused(false);
+        pendingMismatchFlipRef.current = false;
+        startLevel(levelIdxRef.current);
+      } else if (id === 'exit') {
+        exitGame();
+      }
+    },
+    [closePause, startLevel, exitGame]
+  );
 
   const returnToStart = useCallback(() => {
     clearTimers();
@@ -517,6 +587,19 @@ export const MemoryMatchOverlay = forwardRef<
 
   const handleDirection = useCallback(
     (dir: MemoryMatchDirection) => {
+      if (isPausedRef.current) {
+        if (dir === 'up' || dir === 'left') {
+          const next = (pauseFocusRef.current - 1 + PAUSE_OPTIONS.length) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        } else if (dir === 'down' || dir === 'right') {
+          const next = (pauseFocusRef.current + 1) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        }
+        return;
+      }
+
       const currentPhase = phaseRef.current;
 
       if (currentPhase === 'START') {
@@ -590,6 +673,12 @@ export const MemoryMatchOverlay = forwardRef<
   );
 
   const handleConfirm = useCallback(() => {
+    if (isPausedRef.current) {
+      const option = PAUSE_OPTIONS[pauseFocusRef.current];
+      if (option) handlePauseSelect(option.id);
+      return;
+    }
+
     const currentPhase = phaseRef.current;
 
     if (currentPhase === 'START') {
@@ -650,10 +739,8 @@ export const MemoryMatchOverlay = forwardRef<
       }
       flipCard(cardFocusRef.current);
     }
-  }, [startNewGame, startLevel, returnToStart, exitGame, flipCard]);
+  }, [startNewGame, startLevel, returnToStart, exitGame, flipCard, handlePauseSelect]);
 
-  // Back/Escape never exits Memory Match — it only blurs active text input.
-  // Players leave using the navigable Exit button.
   const handleBack = useCallback(() => {
     const el1 = p1InputRef.current;
     if (el1 && isActivelyEditingTextElement(el1)) {
@@ -667,8 +754,14 @@ export const MemoryMatchOverlay = forwardRef<
       el2.blur();
       return;
     }
-    // Safe no-op
-  }, []);
+    if (isPausedRef.current) {
+      closePause();
+      return;
+    }
+    if (phaseRef.current === 'PLAYING') {
+      openPause();
+    }
+  }, [closePause, openPause]);
 
   useImperativeHandle(
     ref,
@@ -728,7 +821,7 @@ export const MemoryMatchOverlay = forwardRef<
   const p2Display = getPlayerLabel(1);
 
   return (
-    <div className="tv-surface flex w-full max-w-[780px] flex-col gap-3 rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-4 text-white shadow-2xl sm:gap-4 sm:p-6">
+    <div className="tv-surface relative flex w-full max-w-[780px] flex-col gap-3 rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-4 text-white shadow-2xl sm:gap-4 sm:p-6">
       {/* Compact Header HUD */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2 className="font-display text-xl font-light tracking-tight text-white sm:text-2xl">
@@ -1255,6 +1348,18 @@ export const MemoryMatchOverlay = forwardRef<
             </button>
           </div>
         </div>
+      )}
+      {isPaused && (
+        <ArcadePauseOverlay
+          title="Memory Match"
+          options={PAUSE_OPTIONS}
+          focusedIndex={pauseFocus}
+          onFocusIndex={(idx) => {
+            pauseFocusRef.current = idx;
+            setPauseFocus(idx);
+          }}
+          onSelect={handlePauseSelect}
+        />
       )}
     </div>
   );

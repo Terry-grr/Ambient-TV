@@ -21,6 +21,13 @@ import {
   shouldUseReadOnlyNavigationGuard,
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
+import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+
+const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
+  { id: 'continue', label: 'Continue' },
+  { id: 'restart', label: 'Restart Round' },
+  { id: 'exit', label: 'Exit' },
+];
 
 export type MakeTenDirection = 'up' | 'down' | 'left' | 'right';
 
@@ -310,6 +317,9 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     const playFocusRef = useRef<number>(0); // 0..5 = tiles, 6 = Reset, 7 = Enter, 8 = Exit
     const timerRef = useRef<number | null>(null);
     const noticeTimerRef = useRef<number | null>(null);
+    const isPausedRef = useRef<boolean>(false);
+    const pauseFocusRef = useRef<number>(0);
+    const pausedFromPhaseRef = useRef<GamePhase>('PLAYING');
 
     const onBackToArcadeRef = useRef(onBackToArcade);
     onBackToArcadeRef.current = onBackToArcade;
@@ -343,6 +353,8 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     const [feedback, setFeedback] = useState<string | null>(null);
     const [shakeKey, setShakeKey] = useState<number>(0);
     const [sparkKey, setSparkKey] = useState<number>(0);
+    const [isPaused, setIsPaused] = useState<boolean>(false);
+    const [pauseFocus, setPauseFocus] = useState<number>(0);
 
     const recentNamesRef = useRef(recentNames);
     recentNamesRef.current = recentNames;
@@ -516,11 +528,56 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     }, [blurNameInputClean]);
 
     const exitGame = useCallback(() => {
+      isPausedRef.current = false;
+      setIsPaused(false);
       clearPendingTimer();
       clearNoticeTimer();
       blurNameInputClean();
       onBackToArcadeRef.current();
     }, [clearPendingTimer, clearNoticeTimer, blurNameInputClean]);
+
+    const openPause = useCallback(() => {
+      const curPhase = phaseRef.current;
+      if (curPhase !== 'PLAYING' && curPhase !== 'OVERSHOOT' && curPhase !== 'CELEBRATE') {
+        return;
+      }
+      pausedFromPhaseRef.current = curPhase;
+      clearPendingTimer();
+      clearNoticeTimer();
+      pauseFocusRef.current = 0;
+      setPauseFocus(0);
+      isPausedRef.current = true;
+      setIsPaused(true);
+    }, [clearPendingTimer, clearNoticeTimer]);
+
+    const closePause = useCallback(() => {
+      if (!isPausedRef.current) return;
+      isPausedRef.current = false;
+      setIsPaused(false);
+      const fromPhase = pausedFromPhaseRef.current;
+      pausedFromPhaseRef.current = 'PLAYING';
+      if (fromPhase === 'CELEBRATE') {
+        advanceAfterCelebrate();
+      } else if (fromPhase === 'OVERSHOOT') {
+        resetCurrentRound();
+      }
+    }, [advanceAfterCelebrate, resetCurrentRound]);
+
+    const handlePauseSelect = useCallback(
+      (id: PauseMenuOption['id']) => {
+        if (id === 'continue') {
+          closePause();
+        } else if (id === 'restart') {
+          isPausedRef.current = false;
+          setIsPaused(false);
+          pausedFromPhaseRef.current = 'PLAYING';
+          loadRound(roundRef.current, 1);
+        } else if (id === 'exit') {
+          exitGame();
+        }
+      },
+      [closePause, loadRound, exitGame]
+    );
 
     const pickTile = useCallback((tileIndex: number) => {
       if (phaseRef.current !== 'PLAYING') return;
@@ -631,6 +688,19 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     ]);
 
     const handleDirection = useCallback((dir: MakeTenDirection) => {
+      if (isPausedRef.current) {
+        if (dir === 'up' || dir === 'left') {
+          const next = (pauseFocusRef.current - 1 + PAUSE_OPTIONS.length) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        } else if (dir === 'down' || dir === 'right') {
+          const next = (pauseFocusRef.current + 1) % PAUSE_OPTIONS.length;
+          pauseFocusRef.current = next;
+          setPauseFocus(next);
+        }
+        return;
+      }
+
       const currentPhase = phaseRef.current;
 
       if (currentPhase === 'START') {
@@ -766,6 +836,12 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     }, []);
 
     const handleConfirm = useCallback(() => {
+      if (isPausedRef.current) {
+        const option = PAUSE_OPTIONS[pauseFocusRef.current];
+        if (option) handlePauseSelect(option.id);
+        return;
+      }
+
       const currentPhase = phaseRef.current;
 
       if (currentPhase === 'START') {
@@ -844,10 +920,9 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       submitEquation,
       commitScoreWithName,
       skipScoreRecording,
+      handlePauseSelect,
     ]);
 
-    // Back/Escape is intentionally suppressed so a child cannot accidentally exit;
-    // it only blurs active text input, and exiting uses the navigable Exit button.
     const handleBack = useCallback(() => {
       const el = nameInputRef.current;
       if (el && isActivelyEditingTextElement(el)) {
@@ -855,8 +930,15 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
         el.blur();
         return;
       }
-      // Safe no-op
-    }, []);
+      if (isPausedRef.current) {
+        closePause();
+        return;
+      }
+      const curPhase = phaseRef.current;
+      if (curPhase === 'PLAYING' || curPhase === 'OVERSHOOT' || curPhase === 'CELEBRATE') {
+        openPause();
+      }
+    }, [closePause, openPause]);
 
     useImperativeHandle(
       ref,
@@ -896,18 +978,6 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       };
     }, [clearPendingTimer, clearNoticeTimer]);
 
-    // Guide dots for the target: clusters of 5 for targets 1..20; proportional 20-dot cap for 21+
-    const dotGroups: number[][] = [];
-    const useProportionalDots = target > 20;
-    const displayDotCount = useProportionalDots ? 20 : target;
-    for (let i = 0; i < displayDotCount; i += 5) {
-      const group: number[] = [];
-      for (let j = i; j < Math.min(i + 5, displayDotCount); j++) {
-        group.push(j);
-      }
-      dotGroups.push(group);
-    }
-
     const equationsTotal = equationsRequired(round);
 
     const tileById = new Map<number, number>();
@@ -934,9 +1004,44 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
 
     const isOvershoot = phase === 'OVERSHOOT';
     const isCelebrate = phase === 'CELEBRATE';
+    const compactDots = target > 10 || pickedValues.length >= 3;
+    const dotSizeClass = compactDots
+      ? 'h-2.5 w-2.5 sm:h-3 sm:w-3'
+      : 'h-3.5 w-3.5 sm:h-4 sm:w-4';
+
+    const renderDotTerm = (count: number, dotClass: string, maxLiteral: number) => {
+      if (count > maxLiteral) {
+        return (
+          <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-xs font-semibold tabular-nums text-white/90 sm:text-sm">
+            <span className={`inline-block rounded-full border ${dotSizeClass} ${dotClass}`} />
+            × {count}
+          </span>
+        );
+      }
+      const chunks: number[][] = [];
+      for (let i = 0; i < count; i += 5) {
+        const chunk: number[] = [];
+        for (let j = i; j < Math.min(i + 5, count); j++) chunk.push(j);
+        chunks.push(chunk);
+      }
+      return (
+        <span className="inline-flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
+          {chunks.map((chunk, cIdx) => (
+            <span key={cIdx} className="inline-flex items-center gap-1">
+              {chunk.map((dIdx) => (
+                <span
+                  key={dIdx}
+                  className={`inline-block rounded-full border transition-colors ${dotSizeClass} ${dotClass}`}
+                />
+              ))}
+            </span>
+          ))}
+        </span>
+      );
+    };
 
     return (
-      <div className="tv-surface flex max-h-[94vh] w-full max-w-[700px] flex-col gap-2.5 overflow-y-auto rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-4 text-white shadow-2xl sm:gap-3 sm:p-5">
+      <div className="tv-surface relative flex max-h-[94vh] w-full max-w-[760px] flex-col gap-2.5 overflow-y-auto rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-4 text-white shadow-2xl sm:gap-3 sm:p-5">
         {/* Compact Header */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <h2 className="font-display text-xl font-light tracking-tight text-white sm:text-2xl">
@@ -1386,42 +1491,15 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2.5 sm:flex-nowrap sm:gap-3">
-                {/* Guide dots positioned on the left where the target was */}
-                <div
-                  aria-label={`${target} guide dots`}
-                  className={`flex shrink-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 ${
-                    displayDotCount > 10
-                      ? 'max-w-[172px]'
-                      : 'max-w-[116px]'
-                  }`}
-                >
-                  {dotGroups.map((group, gIdx) => (
-                    <div key={gIdx} className="flex items-center gap-1">
-                      {group.map((dotIdx) => (
-                        <span
-                          key={dotIdx}
-                          className={`h-3 w-3 rounded-full border transition-colors sm:h-3.5 sm:w-3.5 ${
-                            isOvershoot
-                              ? 'border-rose-300/80 bg-rose-400/70'
-                              : isCelebrate
-                              ? 'border-emerald-200 bg-emerald-400'
-                              : 'border-amber-300/60 bg-amber-400/20'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Live equation built as tiles are pressed (shows <expr> = <target>) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 sm:flex-nowrap">
+                {/* Large Equation + visual Dot Equation directly underneath */}
                 <div
                   aria-live="polite"
-                  className="flex min-h-[44px] min-w-[150px] flex-1 items-center justify-center rounded-xl bg-white/[0.04] px-3 py-1.5 text-center tabular-nums"
+                  className="flex min-h-[92px] min-w-[200px] flex-1 flex-col items-center justify-center gap-2 rounded-2xl bg-white/[0.04] px-4 py-2.5 text-center tabular-nums"
                 >
                   {expressionText ? (
                     <p
-                      className={`font-display text-lg font-semibold tracking-wide sm:text-2xl ${
+                      className={`font-display text-3xl font-bold leading-tight tracking-wide sm:text-4xl ${
                         isCelebrate
                           ? 'animate-maketen-pop text-emerald-300'
                           : isOvershoot
@@ -1443,14 +1521,79 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                       </span>
                     </p>
                   ) : (
-                    <p className="text-xs text-white/45 sm:text-sm">
+                    <p className="text-base font-medium text-white/55 sm:text-lg">
                       Pick tiles, then press Enter
                     </p>
                   )}
+
+                  {/* Dot equation matching the numbers above (e.g. ●● + ●●● = ●●●●●●) */}
+                  <div
+                    aria-label={
+                      pickedValues.length > 0
+                        ? `Dot equation for ${expressionText} equals ${target}`
+                        : `${target} target guide dots`
+                    }
+                    className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5"
+                  >
+                    {pickedValues.map((val, idx) => {
+                      const isNeg = val < 0;
+                      const dotClass = isCelebrate
+                        ? 'border-emerald-200 bg-emerald-300'
+                        : isOvershoot
+                        ? 'border-rose-300/90 bg-rose-400/60'
+                        : isNeg
+                        ? 'border-rose-300/85 bg-rose-400/25'
+                        : 'border-white/90 bg-white/90';
+                      return (
+                        <React.Fragment key={`${idx}-${val}`}>
+                          {idx > 0 && (
+                            <span
+                              className={`text-lg font-bold leading-none sm:text-xl ${
+                                isCelebrate
+                                  ? 'text-emerald-300'
+                                  : isOvershoot
+                                  ? 'text-rose-300'
+                                  : isNeg
+                                  ? 'text-rose-300'
+                                  : 'text-white/80'
+                              }`}
+                            >
+                              {isNeg ? '-' : '+'}
+                            </span>
+                          )}
+                          {renderDotTerm(Math.abs(val), dotClass, 12)}
+                        </React.Fragment>
+                      );
+                    })}
+
+                    {pickedValues.length > 0 && (
+                      <span
+                        className={`text-lg font-bold leading-none sm:text-xl ${
+                          isCelebrate
+                            ? 'text-emerald-300'
+                            : isOvershoot
+                            ? 'text-rose-300'
+                            : 'text-amber-300'
+                        }`}
+                      >
+                        =
+                      </span>
+                    )}
+
+                    {renderDotTerm(
+                      target,
+                      isCelebrate
+                        ? 'border-emerald-200 bg-emerald-400'
+                        : isOvershoot
+                        ? 'border-rose-300/90 bg-rose-400/75'
+                        : 'border-amber-300/85 bg-amber-300/75',
+                      20
+                    )}
+                  </div>
                 </div>
 
                 {/* Large, obvious Target badge on the right side */}
-                <div className="flex shrink-0 flex-col items-center justify-center rounded-2xl border-2 border-amber-300/65 bg-amber-400/15 px-4 py-1.5 tabular-nums sm:min-w-[104px] sm:px-5">
+                <div className="flex shrink-0 flex-col items-center justify-center rounded-2xl border-2 border-amber-300/65 bg-amber-400/15 px-4 py-2 tabular-nums sm:min-w-[104px] sm:px-5">
                   <span className="text-[10px] font-semibold tracking-widest text-amber-200/90 uppercase sm:text-xs">
                     Target
                   </span>
@@ -1476,8 +1619,8 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               )}
             </div>
 
-            {/* Large 2x3 Number Tile Grid */}
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+            {/* Compact 2x3 Number Tile Grid */}
+            <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
               {tiles.map((tile, idx) => {
                 const pickedOrder = pickedIds.indexOf(tile.id);
                 const isPicked = pickedOrder !== -1;
@@ -1498,7 +1641,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
                       setPlayFocus(idx);
                       pickTile(idx);
                     }}
-                    className={`relative flex min-h-[72px] items-center justify-center rounded-2xl border-2 text-3xl font-semibold tabular-nums transition-transform focus:outline-none sm:min-h-[84px] sm:text-4xl ${
+                    className={`relative flex min-h-[56px] items-center justify-center rounded-xl border-2 text-2xl font-semibold tabular-nums transition-transform focus:outline-none sm:min-h-[64px] sm:text-3xl ${
                       isPicked
                         ? 'border-white/10 bg-white/[0.03] text-white/25'
                         : blockedFirstNegative
@@ -1577,6 +1720,18 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               </button>
             </div>
           </div>
+        )}
+        {isPaused && (
+          <ArcadePauseOverlay
+            title="Make 10"
+            options={PAUSE_OPTIONS}
+            focusedIndex={pauseFocus}
+            onFocusIndex={(idx) => {
+              pauseFocusRef.current = idx;
+              setPauseFocus(idx);
+            }}
+            onSelect={handlePauseSelect}
+          />
         )}
       </div>
     );

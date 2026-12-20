@@ -1572,6 +1572,29 @@ public class MainActivity extends BridgeActivity {
             }
             return true;
         }
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            int action = event.getAction();
+            if (jsGameModalActive && reactReady && !jsFallbackActive && !jsTextInputPassthrough && wv != null) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    if (event.getRepeatCount() == 0) {
+                        triggerForegroundFreezeProbe("game_back_key");
+                        wv.evaluateJavascript(
+                            "window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true}));",
+                            null
+                        );
+                    }
+                    return true;
+                }
+                if (action == KeyEvent.ACTION_UP) {
+                    wv.evaluateJavascript(
+                        "window.dispatchEvent(new KeyboardEvent('keyup',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true}));",
+                        null
+                    );
+                    return true;
+                }
+                return true;
+            }
+        }
         if (isOkKeyCode(event.getKeyCode())) {
             int action = event.getAction();
             if (jsGameModalActive && reactReady && !jsFallbackActive && !jsTextInputPassthrough && wv != null) {
