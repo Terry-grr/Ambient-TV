@@ -59,7 +59,8 @@ public class MainActivity extends BridgeActivity {
     private static final float JOYSTICK_PRESS_THRESHOLD = 0.55f;
     private static final float JOYSTICK_RELEASE_THRESHOLD = 0.35f;
     private static final float JOYSTICK_AXIS_SWITCH_HYSTERESIS = 0.15f;
-    private static final long NATIVE_BOOT_WATCHDOG_MS = 6500L;
+    private static final long NATIVE_BOOT_WATCHDOG_MS = 5500L;
+    private static final long WARM_RESUME_SPLASH_FAILSAFE_MS = 1500L;
     private static final long FREEZE_WATCHDOG_MS = 15000L;
     private static final long ACTIVE_UI_PROBE_INTERVAL_MS = 4500L;
 
@@ -71,6 +72,9 @@ public class MainActivity extends BridgeActivity {
     private boolean okLongPressTriggered = false;
     private boolean interceptingBridgeContentView = false;
     private volatile boolean reactReady = false;
+    private volatile boolean reactMounted = false;
+    private volatile boolean pageReady = false;
+    private volatile boolean hasPausedOnce = false;
     private volatile boolean jsFallbackActive = false;
     private volatile boolean jsTextInputPassthrough = false;
     private volatile boolean activityStopped = false;
@@ -126,16 +130,54 @@ public class MainActivity extends BridgeActivity {
         if (isFinishing() || isDestroyed() || activityStopped) {
             return;
         }
+        rendererEvictedInBackground = false;
+        reactReady = false;
+        reactMounted = false;
+        pageReady = false;
         try {
             recreate();
         } catch (Throwable ex) {
             Log.e(LOG_TAG, "Recreate on resume failed", ex);
             lastWebViewError = "WebView renderer closed.";
+            dismissNativeSplash(true);
             showNativeHomeFallback(
                 "WebView failed to load",
                 "The WebView renderer closed unexpectedly. Safe Home kept your launcher running."
             );
         }
+    };
+
+    private volatile String lastSplashFailsafeReason = "unknown";
+    private final Runnable splashFailsafeRunnable = () -> {
+        if (isFinishing() || isDestroyed() || activityStopped) {
+            return;
+        }
+        if (splashOverlay == null || nativeFallbackView != null) {
+            return;
+        }
+        if ((reactMounted || reactReady) && !rendererEvictedInBackground && !recreatePostedAfterEviction) {
+            Log.i(LOG_TAG, "Splash failsafe dismissing cover for mounted WebView (" + lastSplashFailsafeReason + ").");
+            revealWebViewAndDismissSplash(false, true);
+            return;
+        }
+        Log.e(LOG_TAG, "Splash failsafe triggered Safe Home (" + lastSplashFailsafeReason + ").");
+        AmbientDiagnosticsLog.logNative(
+            this,
+            "error",
+            "native",
+            "splash_failsafe",
+            "reason=" + lastSplashFailsafeReason
+                + " reactMounted=" + reactMounted
+                + " pageReady=" + pageReady
+                + " evicted=" + rendererEvictedInBackground
+                + " availMemMb=" + AmbientDiagnosticsLog.getAvailMemMb(this),
+            true
+        );
+        dismissNativeSplash(true);
+        showNativeHomeFallback(
+            "Launcher took too long to resume",
+            "Safe Home kept your TV responsive. Select Reload to restart the launcher."
+        );
     };
 
     private final Runnable activeUiHeartbeatRunnable = () -> {
@@ -227,20 +269,27 @@ public class MainActivity extends BridgeActivity {
     };
 
     private final Runnable bootWatchdogRunnable = () -> {
-        if (reactReady || jsFallbackActive || isFinishing() || isDestroyed()) {
+        if (reactReady || reactMounted || jsFallbackActive || isFinishing() || isDestroyed()) {
+            if ((reactMounted || reactReady) && splashOverlay != null && !rendererEvictedInBackground && !recreatePostedAfterEviction) {
+                revealWebViewAndDismissSplash(false, true);
+            }
             return;
         }
         if (!bridgeInitFailed && getBridge() != null && getBridge().getWebView() != null) {
+            // Always resume Chromium timers BEFORE probing JS readiness so evaluation never stalls behind pauseTimers().
+            resumeWebViewIfPaused();
             final WebView wv = getBridge().getWebView();
             try {
                 wv.evaluateJavascript(
                     "(function(){ return String(Boolean(window.__AMBIENT_TV_MOUNTED__)) + '|' + String(Boolean(window.__AMBIENT_TV_FALLBACK_SHOWN__)); })()",
                     value -> {
-                        if (isFinishing() || isDestroyed() || reactReady) {
+                        if (isFinishing() || isDestroyed() || reactReady || reactMounted) {
                             return;
                         }
                         if (value != null && value.contains("true|")) {
                             Log.i(LOG_TAG, "Watchdog confirmed __AMBIENT_TV_MOUNTED__ via evaluateJavascript.");
+                            reactMounted = true;
+                            pageReady = true;
                             reactReady = true;
                             hideNativeHomeFallback();
                             revealWebViewAndDismissSplash(true);
@@ -457,12 +506,15 @@ public class MainActivity extends BridgeActivity {
 
     private void onWebViewReadySignal(String source) {
         Log.i(LOG_TAG, "WebView ready signal received (" + source + ")");
+        reactMounted = true;
+        pageReady = true;
         reactReady = true;
         jsFallbackActive = false;
         jsTextInputPassthrough = false;
         jsInteractiveActive = false;
         runOnUiThread(() -> {
             bootHandler.removeCallbacks(bootWatchdogRunnable);
+            cancelSplashFailsafe();
             disarmForegroundFreezeWatchdog("webview_ready");
             hideNativeHomeFallback();
             revealWebViewAndDismissSplash(true);
@@ -471,11 +523,11 @@ public class MainActivity extends BridgeActivity {
 
     private void showBootTimeoutSafeHome() {
         String appUrl = getBridge() != null ? getBridge().getAppUrl() : "https://localhost";
-        String detail = "WebView did not fire a ready event within 6.5 seconds.\nSource: " + appUrl;
+        String detail = "WebView did not fire a ready event within 5.5 seconds.\nSource: " + appUrl;
         if (lastWebViewError != null && !lastWebViewError.trim().isEmpty()) {
             detail += "\nDetails: " + lastWebViewError.trim();
         }
-        Log.e(LOG_TAG, "6.5s boot watchdog triggered Safe Home: " + detail.replace("\n", " | "));
+        Log.e(LOG_TAG, "5.5s boot watchdog triggered Safe Home: " + detail.replace("\n", " | "));
         AmbientDiagnosticsLog.logNative(
             this,
             "error",
@@ -485,6 +537,7 @@ public class MainActivity extends BridgeActivity {
                 + " error=" + AmbientDiagnosticsLog.sanitizeText(lastWebViewError, 140),
             true
         );
+        dismissNativeSplash(true);
         showNativeHomeFallback("WebView failed to load", detail);
     }
 
@@ -721,9 +774,27 @@ public class MainActivity extends BridgeActivity {
 
     private void scheduleBootWatchdog() {
         bootHandler.removeCallbacks(bootWatchdogRunnable);
-        if (!reactReady && !jsFallbackActive) {
+        if (!reactReady && !reactMounted && !jsFallbackActive) {
             bootHandler.postDelayed(bootWatchdogRunnable, NATIVE_BOOT_WATCHDOG_MS);
+            scheduleSplashFailsafe(NATIVE_BOOT_WATCHDOG_MS + 350L, "cold_boot");
         }
+    }
+
+    private void scheduleSplashFailsafe(long timeoutMs, String reason) {
+        bootHandler.removeCallbacks(splashFailsafeRunnable);
+        if (splashOverlay == null || nativeFallbackView != null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        lastSplashFailsafeReason = reason;
+        bootHandler.postDelayed(splashFailsafeRunnable, timeoutMs);
+    }
+
+    private void cancelSplashFailsafe() {
+        bootHandler.removeCallbacks(splashFailsafeRunnable);
+    }
+
+    private boolean isNativeUiMounted() {
+        return reactMounted || reactReady;
     }
 
     private void ensureWebViewFocus() {
@@ -883,6 +954,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void dismissNativeSplash(boolean immediate) {
+        cancelSplashFailsafe();
         final View overlay = splashOverlay;
         if (overlay == null) return;
         splashOverlay = null;
@@ -1075,6 +1147,8 @@ public class MainActivity extends BridgeActivity {
     private void retryLauncherLoad() {
         Log.i(LOG_TAG, "Retrying launcher WebView load...");
         reactReady = false;
+        reactMounted = false;
+        pageReady = false;
         jsFallbackActive = false;
         jsTextInputPassthrough = false;
         lastDpadHoldDispatchMs = 0L;
@@ -1082,6 +1156,7 @@ public class MainActivity extends BridgeActivity {
         hideNativeHomeFallback();
         if (!bridgeInitFailed && getBridge() != null && getBridge().getWebView() != null) {
             try {
+                resumeWebViewIfPaused();
                 if (webViewHost != null) {
                     webViewHost.setAlpha(0f);
                 }
@@ -1316,7 +1391,8 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPageCommitVisible(WebView view, String url) {
                 Log.i(LOG_TAG, "WebView onPageCommitVisible: " + url);
-                if (reactReady && !recreatePostedAfterEviction && splashOverlay != null) {
+                pageReady = true;
+                if (isNativeUiMounted() && !rendererEvictedInBackground && !recreatePostedAfterEviction && splashOverlay != null) {
                     runOnUiThread(() -> revealWebViewAndDismissSplash(false, true));
                 }
             }
@@ -1324,11 +1400,13 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPageLoaded(WebView view) {
                 Log.i(LOG_TAG, "WebView onPageLoaded: " + view.getUrl());
-                if (!reactReady && !jsFallbackActive && view != null) {
+                pageReady = true;
+                if (!isNativeUiMounted() && !jsFallbackActive && view != null) {
+                    resumeWebViewIfPaused();
                     view.evaluateJavascript(
                         "Boolean(window.__AMBIENT_TV_MOUNTED__)",
                         value -> {
-                            if ("true".equals(value) && !reactReady) {
+                            if ("true".equals(value) && !isNativeUiMounted()) {
                                 onWebViewReadySignal("onPageLoaded-probe");
                             }
                         }
@@ -1502,6 +1580,17 @@ public class MainActivity extends BridgeActivity {
                 }
             }
             resumeWebViewIfPaused();
+            if (isNativeUiMounted() && !recreatePostedAfterEviction && splashOverlay != null) {
+                revealWebViewAndDismissSplash(false, true);
+            } else if (!isNativeUiMounted() && splashOverlay != null) {
+                scheduleSplashFailsafe(
+                    hasPausedOnce ? WARM_RESUME_SPLASH_FAILSAFE_MS : NATIVE_BOOT_WATCHDOG_MS,
+                    hasPausedOnce ? "onStart_warm" : "onStart_cold"
+                );
+                if (!hasPausedOnce) {
+                    scheduleBootWatchdog();
+                }
+            }
         }
     }
 
@@ -1513,10 +1602,11 @@ public class MainActivity extends BridgeActivity {
         cacheClearedWhileStopped = false;
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, true);
         if (rendererEvictedInBackground) {
-            rendererEvictedInBackground = false;
-            reactReady = false;
+            // Keep rendererEvictedInBackground=true until deferredEvictionRecreateRunnable actually runs
+            // so an interrupted resume->stop cycle never strands the user behind an opaque splash.
             Log.i(LOG_TAG, "Showing instant native cover while recreating WebView after eviction.");
             showInstantNativeReturningCover();
+            scheduleSplashFailsafe(NATIVE_BOOT_WATCHDOG_MS, "eviction_recreate");
             if (!recreatePostedAfterEviction) {
                 recreatePostedAfterEviction = true;
                 if (rootHost != null) {
@@ -1527,11 +1617,17 @@ public class MainActivity extends BridgeActivity {
             }
             return;
         }
-        // Always resume WebView & JS timers immediately on the main thread before returning
+        // Always resume WebView & JS timers immediately on the main thread before any JS interaction.
         resumeWebViewIfPaused();
         dispatchLifecycleEventToJs("tv-app-foreground");
-        if (reactReady && splashOverlay != null) {
+        if (isNativeUiMounted() && !recreatePostedAfterEviction && splashOverlay != null) {
             revealWebViewAndDismissSplash(false, true);
+        } else if (!isNativeUiMounted() && splashOverlay != null) {
+            if (hasPausedOnce || pageReady) {
+                scheduleSplashFailsafe(WARM_RESUME_SPLASH_FAILSAFE_MS, "onResume_warm");
+            } else {
+                scheduleBootWatchdog();
+            }
         }
         if (windowHasFocus) {
             HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
@@ -1562,6 +1658,7 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         activityStopped = true;
         activityPaused = true;
+        hasPausedOnce = true;
         if (rootHost != null) {
             rootHost.removeCallbacks(deferredEvictionRecreateRunnable);
         }
@@ -1570,6 +1667,7 @@ public class MainActivity extends BridgeActivity {
         clearActiveMotionDpad(false);
         okHandler.removeCallbacks(okLongPressRunnable);
         bootHandler.removeCallbacks(bootWatchdogRunnable);
+        cancelSplashFailsafe();
         disarmForegroundFreezeWatchdog("onStop");
         dispatchLifecycleEventToJs("tv-app-background");
         pauseWebViewIfActive();
@@ -1617,11 +1715,14 @@ public class MainActivity extends BridgeActivity {
         super.onWindowFocusChanged(hasFocus);
         windowHasFocus = hasFocus;
         if (hasFocus) {
+            if (!rendererEvictedInBackground && !activityStopped) {
+                resumeWebViewIfPaused();
+            }
             if (!activityPaused) {
                 HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, true);
                 HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
             }
-            if (reactReady && !recreatePostedAfterEviction && splashOverlay != null) {
+            if (isNativeUiMounted() && !rendererEvictedInBackground && !recreatePostedAfterEviction && splashOverlay != null) {
                 revealWebViewAndDismissSplash(false, true);
             }
             applyImmersiveFullscreenMode();
@@ -1658,8 +1759,13 @@ public class MainActivity extends BridgeActivity {
         }
         applyImmersiveFullscreenMode();
         applyKeepScreenOnPreference();
-        if (reactReady && !recreatePostedAfterEviction && splashOverlay != null) {
+        if (isNativeUiMounted() && !rendererEvictedInBackground && !recreatePostedAfterEviction && splashOverlay != null) {
             revealWebViewAndDismissSplash(false, true);
+        } else if (!isNativeUiMounted() && !rendererEvictedInBackground && splashOverlay != null) {
+            scheduleSplashFailsafe(
+                hasPausedOnce || pageReady ? WARM_RESUME_SPLASH_FAILSAFE_MS : NATIVE_BOOT_WATCHDOG_MS,
+                "onNewIntent"
+            );
         }
         if (nativeFallbackView != null && primaryFallbackBtn != null) {
             primaryFallbackBtn.requestFocus();

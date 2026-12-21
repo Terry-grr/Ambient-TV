@@ -1566,23 +1566,55 @@ export default function App() {
   useEffect(() => {
     if (isPageVisible) return;
     const keepUrls = activeWallpaper ? [activeWallpaper.imageUrl] : [];
-    const runTrim = () => {
-      if (document.visibilityState === 'visible') return;
-      releaseUnusedFullResUrls(keepUrls);
-      releaseBackgroundThumbCaches(keepUrls);
-    };
+    const CHUNK_SIZE = 6;
+    let canceled = false;
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+    let phase: 'fullres' | 'thumbs' = 'fullres';
     const winWithIdle = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
-    if (typeof winWithIdle.requestIdleCallback === 'function') {
-      const idleId = winWithIdle.requestIdleCallback(runTrim, { timeout: 2000 });
-      return () => {
+
+    const scheduleNext = (fallbackDelayMs: number) => {
+      if (canceled || document.visibilityState === 'visible') return;
+      if (typeof winWithIdle.requestIdleCallback === 'function') {
+        idleId = winWithIdle.requestIdleCallback(runTrimSlice, { timeout: 2000 });
+      } else {
+        timerId = window.setTimeout(runTrimSlice, fallbackDelayMs);
+      }
+    };
+
+    const runTrimSlice = () => {
+      idleId = null;
+      timerId = null;
+      if (canceled || document.visibilityState === 'visible') return;
+      if (phase === 'fullres') {
+        const remaining = releaseUnusedFullResUrls(keepUrls, CHUNK_SIZE);
+        if (remaining > 0) {
+          scheduleNext(350);
+          return;
+        }
+        phase = 'thumbs';
+        scheduleNext(350);
+        return;
+      }
+      const remaining = releaseBackgroundThumbCaches(keepUrls, CHUNK_SIZE);
+      if (remaining > 0) {
+        scheduleNext(350);
+      }
+    };
+
+    timerId = window.setTimeout(() => scheduleNext(250), 1200);
+    return () => {
+      canceled = true;
+      if (idleId !== null) {
         winWithIdle.cancelIdleCallback?.(idleId);
-      };
-    }
-    const timerId = window.setTimeout(runTrim, 1200);
-    return () => window.clearTimeout(timerId);
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
   }, [isPageVisible, activeWallpaper]);
 
   const pinnedWallpaper = useMemo(() => {

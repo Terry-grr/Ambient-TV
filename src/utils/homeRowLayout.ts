@@ -105,9 +105,9 @@ export function getDrawerMiddleRowIndex(
   if (installedCount <= 0) {
     return 0;
   }
-  const totalInstalledRows = Math.ceil(installedCount / safeCols);
-  const middleInstalledRow = Math.floor((totalInstalledRows - 1) / 2);
-  return Math.min(totalApps - 1, safeHomeCount + middleInstalledRow * safeCols);
+  const firstRowCount = Math.min(safeCols, installedCount);
+  const middleColOffset = Math.floor((firstRowCount - 1) / 2);
+  return Math.min(totalApps - 1, safeHomeCount + middleColOffset);
 }
 
 export function computeDrawerBrowseDpadStep(params: {

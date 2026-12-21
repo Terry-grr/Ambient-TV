@@ -222,7 +222,10 @@ function registerCropThumbBlobUrl(slug: string, thumbBlob: Blob): string {
  * Releases non-active full-resolution blob URLs when moving to background
  * while keeping lightweight grid thumbnails and IndexedDB originals intact.
  */
-export function releaseUnusedFullResUrls(keepImageUrls: string[] = []): void {
+export function releaseUnusedFullResUrls(
+  keepImageUrls: string[] = [],
+  maxItems = Number.POSITIVE_INFINITY
+): number {
   const keepLocalIds = new Set<string>();
   const keepCropSlugs = new Set<string>();
   for (const ref of keepImageUrls) {
@@ -232,25 +235,39 @@ export function releaseUnusedFullResUrls(keepImageUrls: string[] = []): void {
     if (cropSlug) keepCropSlugs.add(cropSlug.toLowerCase());
   }
 
+  let removed = 0;
+  let remaining = 0;
   for (const [id, url] of Array.from(activeBlobUrls.entries())) {
-    if (!keepLocalIds.has(id)) {
+    if (keepLocalIds.has(id)) continue;
+    if (removed < maxItems) {
       URL.revokeObjectURL(url);
       activeBlobUrls.delete(id);
+      removed += 1;
+    } else {
+      remaining += 1;
     }
   }
   for (const [slug, url] of Array.from(activeCropBlobUrls.entries())) {
-    if (!keepCropSlugs.has(slug)) {
+    if (keepCropSlugs.has(slug)) continue;
+    if (removed < maxItems) {
       URL.revokeObjectURL(url);
       activeCropBlobUrls.delete(slug);
+      removed += 1;
+    } else {
+      remaining += 1;
     }
   }
+  return remaining;
 }
 
 /**
  * Releases cached thumbnail object URLs and preview data URLs when backgrounded
  * so low-RAM TVs reclaim decoded image memory while IndexedDB keeps originals intact.
  */
-export function releaseBackgroundThumbCaches(keepImageUrls: string[] = []): void {
+export function releaseBackgroundThumbCaches(
+  keepImageUrls: string[] = [],
+  maxItems = Number.POSITIVE_INFINITY
+): number {
   const keepLocalIds = new Set<string>();
   const keepCropSlugs = new Set<string>();
   for (const ref of keepImageUrls) {
@@ -260,23 +277,38 @@ export function releaseBackgroundThumbCaches(keepImageUrls: string[] = []): void
     if (cropSlug) keepCropSlugs.add(cropSlug.toLowerCase());
   }
 
+  let removed = 0;
+  let remaining = 0;
   for (const [id, url] of Array.from(activeThumbUrls.entries())) {
-    if (!keepLocalIds.has(id)) {
+    if (keepLocalIds.has(id)) continue;
+    if (removed < maxItems) {
       URL.revokeObjectURL(url);
       activeThumbUrls.delete(id);
+      removed += 1;
+    } else {
+      remaining += 1;
     }
   }
   for (const [slug, url] of Array.from(activeCropThumbUrls.entries())) {
-    if (!keepCropSlugs.has(slug)) {
+    if (keepCropSlugs.has(slug)) continue;
+    if (removed < maxItems) {
       URL.revokeObjectURL(url);
       activeCropThumbUrls.delete(slug);
+      removed += 1;
+    } else {
+      remaining += 1;
     }
   }
   for (const slug of Array.from(activeCropPreviewUrls.keys())) {
-    if (!keepCropSlugs.has(slug)) {
+    if (keepCropSlugs.has(slug)) continue;
+    if (removed < maxItems) {
       activeCropPreviewUrls.delete(slug);
+      removed += 1;
+    } else {
+      remaining += 1;
     }
   }
+  return remaining;
 }
 
 interface StoredPhotoRecord {
