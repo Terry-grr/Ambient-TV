@@ -37,6 +37,7 @@ export interface BlockBreakerHandle {
   handleDirection: (dir: ArcadeDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface BlockBreakerOverlayProps {
@@ -1064,14 +1065,32 @@ export const BlockBreakerOverlay = forwardRef<
     onBackToArcadeRef.current();
   }, [clearHoldFlags, closePause, openPause]);
 
+  const handleHome = useCallback((): boolean => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+      return true;
+    }
+    if (isPausedRef.current) {
+      return true;
+    }
+    if (phaseRef.current === 'PLAYING') {
+      openPause();
+      return true;
+    }
+    return false;
+  }, [openPause]);
+
   useImperativeHandle(
     ref,
     () => ({
       handleDirection,
       handleConfirm,
       handleBack,
+      handleHome,
     }),
-    [handleDirection, handleConfirm, handleBack]
+    [handleDirection, handleConfirm, handleBack, handleHome]
   );
 
   // Sync visual DOM focus when navigating name input inside NAME_ENTRY

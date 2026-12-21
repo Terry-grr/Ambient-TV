@@ -42,6 +42,7 @@ export interface EmojiMatchHandle {
   handleDirection: (dir: EmojiMatchDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface EmojiMatchOverlayProps {
@@ -1317,14 +1318,32 @@ export const EmojiMatchOverlay = forwardRef<
     [attemptSwap]
   );
 
+  const handleHome = useCallback((): boolean => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+      return true;
+    }
+    if (isPausedRef.current) {
+      return true;
+    }
+    if (phaseRef.current === 'PLAYING') {
+      openPause();
+      return true;
+    }
+    return false;
+  }, [openPause]);
+
   useImperativeHandle(
     ref,
     () => ({
       handleDirection,
       handleConfirm,
       handleBack,
+      handleHome,
     }),
-    [handleDirection, handleConfirm, handleBack]
+    [handleDirection, handleConfirm, handleBack, handleHome]
   );
 
   // Sync visual DOM focus when navigating name input inside NAME_ENTRY

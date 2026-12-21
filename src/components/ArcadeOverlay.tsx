@@ -13,6 +13,7 @@ import {
   getArcadeGameRecord,
   getArcadePlayerSummaries,
 } from '../utils/arcadeScores';
+import { deleteTreasureHuntSave } from '../utils/treasureMaze';
 import {
   BlockBreakerHandle,
   BlockBreakerOverlay,
@@ -41,6 +42,7 @@ export interface ArcadeOverlayHandle {
   handleDirection: (dir: SnakeDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface ArcadeOverlayProps {
@@ -184,6 +186,7 @@ export const ArcadeOverlay = forwardRef<
     const target = confirmDeleteNameRef.current;
     if (!target) return;
     deleteArcadePlayer(target);
+    deleteTreasureHuntSave(target);
     refreshRecords();
     const nextList = getArcadePlayerSummaries();
     setPlayers(nextList);
@@ -422,14 +425,43 @@ export const ArcadeOverlay = forwardRef<
     onCloseRef.current();
   }, [closeEditPlayers]);
 
+  const handleHome = useCallback((): boolean => {
+    if (
+      activeGameRef.current === 'snake-one' ||
+      activeGameRef.current === 'snake'
+    ) {
+      return Boolean(snakeRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'block-breaker') {
+      return Boolean(blockBreakerRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'soar') {
+      return Boolean(soarRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'emoji-match') {
+      return Boolean(emojiMatchRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'math_make10') {
+      return Boolean(makeTenRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'memory_match') {
+      return Boolean(memoryMatchRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'treasure_hunt') {
+      return Boolean(treasureHuntRef.current?.handleHome?.());
+    }
+    return false;
+  }, []);
+
   useImperativeHandle(
     ref,
     () => ({
       handleDirection,
       handleConfirm,
       handleBack,
+      handleHome,
     }),
-    [handleDirection, handleConfirm, handleBack]
+    [handleDirection, handleConfirm, handleBack, handleHome]
   );
 
   if (!isOpen) return null;

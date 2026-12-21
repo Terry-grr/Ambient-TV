@@ -37,6 +37,7 @@ export interface SoarArcadeHandle {
   handleDirection: (dir: SoarDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface SoarArcadeOverlayProps {
@@ -1013,14 +1014,32 @@ export const SoarArcadeOverlay = forwardRef<
     onBackToArcadeRef.current();
   }, [clearHoldFlags, closePause, openPause]);
 
+  const handleHome = useCallback((): boolean => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+      return true;
+    }
+    if (isPausedRef.current) {
+      return true;
+    }
+    if (phaseRef.current === 'PLAYING') {
+      openPause();
+      return true;
+    }
+    return false;
+  }, [openPause]);
+
   useImperativeHandle(
     ref,
     () => ({
       handleDirection,
       handleConfirm,
       handleBack,
+      handleHome,
     }),
-    [handleDirection, handleConfirm, handleBack]
+    [handleDirection, handleConfirm, handleBack, handleHome]
   );
 
   // Sync visual DOM focus when navigating name input inside NAME_ENTRY

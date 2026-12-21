@@ -22,11 +22,18 @@ import {
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
 import {
+  BonusCoin,
   centerCameraOn,
   generateTreasureLevel,
+  KeyColor,
   loadTreasureHuntSave,
+  loadTreasureHuntSaves,
+  LockedDoor,
   mazeSizeForLevel,
+  MazeKey,
+  samePoint,
   saveTreasureHuntState,
+  SwitchGate,
   TREASURE_CATALOG,
   TREASURE_VIEW_COLS,
   TREASURE_VIEW_ROWS,
@@ -36,8 +43,14 @@ import {
 } from '../utils/treasureMaze';
 import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
 import {
+  BonusCoinIcon,
   DoorMarkerIcon,
+  FloorSwitchIcon,
+  GateBarrierIcon,
+  KeyItemIcon,
+  LockedDoorIcon,
   PlayerExplorerIcon,
+  PortalPadIcon,
   TreasureSvgIcon,
 } from './TreasureHuntIcons';
 
@@ -47,6 +60,7 @@ export interface TreasureHuntHandle {
   handleDirection: (dir: TreasureHuntDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface TreasureHuntOverlayProps {
@@ -56,6 +70,7 @@ interface TreasureHuntOverlayProps {
 
 type GamePhase =
   | 'START'
+  | 'CONTINUE_PICKER'
   | 'WHO_PLAYING'
   | 'PLAYING'
   | 'PAUSED'
@@ -79,6 +94,53 @@ function labelForTreasure(kind: TreasureKind): string {
   return TREASURE_CATALOG.find((t) => t.kind === kind)?.label ?? 'Treasure';
 }
 
+function labelForKey(color: KeyColor): string {
+  return color === 'ruby' ? 'Ruby' : 'Gold';
+}
+
+function decrementInventory(
+  inv: Partial<Record<TreasureKind, number>>,
+  kind: TreasureKind,
+  amount: number
+): void {
+  if (amount <= 0) return;
+  const nextCount = (inv[kind] ?? 0) - amount;
+  if (nextCount <= 0) {
+    delete inv[kind];
+  } else {
+    inv[kind] = nextCount;
+  }
+}
+
+function cloneSaveState(src: TreasureHuntSaveState): TreasureHuntSaveState {
+  return {
+    ...src,
+    playerPos: { ...src.playerPos },
+    camera: { ...src.camera },
+    inventory: { ...src.inventory },
+    bonusCoins: (src.bonusCoins ?? []).map((c) => ({ ...c })),
+    portals: (src.portals ?? []).map((p) => ({
+      ...p,
+      a: { ...p.a },
+      b: { ...p.b },
+    })),
+    switches: (src.switches ?? []).map((s) => ({
+      ...s,
+      switchPos: { ...s.switchPos },
+      gatePos: { ...s.gatePos },
+    })),
+    doors: (src.doors ?? []).map((d) => ({
+      ...d,
+      pos: { ...d.pos },
+    })),
+    keys: (src.keys ?? []).map((k) => ({
+      ...k,
+      pos: { ...k.pos },
+    })),
+    heldKeys: [...(src.heldKeys ?? [])],
+  };
+}
+
 function totalTreasureCount(inv: Partial<Record<TreasureKind, number>>): number {
   let sum = 0;
   for (const item of TREASURE_CATALOG) {
@@ -93,6 +155,9 @@ export const TreasureHuntOverlay = forwardRef<
 >(({ onBackToArcade, onScoreSaved }, ref) => {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [allSaves, setAllSaves] = useState<TreasureHuntSaveState[]>(() =>
+    loadTreasureHuntSaves()
+  );
   const [savedSnapshot, setSavedSnapshot] = useState<TreasureHuntSaveState | null>(
     () => loadTreasureHuntSave()
   );
@@ -107,8 +172,12 @@ export const TreasureHuntOverlay = forwardRef<
   const phaseRef = useRef<GamePhase>('START');
   const saveReturnPhaseRef = useRef<'PAUSED' | 'LEVEL_COMPLETE'>('PAUSED');
   const gameRef = useRef<TreasureHuntSaveState | null>(null);
+  const pendingNextLevelRef = useRef<TreasureHuntSaveState | null>(null);
   const activePlayerRef = useRef<string>(savedSnapshot?.playerName ?? 'Explorer');
+  const allSavesRef = useRef<TreasureHuntSaveState[]>(allSaves);
+  allSavesRef.current = allSaves;
   const startFocusRef = useRef<number>(0);
+  const continueFocusRef = useRef<number>(0);
   const pauseFocusRef = useRef<number>(0);
   const completeFocusRef = useRef<number>(0);
   const noticeTimerRef = useRef<number | null>(null);
@@ -126,6 +195,7 @@ export const TreasureHuntOverlay = forwardRef<
   const [playerNameInput, setPlayerNameInput] = useState<string>('');
   const [nameFocus, setNameFocus] = useState<NamePickerFocus>({ kind: 'input' });
   const [startFocus, setStartFocus] = useState<number>(0);
+  const [continueFocus, setContinueFocus] = useState<number>(0);
   const [pauseFocus, setPauseFocus] = useState<number>(0);
   const [completeFocus, setCompleteFocus] = useState<number>(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -190,6 +260,7 @@ export const TreasureHuntOverlay = forwardRef<
         ...nextState,
         playerName: resolvedName,
       };
+      pendingNextLevelRef.current = null;
       gameRef.current = stamped;
       phaseRef.current = 'PLAYING';
       setGame(stamped);
@@ -225,20 +296,33 @@ export const TreasureHuntOverlay = forwardRef<
     [blurNameInputClean, startLevelState]
   );
 
-  const continueSavedGame = useCallback(() => {
-    const snapshot = loadTreasureHuntSave() ?? savedSnapshot;
-    if (!snapshot) {
+  const openContinuePicker = useCallback(() => {
+    clearNoticeTimer();
+    const saves = loadTreasureHuntSaves();
+    if (saves.length === 0) {
       openWhoPlaying();
       return;
     }
-    startLevelState(
-      {
-        ...snapshot,
-        inventory: { ...snapshot.inventory },
-      },
-      snapshot.playerName
-    );
-  }, [savedSnapshot, startLevelState, openWhoPlaying]);
+    setAllSaves(saves);
+    allSavesRef.current = saves;
+    setSavedSnapshot(saves[0] ?? null);
+    continueFocusRef.current = 0;
+    setContinueFocus(0);
+    phaseRef.current = 'CONTINUE_PICKER';
+    setPhase('CONTINUE_PICKER');
+  }, [clearNoticeTimer, openWhoPlaying]);
+
+  const continueSelectedSave = useCallback(
+    (chosen: TreasureHuntSaveState) => {
+      startLevelState(cloneSaveState(chosen), chosen.playerName);
+    },
+    [startLevelState]
+  );
+
+  const cancelContinuePicker = useCallback(() => {
+    phaseRef.current = 'START';
+    setPhase('START');
+  }, []);
 
   const advanceToNextLevel = useCallback(() => {
     const cur = gameRef.current;
@@ -246,12 +330,10 @@ export const TreasureHuntOverlay = forwardRef<
       openWhoPlaying();
       return;
     }
-    // Exit side of current maze becomes the entrance side of next level
-    const next = generateTreasureLevel(
-      cur.level + 1,
-      cur.exitSide,
-      cur.inventory
-    );
+    const next =
+      pendingNextLevelRef.current ??
+      generateTreasureLevel(cur.level + 1, cur.exitSide, cur.inventory);
+    pendingNextLevelRef.current = null;
     startLevelState(next, cur.playerName ?? activePlayerRef.current);
   }, [startLevelState, openWhoPlaying]);
 
@@ -264,21 +346,44 @@ export const TreasureHuntOverlay = forwardRef<
     clearNoticeTimer();
     const nextInventory = { ...cur.inventory };
     if (cur.treasureCollected) {
-      const prevCount = nextInventory[cur.treasureKind] ?? 0;
-      if (prevCount <= 1) {
-        delete nextInventory[cur.treasureKind];
-      } else {
-        nextInventory[cur.treasureKind] = prevCount - 1;
-      }
+      decrementInventory(nextInventory, cur.treasureKind, 1);
+    }
+    const collectedCoinsCount = (cur.bonusCoins ?? []).filter(
+      (c) => c.collected
+    ).length;
+    if (collectedCoinsCount > 0) {
+      decrementInventory(nextInventory, 'coin', collectedCoinsCount);
     }
     const resetState: TreasureHuntSaveState = {
       ...cur,
       playerPos: { x: cur.entrancePos.x, y: cur.entrancePos.y },
       treasureCollected: false,
       inventory: nextInventory,
+      bonusCoins: (cur.bonusCoins ?? []).map((c) => ({
+        ...c,
+        collected: false,
+      })),
+      switches: (cur.switches ?? []).map((s) => ({
+        ...s,
+        switchPos: { ...s.switchPos },
+        gatePos: { ...s.gatePos },
+        activated: false,
+      })),
+      doors: (cur.doors ?? []).map((d) => ({
+        ...d,
+        pos: { ...d.pos },
+        opened: false,
+      })),
+      keys: (cur.keys ?? []).map((k) => ({
+        ...k,
+        pos: { ...k.pos },
+        collected: false,
+      })),
+      heldKeys: [],
       camera: centerCameraOn(cur.entrancePos, cur.size),
       updatedAt: Date.now(),
     };
+    pendingNextLevelRef.current = null;
     gameRef.current = resetState;
     phaseRef.current = 'PLAYING';
     setGame(resetState);
@@ -323,8 +428,14 @@ export const TreasureHuntOverlay = forwardRef<
         const toSave: TreasureHuntSaveState =
           saveReturnPhaseRef.current === 'LEVEL_COMPLETE'
             ? {
-                ...generateTreasureLevel(cur.level + 1, cur.exitSide, cur.inventory),
+                ...(pendingNextLevelRef.current ??
+                  generateTreasureLevel(
+                    cur.level + 1,
+                    cur.exitSide,
+                    cur.inventory
+                  )),
                 playerName: cleanName,
+                updatedAt: Date.now(),
               }
             : {
                 ...cur,
@@ -332,6 +443,7 @@ export const TreasureHuntOverlay = forwardRef<
                 updatedAt: Date.now(),
               };
         saveTreasureHuntState(toSave);
+        setAllSaves(loadTreasureHuntSaves());
         setSavedSnapshot(toSave);
         updateBestLevel(cur.level, cleanName);
       }
@@ -411,8 +523,50 @@ export const TreasureHuntOverlay = forwardRef<
         return;
       }
 
-      const nextPlayer = { x: nx, y: ny };
-      const nextCamera = updateCameraForMove(
+      const switches = cur.switches ?? [];
+      const doors = cur.doors ?? [];
+      const keys = cur.keys ?? [];
+      const bonusCoins = cur.bonusCoins ?? [];
+      const portals = cur.portals ?? [];
+      let nextHeldKeys = cur.heldKeys ?? [];
+      let nextDoors: LockedDoor[] = doors;
+      let nextKeys: MazeKey[] = keys;
+      let nextSwitches: SwitchGate[] = switches;
+      let nextBonusCoins: BonusCoin[] = bonusCoins;
+
+      // Closed teal gate blocks movement until its switch is pressed
+      const blockingGate = switches.find(
+        (s) => !s.activated && s.gatePos.x === nx && s.gatePos.y === ny
+      );
+      if (blockingGate) {
+        setBumpKey((k) => k + 1);
+        showBriefNotice('Find the Teal Switch!');
+        return;
+      }
+
+      // Unopened locked door requires consuming one matching key
+      let doorUnlockedNotice: string | null = null;
+      const lockedDoor = doors.find(
+        (d) => !d.opened && d.pos.x === nx && d.pos.y === ny
+      );
+      if (lockedDoor) {
+        const keyIdx = nextHeldKeys.indexOf(lockedDoor.color);
+        if (keyIdx === -1) {
+          setBumpKey((k) => k + 1);
+          showBriefNotice(`Find the ${labelForKey(lockedDoor.color)} Key first!`);
+          return;
+        }
+        nextHeldKeys = nextHeldKeys.filter((_, idx) => idx !== keyIdx);
+        nextDoors = doors.map((d) =>
+          d.color === lockedDoor.color && samePoint(d.pos, lockedDoor.pos)
+            ? { ...d, opened: true }
+            : d
+        );
+        doorUnlockedNotice = `${labelForKey(lockedDoor.color)} Door unlocked!`;
+      }
+
+      let nextPlayer = { x: nx, y: ny };
+      let nextCamera = updateCameraForMove(
         cur.camera,
         nextPlayer,
         dir,
@@ -423,19 +577,76 @@ export const TreasureHuntOverlay = forwardRef<
 
       let nextCollected = cur.treasureCollected;
       let nextInventory = cur.inventory;
-      let pickedJustNow = false;
+      let stepNotice: string | null = doorUnlockedNotice;
 
-      if (
-        !cur.treasureCollected &&
-        nx === cur.treasurePos.x &&
-        ny === cur.treasurePos.y
-      ) {
-        nextCollected = true;
-        pickedJustNow = true;
+      // Bonus coin in dead end adds directly to coin count
+      const coinHere = bonusCoins.find(
+        (c) => !c.collected && c.x === nextPlayer.x && c.y === nextPlayer.y
+      );
+      if (coinHere) {
+        nextBonusCoins = bonusCoins.map((c) =>
+          c.x === coinHere.x && c.y === coinHere.y
+            ? { ...c, collected: true }
+            : c
+        );
         nextInventory = {
-          ...cur.inventory,
-          [cur.treasureKind]: (cur.inventory[cur.treasureKind] ?? 0) + 1,
+          ...nextInventory,
+          coin: (nextInventory.coin ?? 0) + 1,
         };
+        if (!stepNotice) stepNotice = '+1 Bonus Coin!';
+      }
+
+      // Key pickup goes into heldKeys strip
+      const keyHere = keys.find(
+        (k) => !k.collected && samePoint(k.pos, nextPlayer)
+      );
+      if (keyHere) {
+        nextKeys = keys.map((k) =>
+          k.color === keyHere.color && samePoint(k.pos, keyHere.pos)
+            ? { ...k, collected: true }
+            : k
+        );
+        nextHeldKeys = [...nextHeldKeys, keyHere.color];
+        stepNotice = `Picked up ${labelForKey(keyHere.color)} Key!`;
+      }
+
+      // Floor switch permanently opens its matching teal gate
+      const switchHere = switches.find(
+        (s) => !s.activated && samePoint(s.switchPos, nextPlayer)
+      );
+      if (switchHere) {
+        nextSwitches = switches.map((s) =>
+          s.id === switchHere.id ? { ...s, activated: true } : s
+        );
+        stepNotice = 'Teal Gate opened!';
+      }
+
+      // Main treasure pickup
+      if (!cur.treasureCollected && samePoint(nextPlayer, cur.treasurePos)) {
+        nextCollected = true;
+        nextInventory = {
+          ...nextInventory,
+          [cur.treasureKind]: (nextInventory[cur.treasureKind] ?? 0) + 1,
+        };
+        stepNotice = `Found the ${labelForTreasure(cur.treasureKind)}! Head to the Exit.`;
+      }
+
+      // Teleporter portal warps once to partner pad with no bounce-back
+      const portalHere = portals.find(
+        (p) => samePoint(p.a, nextPlayer) || samePoint(p.b, nextPlayer)
+      );
+      if (portalHere) {
+        const destination = samePoint(portalHere.a, nextPlayer)
+          ? portalHere.b
+          : portalHere.a;
+        nextPlayer = { x: destination.x, y: destination.y };
+        nextCamera = centerCameraOn(
+          nextPlayer,
+          cur.size,
+          TREASURE_VIEW_COLS,
+          TREASURE_VIEW_ROWS
+        );
+        if (!stepNotice) stepNotice = 'Teleported!';
       }
 
       const updated: TreasureHuntSaveState = {
@@ -444,30 +655,57 @@ export const TreasureHuntOverlay = forwardRef<
         camera: nextCamera,
         treasureCollected: nextCollected,
         inventory: nextInventory,
+        bonusCoins: nextBonusCoins,
+        switches: nextSwitches,
+        doors: nextDoors,
+        keys: nextKeys,
+        heldKeys: nextHeldKeys,
         updatedAt: Date.now(),
       };
       gameRef.current = updated;
       setGame(updated);
 
-      if (pickedJustNow) {
-        showBriefNotice(
-          `Found the ${labelForTreasure(cur.treasureKind)}! Head to the Exit.`
-        );
-        return;
-      }
-
-      if (nx === cur.exitPos.x && ny === cur.exitPos.y) {
+      if (samePoint(nextPlayer, cur.exitPos)) {
         if (nextCollected) {
           clearNoticeTimer();
-          updateBestLevel(cur.level, cur.playerName ?? activePlayerRef.current);
+          const playerName =
+            sanitizePlayerName(cur.playerName ?? activePlayerRef.current) ||
+            'Explorer';
+          updateBestLevel(cur.level, playerName);
+          // Auto-save next level immediately so progress survives unexpected exits
+          const autoSavedNext: TreasureHuntSaveState = {
+            ...generateTreasureLevel(
+              cur.level + 1,
+              cur.exitSide,
+              nextInventory
+            ),
+            playerName,
+            updatedAt: Date.now(),
+          };
+          pendingNextLevelRef.current = autoSavedNext;
+          saveTreasureHuntState(autoSavedNext);
+          setAllSaves(loadTreasureHuntSaves());
+          setSavedSnapshot(autoSavedNext);
           completeFocusRef.current = 0;
           setCompleteFocus(0);
           phaseRef.current = 'LEVEL_COMPLETE';
           setPhase('LEVEL_COMPLETE');
           setNotice(null);
+          return;
+        }
+        const closedDoor = nextDoors.find((d) => !d.opened);
+        if (closedDoor) {
+          showBriefNotice(
+            `Unlock the ${labelForKey(closedDoor.color)} Door first!`
+          );
         } else {
           showBriefNotice(`Find the ${labelForTreasure(cur.treasureKind)} first!`);
         }
+        return;
+      }
+
+      if (stepNotice) {
+        showBriefNotice(stepNotice);
       }
     },
     [showBriefNotice, clearNoticeTimer, updateBestLevel]
@@ -485,6 +723,20 @@ export const TreasureHuntOverlay = forwardRef<
               ? (prev - 1 + optionCount) % optionCount
               : (prev + 1) % optionCount;
           startFocusRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      if (curPhase === 'CONTINUE_PICKER') {
+        // Items: each saved player game + trailing "Back" button
+        const optionCount = allSavesRef.current.length + 1;
+        setContinueFocus((prev) => {
+          const next =
+            dir === 'up' || dir === 'left'
+              ? (prev - 1 + optionCount) % optionCount
+              : (prev + 1) % optionCount;
+          continueFocusRef.current = next;
           return next;
         });
         return;
@@ -564,12 +816,23 @@ export const TreasureHuntOverlay = forwardRef<
     if (curPhase === 'START') {
       const idx = startFocusRef.current;
       if (hasSave) {
-        if (idx === 0) continueSavedGame();
+        if (idx === 0) openContinuePicker();
         else if (idx === 1) openWhoPlaying();
         else exitGame();
       } else {
         if (idx === 0) openWhoPlaying();
         else exitGame();
+      }
+      return;
+    }
+
+    if (curPhase === 'CONTINUE_PICKER') {
+      const idx = continueFocusRef.current;
+      const saves = allSavesRef.current;
+      if (idx < saves.length) {
+        continueSelectedSave(saves[idx]);
+      } else {
+        cancelContinuePicker();
       }
       return;
     }
@@ -611,7 +874,9 @@ export const TreasureHuntOverlay = forwardRef<
     }
   }, [
     hasSave,
-    continueSavedGame,
+    openContinuePicker,
+    continueSelectedSave,
+    cancelContinuePicker,
     openWhoPlaying,
     startNewGameAs,
     commitSaveAndExit,
@@ -631,6 +896,10 @@ export const TreasureHuntOverlay = forwardRef<
       return;
     }
     const curPhase = phaseRef.current;
+    if (curPhase === 'CONTINUE_PICKER') {
+      cancelContinuePicker();
+      return;
+    }
     if (curPhase === 'WHO_PLAYING') {
       cancelWhoPlaying();
       return;
@@ -650,7 +919,29 @@ export const TreasureHuntOverlay = forwardRef<
     if (curPhase === 'START' || curPhase === 'LEVEL_COMPLETE') {
       exitGame();
     }
-  }, [cancelWhoPlaying, cancelSaveNamePrompt, openPause, closePause, exitGame]);
+  }, [cancelContinuePicker, cancelWhoPlaying, cancelSaveNamePrompt, openPause, closePause, exitGame]);
+
+  const handleHome = useCallback((): boolean => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+      return true;
+    }
+    const curPhase = phaseRef.current;
+    if (curPhase === 'PLAYING') {
+      openPause();
+      return true;
+    }
+    if (
+      curPhase === 'PAUSED' ||
+      curPhase === 'SAVE_NAME' ||
+      curPhase === 'LEVEL_COMPLETE'
+    ) {
+      return true;
+    }
+    return false;
+  }, [openPause]);
 
   useImperativeHandle(
     ref,
@@ -658,8 +949,9 @@ export const TreasureHuntOverlay = forwardRef<
       handleDirection,
       handleConfirm,
       handleBack,
+      handleHome,
     }),
-    [handleDirection, handleConfirm, handleBack]
+    [handleDirection, handleConfirm, handleBack, handleHome]
   );
 
   // Sync TV-safe readonly border-only focus when resting on the name input
@@ -689,15 +981,9 @@ export const TreasureHuntOverlay = forwardRef<
     };
   }, [clearNoticeTimer]);
 
-  const continueLabel = savedSnapshot?.playerName
-    ? `Continue · ${savedSnapshot.playerName} (Lvl ${savedSnapshot.level})`
-    : savedSnapshot
-    ? `Continue (Lvl ${savedSnapshot.level})`
-    : 'Continue';
-
   const startOptions = hasSave
     ? [
-        { id: 'continue', label: continueLabel, action: continueSavedGame },
+        { id: 'continue', label: 'Continue', action: openContinuePicker },
         { id: 'new', label: 'New Game', action: openWhoPlaying },
         { id: 'exit', label: 'Exit', action: exitGame },
       ]
@@ -719,6 +1005,25 @@ export const TreasureHuntOverlay = forwardRef<
 
   const isSaveNameMode = phase === 'SAVE_NAME';
 
+  const activeDoors = game?.doors ?? [];
+  const activeKeys = game?.keys ?? [];
+  const activeHeldKeys = game?.heldKeys ?? [];
+  const activeSwitches = game?.switches ?? [];
+  const activeBonusCoins = game?.bonusCoins ?? [];
+  const activePortals = game?.portals ?? [];
+  const levelCoinsCollected = activeBonusCoins.filter((c) => c.collected).length;
+  const hasClosedGate = activeSwitches.some((s) => !s.activated);
+
+  // Determine the clearest next Goal icon/label for the player
+  const doorReadyToUnlock = activeDoors.find(
+    (d) => !d.opened && activeHeldKeys.includes(d.color)
+  );
+  const nextUncollectedKey = (() => {
+    const rubyKey = activeKeys.find((k) => !k.collected && k.color === 'ruby');
+    if (rubyKey) return rubyKey;
+    return activeKeys.find((k) => !k.collected) ?? null;
+  })();
+
   return (
     <div className="tv-surface relative flex max-h-[94vh] w-full max-w-[820px] flex-col gap-3 overflow-hidden rounded-3xl border border-white/15 bg-[#0A0D13]/96 p-4 text-white shadow-2xl sm:p-5">
       {/* Compact Header */}
@@ -727,11 +1032,14 @@ export const TreasureHuntOverlay = forwardRef<
           <h2 className="font-display text-xl font-light tracking-tight text-white sm:text-2xl">
             Treasure Hunt
           </h2>
-          {game && phase !== 'START' && phase !== 'WHO_PLAYING' && (
-            <span className="text-xs font-medium text-emerald-300/90 sm:text-sm">
-              {game.playerName ?? activePlayer}
-            </span>
-          )}
+          {game &&
+            phase !== 'START' &&
+            phase !== 'CONTINUE_PICKER' &&
+            phase !== 'WHO_PLAYING' && (
+              <span className="text-xs font-medium text-emerald-300/90 sm:text-sm">
+                {game.playerName ?? activePlayer}
+              </span>
+            )}
         </div>
         <div className="flex items-center gap-4 text-xs tabular-nums sm:text-sm">
           {game && (
@@ -802,35 +1110,135 @@ export const TreasureHuntOverlay = forwardRef<
           </div>
 
           <div className="flex w-full flex-col gap-2.5 rounded-2xl border border-white/10 bg-white/[0.03] p-4 sm:w-[240px]">
-            <div className="flex items-baseline justify-between">
-              <span className="text-xs font-medium tracking-wide text-white/65 uppercase">
-                Saved Bag
-              </span>
-              <span className="text-xs text-amber-300 tabular-nums">
-                {collectedTotal} found
-              </span>
-            </div>
-            {collectedTotal === 0 ? (
-              <p className="py-3 text-xs text-white/45 sm:text-sm">
-                Find treasure inside each maze to fill your bag.
-              </p>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                {TREASURE_CATALOG.filter((item) => (invSource[item.kind] ?? 0) > 0).map(
-                  (item) => (
+            {allSaves.length > 1 ? (
+              <>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs font-medium tracking-wide text-white/65 uppercase">
+                    Saved Games
+                  </span>
+                  <span className="text-xs text-amber-300 tabular-nums">
+                    {allSaves.length} players
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {allSaves.slice(0, 4).map((save) => (
                     <div
-                      key={item.kind}
-                      className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5"
+                      key={`${save.playerName ?? 'Explorer'}-${save.updatedAt}`}
+                      className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs"
                     >
-                      <TreasureSvgIcon kind={item.kind} className="h-5 w-5 shrink-0" />
-                      <span className="text-sm font-medium text-white tabular-nums">
-                        ×{invSource[item.kind]}
+                      <span className="truncate font-medium text-white">
+                        {save.playerName ?? 'Explorer'}
+                      </span>
+                      <span className="ml-2 shrink-0 text-amber-300 tabular-nums">
+                        Lvl {save.level}
                       </span>
                     </div>
-                  )
+                  ))}
+                  {allSaves.length > 4 && (
+                    <span className="text-center text-[11px] text-white/45">
+                      +{allSaves.length - 4} more
+                    </span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs font-medium tracking-wide text-white/65 uppercase">
+                    Saved Bag
+                  </span>
+                  <span className="text-xs text-amber-300 tabular-nums">
+                    {collectedTotal} found
+                  </span>
+                </div>
+                {collectedTotal === 0 ? (
+                  <p className="py-3 text-xs text-white/45 sm:text-sm">
+                    Find treasure inside each maze to fill your bag.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    {TREASURE_CATALOG.filter(
+                      (item) => (invSource[item.kind] ?? 0) > 0
+                    ).map((item) => (
+                      <div
+                        key={item.kind}
+                        className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5"
+                      >
+                        <TreasureSvgIcon
+                          kind={item.kind}
+                          className="h-5 w-5 shrink-0"
+                        />
+                        <span className="text-sm font-medium text-white tabular-nums">
+                          ×{invSource[item.kind]}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
-              </div>
+              </>
             )}
+          </div>
+        </div>
+      ) : phase === 'CONTINUE_PICKER' ? (
+        <div className="flex flex-col items-center justify-center gap-5 rounded-2xl border border-white/12 bg-[#050608] px-6 py-7 text-center">
+          <div>
+            <p className="font-display text-2xl font-semibold tracking-tight text-amber-300 sm:text-3xl">
+              Whose game?
+            </p>
+            <p className="mt-1 text-xs text-white/65 sm:text-sm">
+              Choose a saved player to continue.
+            </p>
+          </div>
+
+          <div className="flex w-full max-w-md flex-col gap-2.5">
+            {allSaves.map((save, idx) => {
+              const isFocused = continueFocus === idx;
+              const bagCount = totalTreasureCount(save.inventory);
+              return (
+                <button
+                  key={`${save.playerName ?? 'Explorer'}-${idx}`}
+                  type="button"
+                  tabIndex={-1}
+                  onFocus={() => {
+                    continueFocusRef.current = idx;
+                    setContinueFocus(idx);
+                  }}
+                  onClick={() => continueSelectedSave(save)}
+                  className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl border px-5 text-left transition-transform focus:outline-none ${
+                    isFocused
+                      ? 'scale-[1.03] border-sky-300 bg-emerald-500/30 text-white ring-2 ring-sky-300/85'
+                      : 'border-white/20 bg-white/[0.07] text-white/90 hover:bg-white/14'
+                  }`}
+                >
+                  <span className="truncate text-base font-semibold sm:text-lg">
+                    {save.playerName ?? 'Explorer'}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-3 text-xs tabular-nums sm:text-sm">
+                    <span className="font-semibold text-amber-300">
+                      Lvl {save.level}
+                    </span>
+                    <span className="text-white/65">{bagCount} found</span>
+                  </span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onFocus={() => {
+                continueFocusRef.current = allSaves.length;
+                setContinueFocus(allSaves.length);
+              }}
+              onClick={cancelContinuePicker}
+              className={`mt-1 min-h-[48px] w-full rounded-2xl border px-5 text-base font-medium transition-transform focus:outline-none ${
+                continueFocus === allSaves.length
+                  ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/85'
+                  : 'border-white/20 bg-white/[0.07] text-white/80'
+              }`}
+            >
+              Back
+            </button>
           </div>
         </div>
       ) : phase === 'WHO_PLAYING' || phase === 'SAVE_NAME' ? (
@@ -979,8 +1387,17 @@ export const TreasureHuntOverlay = forwardRef<
               Level {game.level} Complete!
             </p>
             <p className="text-sm text-white/75 sm:text-base">
-              Added 1 {labelForTreasure(game.treasureKind)} · Next maze:{' '}
-              {mazeSizeForLevel(game.level + 1)}×{mazeSizeForLevel(game.level + 1)}
+              Added 1 {labelForTreasure(game.treasureKind)}
+              {levelCoinsCollected > 0
+                ? ` · +${levelCoinsCollected} bonus coin${
+                    levelCoinsCollected === 1 ? '' : 's'
+                  }`
+                : ''}{' '}
+              · Next maze: {mazeSizeForLevel(game.level + 1)}×
+              {mazeSizeForLevel(game.level + 1)}
+            </p>
+            <p className="text-xs font-medium text-emerald-300/80">
+              Progress saved
             </p>
           </div>
           <div className="flex w-full max-w-[460px] flex-wrap items-center justify-center gap-3">
@@ -1071,32 +1488,88 @@ export const TreasureHuntOverlay = forwardRef<
                     const isExit =
                       game.exitPos.x === wx && game.exitPos.y === wy;
 
+                    const cellPos = { x: wx, y: wy };
+                    const unopenedDoor = activeDoors.find(
+                      (d) => !d.opened && samePoint(d.pos, cellPos)
+                    );
+                    const closedGate = activeSwitches.some(
+                      (s) => !s.activated && samePoint(s.gatePos, cellPos)
+                    );
+                    const uncollectedKey = activeKeys.find(
+                      (k) => !k.collected && samePoint(k.pos, cellPos)
+                    );
+                    const uncollectedCoin = activeBonusCoins.some(
+                      (c) => !c.collected && c.x === wx && c.y === wy
+                    );
+                    const floorSwitch = activeSwitches.find((s) =>
+                      samePoint(s.switchPos, cellPos)
+                    );
+                    const portal = activePortals.find(
+                      (p) => samePoint(p.a, cellPos) || samePoint(p.b, cellPos)
+                    );
+
+                    const tileClass = isWall
+                      ? 'border border-sky-400/25 bg-sky-950/80'
+                      : unopenedDoor
+                      ? unopenedDoor.color === 'ruby'
+                        ? 'border border-rose-400/60 bg-rose-950/55'
+                        : 'border border-amber-300/60 bg-amber-950/55'
+                      : closedGate
+                      ? 'border border-teal-300/55 bg-teal-950/55'
+                      : isExit && game.treasureCollected
+                      ? 'border border-emerald-300/60 bg-emerald-500/20'
+                      : isTreasure
+                      ? 'border border-amber-300/50 bg-amber-400/15'
+                      : portal
+                      ? portal.id === 'b'
+                        ? 'border border-orange-300/45 bg-orange-500/12'
+                        : 'border border-purple-300/45 bg-purple-500/15'
+                      : floorSwitch
+                      ? 'border border-teal-300/35 bg-teal-500/10'
+                      : 'bg-[#0E131D]';
+
                     return (
                       <div
                         key={`${rx}-${ry}`}
-                        className={`flex h-9 w-9 items-center justify-center rounded-md sm:h-10 sm:w-10 ${
-                          isWall
-                            ? 'border border-sky-400/25 bg-sky-950/80'
-                            : isExit && game.treasureCollected
-                            ? 'border border-emerald-300/60 bg-emerald-500/20'
-                            : isTreasure
-                            ? 'border border-amber-300/50 bg-amber-400/15'
-                            : 'bg-[#0E131D]'
-                        }`}
+                        className={`flex h-9 w-9 items-center justify-center rounded-md sm:h-10 sm:w-10 ${tileClass}`}
                       >
                         {isPlayer ? (
                           <PlayerExplorerIcon className="h-7 w-7 sm:h-8 sm:w-8" />
+                        ) : unopenedDoor ? (
+                          <LockedDoorIcon
+                            color={unopenedDoor.color}
+                            className="h-7 w-7 sm:h-8 sm:w-8"
+                          />
+                        ) : closedGate ? (
+                          <GateBarrierIcon className="h-7 w-7 sm:h-8 sm:w-8" />
                         ) : isTreasure ? (
                           <TreasureSvgIcon
                             kind={game.treasureKind}
                             className="h-6 w-6 sm:h-7 sm:w-7"
                           />
+                        ) : uncollectedKey ? (
+                          <KeyItemIcon
+                            color={uncollectedKey.color}
+                            className="h-6 w-6 sm:h-7 sm:w-7"
+                          />
+                        ) : uncollectedCoin ? (
+                          <BonusCoinIcon className="h-5 w-5 sm:h-6 sm:w-6" />
                         ) : isExit ? (
                           <DoorMarkerIcon
                             kind={
                               game.treasureCollected ? 'exit-open' : 'exit-locked'
                             }
                             className="h-6 w-6 sm:h-7 sm:w-7"
+                          />
+                        ) : floorSwitch ? (
+                          <FloorSwitchIcon
+                            activated={floorSwitch.activated}
+                            className="h-6 w-6 sm:h-7 sm:w-7"
+                          />
+                        ) : portal ? (
+                          <PortalPadIcon
+                            id={portal.id}
+                            className="h-7 w-7 sm:h-8 sm:w-8"
                           />
                         ) : isEntrance ? (
                           <DoorMarkerIcon
@@ -1121,21 +1594,93 @@ export const TreasureHuntOverlay = forwardRef<
                   <div className="mt-1.5 flex items-center justify-center gap-2">
                     {game.treasureCollected ? (
                       <>
-                        <DoorMarkerIcon kind="exit-open" className="h-6 w-6" />
+                        <DoorMarkerIcon kind="exit-open" className="h-6 w-6 shrink-0" />
                         <span className="text-sm font-semibold text-emerald-300">
                           Reach Exit
                         </span>
                       </>
+                    ) : doorReadyToUnlock ? (
+                      <>
+                        <LockedDoorIcon
+                          color={doorReadyToUnlock.color}
+                          className="h-6 w-6 shrink-0"
+                        />
+                        <span className="text-sm font-semibold text-amber-200">
+                          Open {labelForKey(doorReadyToUnlock.color)} Door
+                        </span>
+                      </>
+                    ) : nextUncollectedKey ? (
+                      <>
+                        <KeyItemIcon
+                          color={nextUncollectedKey.color}
+                          className="h-6 w-6 shrink-0"
+                        />
+                        <span className="text-sm font-semibold text-amber-200">
+                          Find {labelForKey(nextUncollectedKey.color)} Key
+                        </span>
+                      </>
                     ) : (
                       <>
-                        <TreasureSvgIcon kind={game.treasureKind} className="h-6 w-6" />
+                        <TreasureSvgIcon
+                          kind={game.treasureKind}
+                          className="h-6 w-6 shrink-0"
+                        />
                         <span className="text-sm font-semibold text-amber-200">
                           Find {labelForTreasure(game.treasureKind)}
                         </span>
                       </>
                     )}
                   </div>
+                  {!game.treasureCollected && hasClosedGate && (
+                    <div className="mt-2 flex items-center justify-center gap-1.5 border-t border-white/10 pt-2 text-[11px] text-teal-200/85">
+                      <FloorSwitchIcon activated={false} className="h-4 w-4 shrink-0" />
+                      <span>Teal switch opens gate</span>
+                    </div>
+                  )}
                 </div>
+
+                {activeDoors.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 flex items-baseline justify-between">
+                      <span className="text-xs font-medium tracking-wide text-white/65 uppercase">
+                        Keys
+                      </span>
+                      <span className="text-xs text-white/45 tabular-nums">
+                        {activeDoors.filter((d) => d.opened).length}/{activeDoors.length}{' '}
+                        open
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeDoors.map((door) => {
+                        const holding = activeHeldKeys.includes(door.color);
+                        return (
+                          <div
+                            key={`${door.color}-${door.pos.x}-${door.pos.y}`}
+                            className={`flex flex-1 min-w-[78px] items-center justify-center gap-1.5 rounded-xl border px-2 py-1.5 ${
+                              door.opened
+                                ? 'border-emerald-300/35 bg-emerald-500/12 text-emerald-200'
+                                : holding
+                                ? door.color === 'ruby'
+                                  ? 'border-rose-300/60 bg-rose-500/20 text-white'
+                                  : 'border-amber-300/60 bg-amber-400/20 text-white'
+                                : 'border-white/10 bg-white/[0.02] text-white/35'
+                            }`}
+                          >
+                            <KeyItemIcon
+                              color={door.color}
+                              className={`h-4 w-4 shrink-0 ${
+                                holding || door.opened ? '' : 'opacity-30'
+                              }`}
+                            />
+                            <span className="text-[11px] font-semibold">
+                              {door.opened ? 'Open' : labelForKey(door.color)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <div className="mb-2 flex items-baseline justify-between">

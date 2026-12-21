@@ -38,6 +38,7 @@ export interface MemoryMatchHandle {
   handleDirection: (dir: MemoryMatchDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface MemoryMatchOverlayProps {
@@ -763,14 +764,38 @@ export const MemoryMatchOverlay = forwardRef<
     }
   }, [closePause, openPause]);
 
+  const handleHome = useCallback((): boolean => {
+    const el1 = p1InputRef.current;
+    if (el1 && isActivelyEditingTextElement(el1)) {
+      armTextInputBorderOnly(el1);
+      el1.blur();
+      return true;
+    }
+    const el2 = p2InputRef.current;
+    if (el2 && isActivelyEditingTextElement(el2)) {
+      armTextInputBorderOnly(el2);
+      el2.blur();
+      return true;
+    }
+    if (isPausedRef.current) {
+      return true;
+    }
+    if (phaseRef.current === 'PLAYING') {
+      openPause();
+      return true;
+    }
+    return false;
+  }, [openPause]);
+
   useImperativeHandle(
     ref,
     () => ({
       handleDirection,
       handleConfirm,
       handleBack,
+      handleHome,
     }),
-    [handleDirection, handleConfirm, handleBack]
+    [handleDirection, handleConfirm, handleBack, handleHome]
   );
 
   // Sync TV-safe readonly border-only focus when D-pad rests on player name inputs

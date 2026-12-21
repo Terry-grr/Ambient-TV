@@ -38,6 +38,7 @@ export interface SnakeArcadeHandle {
   handleDirection: (dir: SnakeDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface SnakeArcadeOverlayProps {
@@ -740,14 +741,32 @@ export const SnakeArcadeOverlay = forwardRef<
     onBackToArcadeRef.current();
   }, [closePause, openPause]);
 
+  const handleHome = useCallback((): boolean => {
+    const el = nameInputRef.current;
+    if (el && isActivelyEditingTextElement(el)) {
+      armTextInputBorderOnly(el);
+      el.blur();
+      return true;
+    }
+    if (isPausedRef.current) {
+      return true;
+    }
+    if (phaseRef.current === 'PLAYING') {
+      openPause();
+      return true;
+    }
+    return false;
+  }, [openPause]);
+
   useImperativeHandle(
     ref,
     () => ({
       handleDirection,
       handleConfirm,
       handleBack,
+      handleHome,
     }),
-    [handleDirection, handleConfirm, handleBack]
+    [handleDirection, handleConfirm, handleBack, handleHome]
   );
 
   // Sync visual DOM focus when navigating name input inside NAME_ENTRY

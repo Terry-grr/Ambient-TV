@@ -35,6 +35,7 @@ export interface MakeTenHandle {
   handleDirection: (dir: MakeTenDirection) => void;
   handleConfirm: () => void;
   handleBack: () => void;
+  handleHome?: () => boolean;
 }
 
 interface MakeTenOverlayProps {
@@ -940,14 +941,37 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       }
     }, [closePause, openPause]);
 
+    const handleHome = useCallback((): boolean => {
+      const el = nameInputRef.current;
+      if (el && isActivelyEditingTextElement(el)) {
+        armTextInputBorderOnly(el);
+        el.blur();
+        return true;
+      }
+      if (isPausedRef.current) {
+        return true;
+      }
+      const curPhase = phaseRef.current;
+      if (
+        curPhase === 'PLAYING' ||
+        curPhase === 'OVERSHOOT' ||
+        curPhase === 'CELEBRATE'
+      ) {
+        openPause();
+        return true;
+      }
+      return false;
+    }, [openPause]);
+
     useImperativeHandle(
       ref,
       () => ({
         handleDirection,
         handleConfirm,
         handleBack,
+        handleHome,
       }),
-      [handleDirection, handleConfirm, handleBack]
+      [handleDirection, handleConfirm, handleBack, handleHome]
     );
 
     // Sync visual DOM focus when navigating name input inside NAME_ENTRY

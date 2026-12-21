@@ -3164,6 +3164,14 @@ export default function App() {
       armTextInputBorderOnly(activeEl);
       activeEl.blur();
     }
+    if (
+      snakeArcadeOpenRef.current &&
+      screenRef.current === 'apps-drawer' &&
+      !modalRef.current &&
+      snakeArcadeRef.current?.handleHome?.()
+    ) {
+      return;
+    }
     setModal(null);
     setSortDrawerOpen(false);
     setSnakeArcadeOpen(false);
