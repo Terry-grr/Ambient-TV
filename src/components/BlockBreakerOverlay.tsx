@@ -353,6 +353,10 @@ export const BlockBreakerOverlay = forwardRef<
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastFrameMsRef = useRef<number>(0);
+  const isHiddenRef = useRef<boolean>(
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  );
+  const startLoopRef = useRef<() => void>(() => {});
 
   // All mutable simulation state stays strictly inside refs
   const phaseRef = useRef<GamePhase>('READY');
@@ -755,6 +759,7 @@ export const BlockBreakerOverlay = forwardRef<
     loadLevel(1, true);
     phaseRef.current = 'PLAYING';
     setPhase('PLAYING');
+    startLoopRef.current();
   }, [blurNameInputClean, clearHoldFlags, loadLevel]);
 
   const enterNameEntry = useCallback(
@@ -976,6 +981,10 @@ export const BlockBreakerOverlay = forwardRef<
 
   const openPause = useCallback(() => {
     if (phaseRef.current !== 'PLAYING') return;
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
     clearHoldFlags();
     pauseFocusRef.current = 0;
     setPauseFocus(0);
@@ -989,6 +998,7 @@ export const BlockBreakerOverlay = forwardRef<
     setIsPaused(false);
     clearHoldFlags();
     lastFrameMsRef.current = performance.now();
+    startLoopRef.current();
   }, [clearHoldFlags]);
 
   const handlePauseSelect = useCallback(
@@ -1454,13 +1464,20 @@ export const BlockBreakerOverlay = forwardRef<
       }
     };
 
+    const stopLoop = () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+
     const tick = (nowMs: number) => {
-      const rawDelta = nowMs - lastFrameMsRef.current;
-      lastFrameMsRef.current = nowMs;
-      if (isPausedRef.current) {
-        rafIdRef.current = window.requestAnimationFrame(tick);
+      rafIdRef.current = null;
+      if (isHiddenRef.current || isPausedRef.current) {
         return;
       }
+      const rawDelta = nowMs - lastFrameMsRef.current;
+      lastFrameMsRef.current = nowMs;
       const deltaMs =
         rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
 
@@ -1469,23 +1486,52 @@ export const BlockBreakerOverlay = forwardRef<
       }
 
       renderFrame(nowMs);
+      if (!isHiddenRef.current && !isPausedRef.current) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const startLoop = () => {
+      if (isHiddenRef.current || isPausedRef.current) return;
+      if (rafIdRef.current !== null) return;
+      lastFrameMsRef.current = performance.now();
       rafIdRef.current = window.requestAnimationFrame(tick);
     };
+    startLoopRef.current = startLoop;
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        lastFrameMsRef.current = performance.now();
+    const suspendForBackground = () => {
+      isHiddenRef.current = true;
+      clearHoldFlags();
+      stopLoop();
+      openPause();
+    };
+
+    const resumeFromForeground = () => {
+      isHiddenRef.current = document.visibilityState === 'hidden';
+      if (isHiddenRef.current) {
+        clearHoldFlags();
+        stopLoop();
+        openPause();
+      } else if (!isPausedRef.current) {
+        startLoop();
       }
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    rafIdRef.current = window.requestAnimationFrame(tick);
+
+    document.addEventListener('visibilitychange', resumeFromForeground);
+    window.addEventListener('pagehide', suspendForBackground);
+    window.addEventListener('pageshow', resumeFromForeground);
+    window.addEventListener('tv-app-background', suspendForBackground);
+    window.addEventListener('tv-app-foreground', resumeFromForeground);
+    startLoop();
 
     return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (rafIdRef.current !== null) {
-        window.cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
+      startLoopRef.current = () => {};
+      document.removeEventListener('visibilitychange', resumeFromForeground);
+      window.removeEventListener('pagehide', suspendForBackground);
+      window.removeEventListener('pageshow', resumeFromForeground);
+      window.removeEventListener('tv-app-background', suspendForBackground);
+      window.removeEventListener('tv-app-foreground', resumeFromForeground);
+      stopLoop();
     };
   }, [
     resetToReady,
@@ -1493,6 +1539,8 @@ export const BlockBreakerOverlay = forwardRef<
     getCurrentTargetSpeed,
     normalizeBallSpeed,
     nudgePaddle,
+    clearHoldFlags,
+    openPause,
     spawnBlockDissolve,
     applyPowerUp,
     loadLevel,

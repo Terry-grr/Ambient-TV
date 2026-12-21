@@ -139,6 +139,7 @@ import {
   DEFAULT_HOME_APP_COUNT,
   DrawerMoveBlockedReason,
   DrawerMoveTarget,
+  getDrawerMiddleRowIndex,
   MAX_HOME_APP_CAP,
   MIN_HOME_APP_COUNT,
   resolveHomeRowClasses,
@@ -1563,11 +1564,25 @@ export default function App() {
   }, [allWallpapers, activeWallpaperId]);
 
   useEffect(() => {
-    if (!isPageVisible) {
-      const keepUrls = activeWallpaper ? [activeWallpaper.imageUrl] : [];
+    if (isPageVisible) return;
+    const keepUrls = activeWallpaper ? [activeWallpaper.imageUrl] : [];
+    const runTrim = () => {
+      if (document.visibilityState === 'visible') return;
       releaseUnusedFullResUrls(keepUrls);
       releaseBackgroundThumbCaches(keepUrls);
+    };
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof winWithIdle.requestIdleCallback === 'function') {
+      const idleId = winWithIdle.requestIdleCallback(runTrim, { timeout: 2000 });
+      return () => {
+        winWithIdle.cancelIdleCallback?.(idleId);
+      };
     }
+    const timerId = window.setTimeout(runTrim, 1200);
+    return () => window.clearTimeout(timerId);
   }, [isPageVisible, activeWallpaper]);
 
   const pinnedWallpaper = useMemo(() => {
@@ -2585,7 +2600,7 @@ export default function App() {
           enterAmbientMode();
         } else if (dir === 'down') {
           setDrawerFocusIndex(
-            sortedApps.length > effectiveHomeCount ? effectiveHomeCount : 0
+            getDrawerMiddleRowIndex(sortedApps.length, effectiveHomeCount, getDrawerCols())
           );
           setScreen('apps-drawer');
         }
@@ -3773,7 +3788,7 @@ export default function App() {
         enterAmbientMode();
       } else if (dy < -65 && screen === 'default') {
         setDrawerFocusIndex(
-          sortedApps.length > effectiveHomeCount ? effectiveHomeCount : 0
+          getDrawerMiddleRowIndex(sortedApps.length, effectiveHomeCount, getDrawerCols())
         );
         setScreen('apps-drawer');
       } else if (dy < -65 && screen === 'ambient') {
@@ -3928,7 +3943,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setDrawerFocusIndex(
-                      sortedApps.length > effectiveHomeCount ? effectiveHomeCount : 0
+                      getDrawerMiddleRowIndex(sortedApps.length, effectiveHomeCount, getDrawerCols())
                     );
                     setScreen('apps-drawer');
                   }}

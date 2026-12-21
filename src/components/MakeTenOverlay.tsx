@@ -551,6 +551,27 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       setIsPaused(true);
     }, [clearPendingTimer, clearNoticeTimer]);
 
+    useEffect(() => {
+      const suspendForBackground = () => {
+        clearPendingTimer();
+        clearNoticeTimer();
+        openPause();
+      };
+      const onVisibilityChange = () => {
+        if (document.visibilityState !== 'visible') {
+          suspendForBackground();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      window.addEventListener('pagehide', suspendForBackground);
+      window.addEventListener('tv-app-background', suspendForBackground);
+      return () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        window.removeEventListener('pagehide', suspendForBackground);
+        window.removeEventListener('tv-app-background', suspendForBackground);
+      };
+    }, [clearPendingTimer, clearNoticeTimer, openPause]);
+
     const closePause = useCallback(() => {
       if (!isPausedRef.current) return;
       isPausedRef.current = false;

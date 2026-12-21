@@ -367,6 +367,34 @@ export const MemoryMatchOverlay = forwardRef<
     setIsPaused(true);
   }, []);
 
+  useEffect(() => {
+    const suspendForBackground = () => {
+      if (mismatchTimerRef.current !== null) {
+        window.clearTimeout(mismatchTimerRef.current);
+        mismatchTimerRef.current = null;
+        pendingMismatchFlipRef.current = true;
+      }
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      openPause();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        suspendForBackground();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', suspendForBackground);
+    window.addEventListener('tv-app-background', suspendForBackground);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', suspendForBackground);
+      window.removeEventListener('tv-app-background', suspendForBackground);
+    };
+  }, [openPause]);
+
   const closePause = useCallback(() => {
     if (!isPausedRef.current) return;
     isPausedRef.current = false;

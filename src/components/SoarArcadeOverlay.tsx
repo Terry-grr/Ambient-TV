@@ -256,6 +256,7 @@ export const SoarArcadeOverlay = forwardRef<
   const rafIdRef = useRef<number | null>(null);
   const lastRafMsRef = useRef<number>(0);
   const frameAccumMsRef = useRef<number>(0);
+  const startLoopRef = useRef<() => void>(() => {});
   const isHiddenRef = useRef<boolean>(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
   );
@@ -766,6 +767,7 @@ export const SoarArcadeOverlay = forwardRef<
     blurNameInputClean();
     setLastRunSummary(null);
     resetRunState('PLAYING');
+    startLoopRef.current();
   }, [blurNameInputClean, resetRunState]);
 
   const enterNameEntry = useCallback(() => {
@@ -924,6 +926,10 @@ export const SoarArcadeOverlay = forwardRef<
 
   const openPause = useCallback(() => {
     if (phaseRef.current !== 'PLAYING') return;
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
     clearHoldFlags();
     pauseFocusRef.current = 0;
     setPauseFocus(0);
@@ -938,6 +944,7 @@ export const SoarArcadeOverlay = forwardRef<
     clearHoldFlags();
     lastRafMsRef.current = performance.now();
     frameAccumMsRef.current = 0;
+    startLoopRef.current();
   }, [clearHoldFlags]);
 
   const handlePauseSelect = useCallback(
@@ -1326,44 +1333,80 @@ export const SoarArcadeOverlay = forwardRef<
       syncHud(false);
     };
 
-    const tick = (nowMs: number) => {
-      const rawDelta = nowMs - lastRafMsRef.current;
-      lastRafMsRef.current = nowMs;
-
-      if (!isHiddenRef.current) {
-        const clampedMs =
-          rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
-        frameAccumMsRef.current += clampedMs;
-
-        // Cap simulation & rendering to ~30fps
-        if (!isPausedRef.current && frameAccumMsRef.current >= TARGET_FRAME_INTERVAL_MS) {
-          const stepMs = Math.min(frameAccumMsRef.current, MAX_FRAME_DELTA_MS);
-          frameAccumMsRef.current = 0;
-          stepSimulation(stepMs / 1000, nowMs);
-          renderFrame();
-        }
-      }
-
-      rafIdRef.current = window.requestAnimationFrame(tick);
-    };
-
-    const onVisibilityChange = () => {
-      isHiddenRef.current = document.visibilityState === 'hidden';
-      if (!isHiddenRef.current) {
-        lastRafMsRef.current = performance.now();
-        frameAccumMsRef.current = 0;
-      }
-    };
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    rafIdRef.current = window.requestAnimationFrame(tick);
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+    const stopLoop = () => {
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+    };
+
+    const tick = (nowMs: number) => {
+      rafIdRef.current = null;
+      if (isHiddenRef.current || isPausedRef.current) {
+        return;
+      }
+      const rawDelta = nowMs - lastRafMsRef.current;
+      lastRafMsRef.current = nowMs;
+
+      const clampedMs =
+        rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
+      frameAccumMsRef.current += clampedMs;
+
+      // Cap simulation & rendering to ~30fps
+      if (frameAccumMsRef.current >= TARGET_FRAME_INTERVAL_MS) {
+        const stepMs = Math.min(frameAccumMsRef.current, MAX_FRAME_DELTA_MS);
+        frameAccumMsRef.current = 0;
+        stepSimulation(stepMs / 1000, nowMs);
+        renderFrame();
+      }
+
+      if (!isHiddenRef.current && !isPausedRef.current) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const startLoop = () => {
+      if (isHiddenRef.current || isPausedRef.current) return;
+      if (rafIdRef.current !== null) return;
+      lastRafMsRef.current = performance.now();
+      frameAccumMsRef.current = 0;
+      rafIdRef.current = window.requestAnimationFrame(tick);
+    };
+    startLoopRef.current = startLoop;
+
+    const suspendForBackground = () => {
+      isHiddenRef.current = true;
+      clearHoldFlags();
+      stopLoop();
+      openPause();
+    };
+
+    const resumeFromForeground = () => {
+      isHiddenRef.current = document.visibilityState === 'hidden';
+      if (isHiddenRef.current) {
+        clearHoldFlags();
+        stopLoop();
+        openPause();
+      } else if (!isPausedRef.current) {
+        startLoop();
+      }
+    };
+
+    document.addEventListener('visibilitychange', resumeFromForeground);
+    window.addEventListener('pagehide', suspendForBackground);
+    window.addEventListener('pageshow', resumeFromForeground);
+    window.addEventListener('tv-app-background', suspendForBackground);
+    window.addEventListener('tv-app-foreground', resumeFromForeground);
+    startLoop();
+
+    return () => {
+      startLoopRef.current = () => {};
+      document.removeEventListener('visibilitychange', resumeFromForeground);
+      window.removeEventListener('pagehide', suspendForBackground);
+      window.removeEventListener('pageshow', resumeFromForeground);
+      window.removeEventListener('tv-app-background', suspendForBackground);
+      window.removeEventListener('tv-app-foreground', resumeFromForeground);
+      stopLoop();
     };
   }, [
     resetRunState,
@@ -1373,6 +1416,8 @@ export const SoarArcadeOverlay = forwardRef<
     syncHud,
     renderFrame,
     enterNameEntry,
+    clearHoldFlags,
+    openPause,
   ]);
 
   return (

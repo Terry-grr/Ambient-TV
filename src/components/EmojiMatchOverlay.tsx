@@ -524,6 +524,7 @@ export const EmojiMatchOverlay = forwardRef<
   const rafIdRef = useRef<number | null>(null);
   const lastFrameMsRef = useRef<number>(0);
   const frameAccumMsRef = useRef<number>(0);
+  const startLoopRef = useRef<() => void>(() => {});
   const isHiddenRef = useRef<boolean>(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
   );
@@ -906,6 +907,7 @@ export const EmojiMatchOverlay = forwardRef<
     blurNameInputClean();
     setLastRunNote(null);
     resetGame('PLAYING');
+    startLoopRef.current();
   }, [blurNameInputClean, resetGame]);
 
   const enterNameEntry = useCallback((finalScore: number) => {
@@ -1060,6 +1062,10 @@ export const EmojiMatchOverlay = forwardRef<
 
   const openPause = useCallback(() => {
     if (phaseRef.current !== 'PLAYING') return;
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
     pauseFocusRef.current = 0;
     setPauseFocus(0);
     isPausedRef.current = true;
@@ -1072,6 +1078,7 @@ export const EmojiMatchOverlay = forwardRef<
     setIsPaused(false);
     lastFrameMsRef.current = performance.now();
     frameAccumMsRef.current = 0;
+    startLoopRef.current();
   }, []);
 
   const handlePauseSelect = useCallback(
@@ -1494,47 +1501,82 @@ export const EmojiMatchOverlay = forwardRef<
       }
     };
 
-    const tick = (nowMs: number) => {
-      const rawDelta = nowMs - lastFrameMsRef.current;
-      lastFrameMsRef.current = nowMs;
-
-      if (!isHiddenRef.current && !isPausedRef.current) {
-        const clampedMs = rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
-        frameAccumMsRef.current += clampedMs;
-        if (frameAccumMsRef.current >= TARGET_FRAME_INTERVAL_MS) {
-          const stepMs = Math.min(frameAccumMsRef.current, MAX_FRAME_DELTA_MS);
-          frameAccumMsRef.current = 0;
-          try {
-            stepSimulation(stepMs);
-            renderFrame();
-          } catch {
-            // Keep animation loop alive and recover safely on transient WebView faults
-            swapPairRef.current = null;
-            animStateRef.current = 'IDLE';
-            animElapsedMsRef.current = 0;
-          }
-        }
-      }
-
-      rafIdRef.current = window.requestAnimationFrame(tick);
-    };
-
-    const onVisibilityChange = () => {
-      isHiddenRef.current = document.visibilityState === 'hidden';
-      if (!isHiddenRef.current) {
-        lastFrameMsRef.current = performance.now();
-        frameAccumMsRef.current = 0;
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    rafIdRef.current = window.requestAnimationFrame(tick);
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+    const stopLoop = () => {
       if (rafIdRef.current !== null) {
         window.cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
+    };
+
+    const tick = (nowMs: number) => {
+      rafIdRef.current = null;
+      if (isHiddenRef.current || isPausedRef.current) {
+        return;
+      }
+      const rawDelta = nowMs - lastFrameMsRef.current;
+      lastFrameMsRef.current = nowMs;
+
+      const clampedMs = rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
+      frameAccumMsRef.current += clampedMs;
+      if (frameAccumMsRef.current >= TARGET_FRAME_INTERVAL_MS) {
+        const stepMs = Math.min(frameAccumMsRef.current, MAX_FRAME_DELTA_MS);
+        frameAccumMsRef.current = 0;
+        try {
+          stepSimulation(stepMs);
+          renderFrame();
+        } catch {
+          // Keep animation loop alive and recover safely on transient WebView faults
+          swapPairRef.current = null;
+          animStateRef.current = 'IDLE';
+          animElapsedMsRef.current = 0;
+        }
+      }
+
+      if (!isHiddenRef.current && !isPausedRef.current) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const startLoop = () => {
+      if (isHiddenRef.current || isPausedRef.current) return;
+      if (rafIdRef.current !== null) return;
+      lastFrameMsRef.current = performance.now();
+      frameAccumMsRef.current = 0;
+      rafIdRef.current = window.requestAnimationFrame(tick);
+    };
+    startLoopRef.current = startLoop;
+
+    const suspendForBackground = () => {
+      isHiddenRef.current = true;
+      stopLoop();
+      openPause();
+    };
+
+    const resumeFromForeground = () => {
+      isHiddenRef.current = document.visibilityState === 'hidden';
+      if (isHiddenRef.current) {
+        stopLoop();
+        openPause();
+      } else if (!isPausedRef.current) {
+        startLoop();
+      }
+    };
+
+    document.addEventListener('visibilitychange', resumeFromForeground);
+    window.addEventListener('pagehide', suspendForBackground);
+    window.addEventListener('pageshow', resumeFromForeground);
+    window.addEventListener('tv-app-background', suspendForBackground);
+    window.addEventListener('tv-app-foreground', resumeFromForeground);
+    startLoop();
+
+    return () => {
+      startLoopRef.current = () => {};
+      document.removeEventListener('visibilitychange', resumeFromForeground);
+      window.removeEventListener('pagehide', suspendForBackground);
+      window.removeEventListener('pageshow', resumeFromForeground);
+      window.removeEventListener('tv-app-background', suspendForBackground);
+      window.removeEventListener('tv-app-foreground', resumeFromForeground);
+      stopLoop();
       spriteCacheRef.current = null;
     };
   }, [
@@ -1543,6 +1585,7 @@ export const EmojiMatchOverlay = forwardRef<
     beginExplode,
     beginFall,
     enterNameEntry,
+    openPause,
     pushNotice,
   ]);
 

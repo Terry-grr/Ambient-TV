@@ -29,9 +29,20 @@ export const LauncherClock: React.FC<LauncherClockProps> = React.memo(
 
     useEffect(() => {
       if (!isPageVisible) return;
-      setNow(new Date());
-      const id = window.setInterval(() => setNow(new Date()), 15000);
-      return () => window.clearInterval(id);
+      let timerId: number | null = null;
+      const scheduleNextMinute = () => {
+        const nowDate = new Date();
+        setNow(nowDate);
+        const msIntoMinute = nowDate.getSeconds() * 1000 + nowDate.getMilliseconds();
+        const delayMs = Math.max(1000, 60000 - msIntoMinute + 50);
+        timerId = window.setTimeout(scheduleNextMinute, delayMs);
+      };
+      scheduleNextMinute();
+      return () => {
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+        }
+      };
     }, [isPageVisible]);
 
     return <div className={className}>{formatLauncherTime(now, format)}</div>;

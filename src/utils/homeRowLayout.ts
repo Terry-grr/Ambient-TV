@@ -91,6 +91,25 @@ export interface DrawerBrowseDpadResult {
   exitToMainScreenIndex?: number;
 }
 
+export function getDrawerMiddleRowIndex(
+  totalApps: number,
+  homeCount: number,
+  cols: number
+): number {
+  if (totalApps <= 0 || totalApps <= homeCount) {
+    return 0;
+  }
+  const safeHomeCount = Math.max(MIN_HOME_APP_COUNT, Math.min(homeCount, totalApps));
+  const safeCols = Math.max(1, Math.floor(cols));
+  const installedCount = totalApps - safeHomeCount;
+  if (installedCount <= 0) {
+    return 0;
+  }
+  const totalInstalledRows = Math.ceil(installedCount / safeCols);
+  const middleInstalledRow = Math.floor((totalInstalledRows - 1) / 2);
+  return Math.min(totalApps - 1, safeHomeCount + middleInstalledRow * safeCols);
+}
+
 export function computeDrawerBrowseDpadStep(params: {
   dir: 'up' | 'down' | 'left' | 'right';
   currentIndex: number;

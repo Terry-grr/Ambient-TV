@@ -1580,13 +1580,9 @@ public class MainActivity extends BridgeActivity {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true);
                 }
-                if (!cacheClearedWhileStopped) {
-                    cacheClearedWhileStopped = true;
-                    wv.clearCache(false);
-                }
             }
         } catch (Throwable ignored) {
-            // Best-effort in-memory cache trim when backgrounded
+            // Best-effort renderer priority update when backgrounded
         }
     }
 
@@ -1613,19 +1609,7 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-            && !rendererEvictedInBackground
-            && !cacheClearedWhileStopped) {
-            try {
-                final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
-                if (wv != null) {
-                    cacheClearedWhileStopped = true;
-                    wv.clearCache(false);
-                }
-            } catch (Throwable ignored) {
-                // Best-effort memory trim
-            }
-        }
+        // Avoid synchronous clearCache(false) on background trim to prevent CPU/fault spikes while other apps launch.
     }
 
     @Override

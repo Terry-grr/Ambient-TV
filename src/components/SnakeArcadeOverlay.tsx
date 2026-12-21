@@ -251,6 +251,10 @@ export const SnakeArcadeOverlay = forwardRef<
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastFrameMsRef = useRef<number>(0);
+  const isHiddenRef = useRef<boolean>(
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  );
+  const startLoopRef = useRef<() => void>(() => {});
 
   // All mutable game-loop state stays in refs (never ticking React per frame)
   const phaseRef = useRef<SnakePhase>('READY');
@@ -516,6 +520,7 @@ export const SnakeArcadeOverlay = forwardRef<
     blurNameInputClean();
     setLastRunNote(null);
     resetBoard('PLAYING');
+    startLoopRef.current();
   }, [blurNameInputClean, resetBoard]);
 
   const enterNameEntry = useCallback((finalScore: number) => {
@@ -660,6 +665,10 @@ export const SnakeArcadeOverlay = forwardRef<
 
   const openPause = useCallback(() => {
     if (phaseRef.current !== 'PLAYING') return;
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
     pauseFocusRef.current = 0;
     setPauseFocus(0);
     isPausedRef.current = true;
@@ -671,6 +680,8 @@ export const SnakeArcadeOverlay = forwardRef<
     isPausedRef.current = false;
     setIsPaused(false);
     lastFrameMsRef.current = performance.now();
+    accumulatorMsRef.current = 0;
+    startLoopRef.current();
   }, []);
 
   const handlePauseSelect = useCallback(
@@ -890,13 +901,20 @@ export const SnakeArcadeOverlay = forwardRef<
       }
     };
 
+    const stopLoop = () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+
     const tick = (nowMs: number) => {
-      const rawDelta = nowMs - lastFrameMsRef.current;
-      lastFrameMsRef.current = nowMs;
-      if (isPausedRef.current) {
-        rafIdRef.current = window.requestAnimationFrame(tick);
+      rafIdRef.current = null;
+      if (isHiddenRef.current || isPausedRef.current) {
         return;
       }
+      const rawDelta = nowMs - lastFrameMsRef.current;
+      lastFrameMsRef.current = nowMs;
       const deltaMs =
         rawDelta > 0 ? Math.min(rawDelta, MAX_FRAME_DELTA_MS) : 0;
 
@@ -967,26 +985,53 @@ export const SnakeArcadeOverlay = forwardRef<
       }
 
       renderFrame(nowMs);
+      if (!isHiddenRef.current && !isPausedRef.current) {
+        rafIdRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const startLoop = () => {
+      if (isHiddenRef.current || isPausedRef.current) return;
+      if (rafIdRef.current !== null) return;
+      lastFrameMsRef.current = performance.now();
+      accumulatorMsRef.current = 0;
       rafIdRef.current = window.requestAnimationFrame(tick);
     };
+    startLoopRef.current = startLoop;
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        lastFrameMsRef.current = performance.now();
-        accumulatorMsRef.current = 0;
+    const suspendForBackground = () => {
+      isHiddenRef.current = true;
+      stopLoop();
+      openPause();
+    };
+
+    const resumeFromForeground = () => {
+      isHiddenRef.current = document.visibilityState === 'hidden';
+      if (isHiddenRef.current) {
+        stopLoop();
+        openPause();
+      } else if (!isPausedRef.current) {
+        startLoop();
       }
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    rafIdRef.current = window.requestAnimationFrame(tick);
+
+    document.addEventListener('visibilitychange', resumeFromForeground);
+    window.addEventListener('pagehide', suspendForBackground);
+    window.addEventListener('pageshow', resumeFromForeground);
+    window.addEventListener('tv-app-background', suspendForBackground);
+    window.addEventListener('tv-app-foreground', resumeFromForeground);
+    startLoop();
 
     return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (rafIdRef.current !== null) {
-        window.cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
+      startLoopRef.current = () => {};
+      document.removeEventListener('visibilitychange', resumeFromForeground);
+      window.removeEventListener('pagehide', suspendForBackground);
+      window.removeEventListener('pageshow', resumeFromForeground);
+      window.removeEventListener('tv-app-background', suspendForBackground);
+      window.removeEventListener('tv-app-foreground', resumeFromForeground);
+      stopLoop();
     };
-  }, [resetBoard, renderFrame, enterNameEntry, syncEffectsHud]);
+  }, [resetBoard, renderFrame, enterNameEntry, syncEffectsHud, openPause]);
 
   return (
     <div className="tv-surface relative flex w-full max-w-[760px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/92 p-5 text-white shadow-2xl backdrop-blur-2xl sm:p-6">
