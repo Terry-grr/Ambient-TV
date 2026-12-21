@@ -232,14 +232,28 @@ node scripts/patch-android-tv.mjs
 
 ---
 
-## GitHub Actions CI, Versioning & Signing Configuration
+## GitHub Actions CI, Releases, Versioning & Signing Configuration
 
-Every push to `main` or `master` (as well as manual **Run workflow** dispatches) builds the APK, uploads it as a 30-day workflow artifact, and publishes a tagged GitHub Release (`v<version>`) directly on this repository using the built-in `GITHUB_TOKEN` (`contents: write`). Pull requests from external forks do **not** run CI workflows automatically, protecting runner minutes and build integrity. GitHub automatically attaches source `.zip` and `.tar.gz` archives to each release tag.
+Every push to `main` or `master` (as well as manual **Run workflow** dispatches) builds the APK, uploads it as a 30-day workflow artifact, and publishes a tagged GitHub **pre-release (Beta)** (`v<version>`, `--prerelease`) directly on this repository using the built-in `GITHUB_TOKEN` (`permissions: contents: write`). Pull requests from external forks do **not** run CI workflows automatically, protecting runner minutes and build integrity. GitHub automatically attaches source `.zip` and `.tar.gz` archives to each release tag.
+
+- **Beta (Pre-release) Channel**: Every automated build from `build-apk.yml` is marked as a GitHub pre-release. Users who opt into **Include Beta / Pre-release builds** in **Main Settings → GitHub** receive these builds immediately.
+- **Stable Channel (Default)**: Users on the default Stable channel only see releases that have been promoted out of pre-release (either via the **Promote release** workflow below or by unchecking **"Set as a pre-release"** in the GitHub Releases UI).
+
+### Promote a Release (Beta → Stable)
+
+To promote an existing pre-release build to Stable without rebuilding or re-uploading the APK:
+
+1. Open **Actions → Promote release** (`.github/workflows/promote-release.yml`) on GitHub.
+2. Click **Run workflow**.
+3. Enter the existing release `tag` (for example, `v0.2.0`) and confirm.
+
+The workflow verifies the tag exists and runs `gh release edit "<tag>" --prerelease=false --latest` using `GITHUB_TOKEN` (`permissions: contents: write`), switching it to the repository's latest Stable release. You can also promote manually in GitHub's UI by editing the release and unchecking **Set as a pre-release** (and checking **Set as the latest release**).
 
 Configure any optional variables or signing secrets under **Settings → Secrets and variables → Actions**.
 
-### Public Repository Protections (Recommended GitHub Settings)
+### Public Repository Protections & Safety Rules
 
+- **Workflow Permissions & Secrets**: Release workflows (`build-apk.yml`, `promote-release.yml`) must keep `permissions: contents: write` scoped strictly to publishing/promoting releases, reuse `GITHUB_TOKEN`, and **never commit secrets** (`.jks`, `.keystore`, `.env`, API keys, or tokens).
 - **Branch Protection / Rulesets (`main` & `master`)**: Require pull requests and maintainer approval before merging, and block force-pushes or branch deletions so external contributors cannot push directly to trigger release builds.
 - **Actions → General → Fork pull request workflows**: Set to **Require approval for all outside collaborators** if pull-request workflows are ever added later.
 - **Security → Secret scanning & Push protection**: Enable secret scanning and push protection in GitHub repository settings.

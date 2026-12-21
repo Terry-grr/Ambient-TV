@@ -109,6 +109,29 @@ interface FullSettingsModalProps {
   onClose: () => void;
 }
 
+type UpdateChannel = 'stable' | 'beta';
+
+const UPDATE_CHANNEL_STORAGE_KEY = 'ambient_tv_update_channel';
+
+function readStoredUpdateChannel(): UpdateChannel {
+  try {
+    if (typeof window === 'undefined') return 'stable';
+    const raw = window.localStorage.getItem(UPDATE_CHANNEL_STORAGE_KEY);
+    return raw === 'beta' ? 'beta' : 'stable';
+  } catch {
+    return 'stable';
+  }
+}
+
+function writeStoredUpdateChannel(channel: UpdateChannel): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(UPDATE_CHANNEL_STORAGE_KEY, channel);
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
 interface GithubReleaseInfo {
   tagName: string;
   version: string;
@@ -119,24 +142,65 @@ interface GithubReleaseInfo {
   apkUrl: string | null;
   apkName: string | null;
   apkSizeBytes?: number;
+  isPrerelease: boolean;
 }
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function normalizeSemver(raw: string): [number, number, number] {
-  const cleaned = raw.trim().replace(/^v/i, '').split('-')[0];
-  const parts = cleaned.split('.').map((n) => Number.parseInt(n, 10) || 0);
-  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+function parseSemver(raw: string): {
+  core: [number, number, number];
+  prerelease: string[];
+} {
+  const withoutBuild = raw.trim().replace(/^v/i, '').split('+')[0];
+  const dashIndex = withoutBuild.indexOf('-');
+  const corePart = dashIndex >= 0 ? withoutBuild.slice(0, dashIndex) : withoutBuild;
+  const prePart = dashIndex >= 0 ? withoutBuild.slice(dashIndex + 1) : '';
+  const nums = corePart.split('.').map((n) => {
+    const parsed = Number.parseInt(n, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  });
+  const prerelease = prePart
+    ? prePart.split('.').filter((segment) => segment.length > 0)
+    : [];
+  return {
+    core: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0],
+    prerelease,
+  };
 }
 
 function compareSemver(a: string, b: string): number {
-  const [a1, a2, a3] = normalizeSemver(a);
-  const [b1, b2, b3] = normalizeSemver(b);
-  if (a1 !== b1) return a1 - b1;
-  if (a2 !== b2) return a2 - b2;
-  return a3 - b3;
+  const parsedA = parseSemver(a);
+  const parsedB = parseSemver(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (parsedA.core[i] !== parsedB.core[i]) {
+      return parsedA.core[i] - parsedB.core[i];
+    }
+  }
+  const preA = parsedA.prerelease;
+  const preB = parsedB.prerelease;
+  if (preA.length === 0 && preB.length === 0) return 0;
+  if (preA.length === 0) return 1;
+  if (preB.length === 0) return -1;
+
+  const maxLen = Math.max(preA.length, preB.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const idA = preA[i];
+    const idB = preB[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+    const aIsNum = /^\d+$/.test(idA);
+    const bIsNum = /^\d+$/.test(idB);
+    if (aIsNum && bIsNum) {
+      return Number.parseInt(idA, 10) - Number.parseInt(idB, 10);
+    }
+    if (aIsNum) return -1;
+    if (bIsNum) return 1;
+    return idA.localeCompare(idB);
+  }
+  return 0;
 }
 
 function escapeRegExp(value: string): string {
@@ -342,8 +406,10 @@ export const FullSettingsModal = forwardRef<
     );
 
     const [repoInput, setRepoInput] = useState(settings.publicReleaseRepo);
+    const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(readStoredUpdateChannel);
     const [checkingUpdate, setCheckingUpdate] = useState(false);
     const [updateError, setUpdateError] = useState<string | null>(null);
+    const [updateNotice, setUpdateNotice] = useState<string | null>(null);
     const [latestRelease, setLatestRelease] = useState<GithubReleaseInfo | null>(null);
     const [newerReleases, setNewerReleases] = useState<GithubReleaseInfo[]>([]);
     const [hasMoreHistoricReleases, setHasMoreHistoricReleases] = useState(false);
@@ -481,6 +547,23 @@ export const FullSettingsModal = forwardRef<
     };
   }, [isNativeAndroid, installStage]);
 
+  const handleToggleUpdateChannel = useCallback(() => {
+    setUpdateChannel((prev) => {
+      const next: UpdateChannel = prev === 'beta' ? 'stable' : 'beta';
+      writeStoredUpdateChannel(next);
+      return next;
+    });
+    setUpdateError(null);
+    setUpdateNotice(null);
+    setInstallError(null);
+    setInstallStage('idle');
+    setDownloadProgress(null);
+    setCachedUpdateReady(false);
+    setLatestRelease(null);
+    setNewerReleases([]);
+    setHasMoreHistoricReleases(false);
+  }, []);
+
   const handleCheckUpdates = async () => {
     const slug = parseGithubRepoSlug(repoInput);
     if (!slug) {
@@ -492,6 +575,7 @@ export const FullSettingsModal = forwardRef<
     onUpdateSettings({ publicReleaseRepo: slug });
     setCheckingUpdate(true);
     setUpdateError(null);
+    setUpdateNotice(null);
     setInstallError(null);
     setInstallStage('idle');
     setDownloadProgress(null);
@@ -530,77 +614,71 @@ export const FullSettingsModal = forwardRef<
         apkUrl: safeApkUrl,
         apkName: apkAsset?.name ?? null,
         apkSizeBytes: typeof apkAsset?.size === 'number' ? apkAsset.size : undefined,
+        isPrerelease: Boolean(item.prerelease),
       };
     };
 
     try {
-      const perPage = 40;
-      const page1Res = await fetch(
-        `https://api.github.com/repos/${slug}/releases?per_page=${perPage}&page=1`,
+      if (updateChannel === 'stable') {
+        const res = await fetch(
+          `https://api.github.com/repos/${slug}/releases/latest`,
+          {
+            headers: { Accept: 'application/vnd.github+json' },
+          }
+        );
+
+        if (res.status === 404) {
+          setUpdateNotice(
+            'No stable release published yet. Turn on "Include Beta / Pre-release builds" above to check automated pre-release builds.'
+          );
+          return;
+        }
+        if (!res.ok) {
+          setUpdateError(`GitHub API returned status ${res.status}.`);
+          return;
+        }
+
+        const item = (await res.json()) as Record<string, unknown>;
+        if (!item || item.draft || item.prerelease) {
+          setUpdateNotice(
+            'No stable release published yet. Turn on "Include Beta / Pre-release builds" above to check automated pre-release builds.'
+          );
+          return;
+        }
+
+        const mapped = mapApiRelease(item);
+        const isNewer = compareSemver(mapped.version, installedVersion) > 0;
+        setLatestRelease(mapped);
+        setNewerReleases(isNewer ? [mapped] : []);
+        setHasMoreHistoricReleases(false);
+        return;
+      }
+
+      // Beta mode: fetch recent releases including pre-releases, excluding drafts
+      const res = await fetch(
+        `https://api.github.com/repos/${slug}/releases?per_page=30`,
         {
           headers: { Accept: 'application/vnd.github+json' },
         }
       );
 
-      if (page1Res.status === 404) {
+      if (res.status === 404) {
         setUpdateError('No public releases found for this repository yet.');
         return;
       }
-      if (!page1Res.ok) {
-        setUpdateError(`GitHub API returned status ${page1Res.status}.`);
+      if (!res.ok) {
+        setUpdateError(`GitHub API returned status ${res.status}.`);
         return;
       }
 
-      const page1Data = (await page1Res.json()) as Array<Record<string, unknown>>;
-      if (!Array.isArray(page1Data) || page1Data.length === 0) {
+      const data = (await res.json()) as Array<Record<string, unknown>>;
+      if (!Array.isArray(data) || data.length === 0) {
         setUpdateError('No public releases found for this repository yet.');
         return;
       }
 
-      let rawReleases = page1Data;
-      const page1Mapped = page1Data
-        .filter((item) => !item.draft && !item.prerelease)
-        .map(mapApiRelease);
-      const oldestPage1 = page1Mapped[page1Mapped.length - 1];
-
-      // Fetch one additional page if the user is >40 releases behind so historic diffs remain complete
-      let truncated = false;
-      if (
-        page1Data.length === perPage &&
-        oldestPage1 &&
-        compareSemver(oldestPage1.version, installedVersion) > 0
-      ) {
-        try {
-          const page2Res = await fetch(
-            `https://api.github.com/repos/${slug}/releases?per_page=${perPage}&page=2`,
-            {
-              headers: { Accept: 'application/vnd.github+json' },
-            }
-          );
-          if (page2Res.ok) {
-            const page2Data = (await page2Res.json()) as Array<Record<string, unknown>>;
-            if (Array.isArray(page2Data) && page2Data.length > 0) {
-              rawReleases = [...page1Data, ...page2Data];
-              const page2Mapped = page2Data
-                .filter((item) => !item.draft && !item.prerelease)
-                .map(mapApiRelease);
-              const oldestPage2 = page2Mapped[page2Mapped.length - 1];
-              if (
-                page2Data.length === perPage &&
-                oldestPage2 &&
-                compareSemver(oldestPage2.version, installedVersion) > 0
-              ) {
-                truncated = true;
-              }
-            }
-          }
-        } catch {
-          // Keep page 1 releases if page 2 fails
-        }
-      }
-
-      const published = rawReleases
-        .filter((item) => !item.draft && !item.prerelease)
+      const published = data
+        .filter((item) => !item.draft)
         .map(mapApiRelease)
         .sort((a, b) => compareSemver(b.version, a.version));
 
@@ -616,7 +694,11 @@ export const FullSettingsModal = forwardRef<
 
       setLatestRelease(newest);
       setNewerReleases(missed);
-      setHasMoreHistoricReleases(truncated);
+      setHasMoreHistoricReleases(
+        data.length === 30 &&
+          published.length > 0 &&
+          compareSemver(published[published.length - 1].version, installedVersion) > 0
+      );
     } catch {
       setUpdateError('Could not reach GitHub right now.');
     } finally {
@@ -720,10 +802,11 @@ export const FullSettingsModal = forwardRef<
       rows.push(wakeCoverRow);
     } else if (tab === 'github') {
       rows.push(['fs-github-check']);
+      rows.push(['fs-github-channel-toggle']);
       rows.push(['fs-github-repo-input', 'fs-github-repo-save']);
       if (latestRelease) {
         const releaseRow: string[] = [];
-        if (latestRelease.apkUrl) {
+        if (hasNewerVersion && latestRelease.apkUrl) {
           if (isNativeAndroid) {
             if (installStage === 'downloading' || installStage === 'verifying') {
               if (installStage !== 'verifying') {
@@ -763,6 +846,7 @@ export const FullSettingsModal = forwardRef<
     homeInterceptStatus?.wakeCoverEnabled,
     homeInterceptStatus?.overlayPermissionGranted,
     latestRelease,
+    hasNewerVersion,
     newerReleases,
     installStage,
     installPermGranted,
@@ -1940,6 +2024,50 @@ export const FullSettingsModal = forwardRef<
               </div>
 
               <div className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-xs font-semibold text-white">
+                        Include Beta / Pre-release builds
+                      </span>
+                      <span
+                        className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${
+                          updateChannel === 'beta'
+                            ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                            : 'border-emerald-400/30 bg-emerald-500/12 text-emerald-200'
+                        }`}
+                      >
+                        {updateChannel === 'beta' ? 'Beta' : 'Stable'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-white/60">
+                      Beta receives every automated build and may be less stable. Stable only checks promoted releases.
+                    </p>
+                  </div>
+                  <button
+                    ref={setControlRef('fs-github-channel-toggle')}
+                    type="button"
+                    aria-pressed={updateChannel === 'beta'}
+                    data-tv-focus={focusedId === 'fs-github-channel-toggle' ? 'true' : undefined}
+                    onFocus={() => setFocus('fs-github-channel-toggle')}
+                    onClick={() => {
+                      setFocus('fs-github-channel-toggle');
+                      handleToggleUpdateChannel();
+                    }}
+                    className={`inline-flex min-h-[34px] shrink-0 scroll-my-3 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold transition-colors ${
+                      updateChannel === 'beta'
+                        ? 'bg-white text-[#07080A] hover:bg-white/90'
+                        : 'border border-white/15 bg-white/10 text-white hover:bg-white/20'
+                    }`}
+                  >
+                    <span>
+                      {updateChannel === 'beta' ? 'Beta: On' : 'Beta: Off'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
                 <label
                   htmlFor="github-release-repo"
                   className="block text-xs font-semibold text-white"
@@ -1995,6 +2123,12 @@ export const FullSettingsModal = forwardRef<
                 </div>
               </div>
 
+              {updateNotice && (
+                <div className="rounded-xl border border-white/15 bg-white/[0.05] p-2.5 text-xs leading-relaxed text-white/80">
+                  {updateNotice}
+                </div>
+              )}
+
               {updateError && (
                 <div className="rounded-xl border border-amber-400/35 bg-amber-500/12 p-2.5 text-xs text-amber-200">
                   {updateError}
@@ -2015,6 +2149,15 @@ export const FullSettingsModal = forwardRef<
                         {hasNewerVersion
                           ? `Update available · ${latestRelease.tagName}`
                           : `Up to date · ${latestRelease.tagName}`}
+                      </span>
+                      <span
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${
+                          latestRelease.isPrerelease
+                            ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                            : 'border-emerald-400/30 bg-emerald-500/12 text-emerald-200'
+                        }`}
+                      >
+                        {latestRelease.isPrerelease ? 'Beta' : 'Stable'}
                       </span>
                       {hasNewerVersion && newerReleases.length > 1 && (
                         <span className="rounded-md border border-amber-400/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200 tabular-nums">
@@ -2093,7 +2236,8 @@ export const FullSettingsModal = forwardRef<
                   )}
 
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {latestRelease.apkUrl &&
+                    {hasNewerVersion &&
+                      latestRelease.apkUrl &&
                       (isNativeAndroid ? (
                         installStage === 'downloading' || installStage === 'verifying' ? (
                           <button
@@ -2230,6 +2374,15 @@ export const FullSettingsModal = forwardRef<
                                   <span className="font-mono text-xs font-semibold text-white">
                                     {rel.tagName}
                                   </span>
+                                  <span
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${
+                                      rel.isPrerelease
+                                        ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                                        : 'border-emerald-400/30 bg-emerald-500/12 text-emerald-200'
+                                    }`}
+                                  >
+                                    {rel.isPrerelease ? 'Beta' : 'Stable'}
+                                  </span>
                                   {idx === 0 && (
                                     <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white/90 uppercase">
                                       Latest
@@ -2266,7 +2419,7 @@ export const FullSettingsModal = forwardRef<
                         })}
                         {hasMoreHistoricReleases && (
                           <p className="text-[11px] text-white/50">
-                            Showing the 80 most recent releases — open GitHub to browse older builds.
+                            Showing the 30 most recent releases — open GitHub to browse older builds.
                           </p>
                         )}
                       </div>
