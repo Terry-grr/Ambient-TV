@@ -607,8 +607,14 @@ export function startGamepadDpadListener(): () => void {
     }
   };
 
+  const onBackground = () => {
+    releaseActive(true);
+    stopLoop();
+  };
+
   const onBlur = () => {
     releaseActive(true);
+    stopLoop();
   };
 
   window.addEventListener('gamepadconnected', onGamepadConnected);
@@ -617,6 +623,10 @@ export function startGamepadDpadListener(): () => void {
   window.addEventListener('keydown', onExternalKeyDown, true);
   window.addEventListener('focus', onVisibilityOrFocus);
   window.addEventListener('blur', onBlur);
+  window.addEventListener('pagehide', onBackground);
+  window.addEventListener('pageshow', onVisibilityOrFocus);
+  window.addEventListener('tv-app-background', onBackground);
+  window.addEventListener('tv-app-foreground', onVisibilityOrFocus);
   document.addEventListener('visibilitychange', onVisibilityOrFocus);
   window.addEventListener('pointermove', onBlockedPointerEvent, true);
   window.addEventListener('pointerdown', onBlockedPointerEvent, true);
@@ -645,6 +655,10 @@ export function startGamepadDpadListener(): () => void {
     window.removeEventListener('keydown', onExternalKeyDown, true);
     window.removeEventListener('focus', onVisibilityOrFocus);
     window.removeEventListener('blur', onBlur);
+    window.removeEventListener('pagehide', onBackground);
+    window.removeEventListener('pageshow', onVisibilityOrFocus);
+    window.removeEventListener('tv-app-background', onBackground);
+    window.removeEventListener('tv-app-foreground', onVisibilityOrFocus);
     document.removeEventListener('visibilitychange', onVisibilityOrFocus);
     window.removeEventListener('pointermove', onBlockedPointerEvent, true);
     window.removeEventListener('pointerdown', onBlockedPointerEvent, true);

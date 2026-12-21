@@ -25,8 +25,6 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
-import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -236,106 +234,10 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     }
 
     private WindowSnapshot inspectLiveWindowState() {
-        WindowSnapshot snap = new WindowSnapshot();
-        String selfPkg = getPackageName();
-        Set<String> stockLaunchers = getStockLauncherPackages();
-        try {
-            List<AccessibilityWindowInfo> windows = getWindows();
-            if (windows != null && !windows.isEmpty()) {
-                snap.inspected = true;
-                for (AccessibilityWindowInfo w : windows) {
-                    if (w == null) continue;
-                    int type = w.getType();
-                    if (type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
-                        continue;
-                    }
-                    String pkg = null;
-                    AccessibilityNodeInfo root = null;
-                    try {
-                        root = w.getRoot();
-                        if (root != null && root.getPackageName() != null) {
-                            pkg = root.getPackageName().toString();
-                        }
-                    } catch (Throwable ignored) {
-                        pkg = null;
-                    } finally {
-                        if (root != null) {
-                            try {
-                                root.recycle();
-                            } catch (Throwable ignored) {
-                                // Ignore node recycle errors
-                            }
-                        }
-                    }
-                    if (pkg == null || pkg.isEmpty()) {
-                        continue;
-                    }
-                    boolean focused = w.isFocused();
-                    boolean active = w.isActive();
-                    // Ignore our own non-focusable wake cover window
-                    if (pkg.equals(selfPkg) && !focused && type == AccessibilityWindowInfo.TYPE_SYSTEM) {
-                        continue;
-                    }
-                    if (focused && snap.topFocusedPkg.isEmpty()) {
-                        snap.topFocusedPkg = pkg;
-                    }
-                    if (pkg.equals(selfPkg)) {
-                        snap.ambientWindowPresent = true;
-                        snap.ambientLayer = Math.max(snap.ambientLayer, w.getLayer());
-                        if (focused || active) {
-                            snap.ambientWindowFocused = true;
-                        }
-                    } else if (stockLaunchers.contains(pkg)) {
-                        snap.stockLauncherVisible = true;
-                        snap.stockLayer = Math.max(snap.stockLayer, w.getLayer());
-                        if (focused || active) {
-                            snap.stockLauncherFocused = true;
-                        }
-                    } else if (!IGNORED_SYSTEM_PACKAGES.contains(pkg)
-                        && !pkg.contains("inputmethod")
-                        && type == AccessibilityWindowInfo.TYPE_APPLICATION
-                        && snap.visibleOtherAppPkg.isEmpty()) {
-                        snap.visibleOtherAppPkg = pkg;
-                    }
-                }
-                return snap;
-            }
-        } catch (Throwable ignored) {
-            // Fall through to root-in-active-window fallback
-        }
-
-        AccessibilityNodeInfo activeRoot = null;
-        try {
-            activeRoot = getRootInActiveWindow();
-            if (activeRoot != null && activeRoot.getPackageName() != null) {
-                String pkg = activeRoot.getPackageName().toString();
-                if (!pkg.isEmpty()) {
-                    snap.inspected = true;
-                    snap.topFocusedPkg = pkg;
-                    if (pkg.equals(selfPkg)) {
-                        snap.ambientWindowPresent = true;
-                        snap.ambientWindowFocused = true;
-                    } else if (stockLaunchers.contains(pkg)) {
-                        snap.stockLauncherVisible = true;
-                        snap.stockLauncherFocused = true;
-                    } else if (!IGNORED_SYSTEM_PACKAGES.contains(pkg) && !pkg.contains("inputmethod")) {
-                        snap.visibleOtherAppPkg = pkg;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-            // Window content inspection unavailable on this frame
-        } finally {
-            if (activeRoot != null) {
-                try {
-                    activeRoot.recycle();
-                } catch (Throwable ignored) {
-                    // Ignore node recycle errors
-                }
-            }
-        }
-        return snap;
+        // android:canRetrieveWindowContent="false" -> keep service strictly event-driven with zero window IPC.
+        return new WindowSnapshot();
     }
+
 
     private boolean isAmbientConfirmedReady(WindowSnapshot snap) {
         if (!mainActivityInForeground || !mainActivityWindowFocused) {
@@ -1332,12 +1234,11 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         keyFilterSuspendedForSystemDialog = false;
         AccessibilityServiceInfo info = getServiceInfo();
         if (info != null) {
-            info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                | AccessibilityEvent.TYPE_WINDOWS_CHANGED;
+            info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
             info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC;
-            info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-                | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
-                | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            info.flags &= ~(AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS);
+            info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
             info.notificationTimeout = 50L;
             setServiceInfo(info);
         }

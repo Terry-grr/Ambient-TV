@@ -73,8 +73,8 @@ export function resolveScaledRuntimeProfile(
     return {
       tier,
       fullResLruLimit: 2,
-      preloadNextDelayMs: 650,
-      allowImagePreDecode: animationQuality !== 'basic',
+      preloadNextDelayMs: 900,
+      allowImagePreDecode: false,
       maxConcurrentEquirectCrops: 1,
       searchProbeConcurrency: 3,
       catalogRefreshDelayMs: 850,

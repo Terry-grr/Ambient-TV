@@ -158,6 +158,15 @@ html.tv-anim-basic * {
   transition-duration: 0ms !important;
 }
 
+/* Fully pause all CSS animations and transitions when backgrounded */
+html.tv-backgrounded,
+html.tv-backgrounded *,
+html.tv-backgrounded *::before,
+html.tv-backgrounded *::after {
+  animation-play-state: paused !important;
+  transition-duration: 0ms !important;
+}
+
 /* Auto-optimized TV performance mode: bypasses heavy live backdrop-filter GPU readbacks */
 html.tv-perf [class*="backdrop-blur"] {
   -webkit-backdrop-filter: none !important;

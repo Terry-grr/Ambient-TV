@@ -40,6 +40,7 @@ import {
   loadLocalAlbumWallpapers,
   LocalAlbumUploadMeta,
   normalizeAlbumName,
+  releaseBackgroundThumbCaches,
   releaseUnusedFullResUrls,
   removeLocalAlbumPhoto,
   resolveWallpaperDisplayUrl,
@@ -307,12 +308,38 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const syncVisibility = () => {
-      setIsPageVisible(document.visibilityState === 'visible');
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    let forcedBackground = false;
+    const applyVisibleState = (visible: boolean) => {
+      document.documentElement.classList.toggle('tv-backgrounded', !visible);
+      setIsPageVisible(visible);
     };
+    const syncVisibility = () => {
+      const visible = !forcedBackground && document.visibilityState === 'visible';
+      applyVisibleState(visible);
+    };
+    const onBackground = () => {
+      forcedBackground = true;
+      applyVisibleState(false);
+    };
+    const onForeground = () => {
+      forcedBackground = false;
+      syncVisibility();
+    };
+    syncVisibility();
     document.addEventListener('visibilitychange', syncVisibility);
-    return () => document.removeEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('pagehide', onBackground);
+    window.addEventListener('pageshow', onForeground);
+    window.addEventListener('tv-app-background', onBackground);
+    window.addEventListener('tv-app-foreground', onForeground);
+    return () => {
+      document.documentElement.classList.remove('tv-backgrounded');
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('pagehide', onBackground);
+      window.removeEventListener('pageshow', onForeground);
+      window.removeEventListener('tv-app-background', onBackground);
+      window.removeEventListener('tv-app-foreground', onForeground);
+    };
   }, []);
 
   useEffect(() => {
@@ -581,12 +608,20 @@ export default function App() {
       screen === 'apps-drawer' && snakeArcadeOpen && !modal
     );
     try {
-      window.AmbientHomeGuard?.setUiActivityActive?.(interactive);
-      window.AmbientHomeGuard?.setGameModalActive?.(gameModalActive);
+      window.AmbientHomeGuard?.setUiActivityActive?.(isPageVisible && interactive);
+      window.AmbientHomeGuard?.setGameModalActive?.(isPageVisible && gameModalActive);
     } catch {
       // Ignore native bridge call errors
     }
-  }, [modal, isEditingPositions, movingAppId, sortDrawerOpen, snakeArcadeOpen, screen]);
+  }, [
+    isPageVisible,
+    modal,
+    isEditingPositions,
+    movingAppId,
+    sortDrawerOpen,
+    snakeArcadeOpen,
+    screen,
+  ]);
 
   useEffect(() => {
     if (!snakeArcadeOpen) return;
@@ -1529,7 +1564,9 @@ export default function App() {
 
   useEffect(() => {
     if (!isPageVisible) {
-      releaseUnusedFullResUrls(activeWallpaper ? [activeWallpaper.imageUrl] : []);
+      const keepUrls = activeWallpaper ? [activeWallpaper.imageUrl] : [];
+      releaseUnusedFullResUrls(keepUrls);
+      releaseBackgroundThumbCaches(keepUrls);
     }
   }, [isPageVisible, activeWallpaper]);
 
@@ -1768,46 +1805,45 @@ export default function App() {
   // Home inactivity timer for Auto-Start Ambient Mode (main screen only, no active modal)
   const resetInactivityTimerRef = useRef<() => void>(() => {});
   useEffect(() => {
-    if (!settings.autoStartAmbientMode || screen !== 'default' || modal !== null) {
+    if (
+      !settings.autoStartAmbientMode ||
+      screen !== 'default' ||
+      modal !== null ||
+      !isPageVisible
+    ) {
       return;
     }
     let timeoutId: number | null = null;
-    let pollId: number | null = null;
     const delayMs =
       Math.min(86400, Math.max(10, settings.ambientInactivitySec)) * 1000;
     let deadlineAt = Date.now() + delayMs;
     let triggered = false;
 
-    const triggerIfReady = () => {
-      if (triggered || document.visibilityState !== 'visible') return;
-      if (Date.now() >= deadlineAt) {
-        triggered = true;
-        if (timeoutId !== null) {
-          window.clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-        if (pollId !== null) {
-          window.clearInterval(pollId);
-          pollId = null;
-        }
-        enterAmbientModeRef.current();
-      }
-    };
-
-    const schedule = () => {
+    const clearTimer = () => {
       if (timeoutId !== null) {
         window.clearTimeout(timeoutId);
         timeoutId = null;
       }
-      if (pollId !== null) {
-        window.clearInterval(pollId);
-        pollId = null;
+    };
+
+    const triggerIfReady = () => {
+      if (triggered || document.visibilityState !== 'visible') return;
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) {
+        triggered = true;
+        clearTimer();
+        enterAmbientModeRef.current();
+        return;
       }
+      timeoutId = window.setTimeout(triggerIfReady, remaining);
+    };
+
+    const schedule = () => {
+      clearTimer();
       triggered = false;
       if (document.visibilityState !== 'visible') return;
       deadlineAt = Date.now() + delayMs;
       timeoutId = window.setTimeout(triggerIfReady, delayMs);
-      pollId = window.setInterval(triggerIfReady, 1000);
     };
 
     resetInactivityTimerRef.current = schedule;
@@ -1820,14 +1856,7 @@ export default function App() {
       if (document.visibilityState === 'visible') {
         schedule();
       } else {
-        if (timeoutId !== null) {
-          window.clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-        if (pollId !== null) {
-          window.clearInterval(pollId);
-          pollId = null;
-        }
+        clearTimer();
       }
     };
 
@@ -1841,12 +1870,13 @@ export default function App() {
     window.addEventListener('tv-hardware-home', onUserActivity);
     window.addEventListener('tv-hardware-settings', onUserActivity);
     window.addEventListener('tv-hardware-ok-longpress', onUserActivity);
+    window.addEventListener('pagehide', clearTimer);
+    window.addEventListener('tv-app-background', clearTimer);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       resetInactivityTimerRef.current = () => {};
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
-      if (pollId !== null) window.clearInterval(pollId);
+      clearTimer();
       window.removeEventListener('keydown', onUserActivity, true);
       window.removeEventListener('pointerdown', onUserActivity, true);
       window.removeEventListener('touchstart', onUserActivity, true);
@@ -1857,9 +1887,12 @@ export default function App() {
       window.removeEventListener('tv-hardware-home', onUserActivity);
       window.removeEventListener('tv-hardware-settings', onUserActivity);
       window.removeEventListener('tv-hardware-ok-longpress', onUserActivity);
+      window.removeEventListener('pagehide', clearTimer);
+      window.removeEventListener('tv-app-background', clearTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [
+    isPageVisible,
     settings.autoStartAmbientMode,
     settings.ambientInactivitySec,
     screen,

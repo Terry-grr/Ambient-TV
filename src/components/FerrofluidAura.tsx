@@ -243,7 +243,9 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
   const [rect, setRect] = useState<MeasuredRect | null>(null);
   const [measuredRadius, setMeasuredRadius] = useState<number | null>(null);
   const [wrapCycle, setWrapCycle] = useState(0);
+  const [isSettledIdle, setIsSettledIdle] = useState(true);
   const prevActiveKeyRef = useRef<string | null>(activeKey);
+  const idleSettleTimerRef = useRef<number | null>(null);
 
   // Live refs for zero-re-render 60/120fps interruptible Gooey Metaball rAF loop
   const targetRectRef = useRef<MeasuredRect | null>(null);
@@ -322,6 +324,25 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
       setWrapCycle((c) => c + 1);
     }
     prevActiveKeyRef.current = activeKey;
+    if (idleSettleTimerRef.current !== null) {
+      window.clearTimeout(idleSettleTimerRef.current);
+      idleSettleTimerRef.current = null;
+    }
+    if (!activeKey) {
+      setIsSettledIdle(true);
+      return;
+    }
+    setIsSettledIdle(false);
+    idleSettleTimerRef.current = window.setTimeout(() => {
+      idleSettleTimerRef.current = null;
+      setIsSettledIdle(true);
+    }, 2500);
+    return () => {
+      if (idleSettleTimerRef.current !== null) {
+        window.clearTimeout(idleSettleTimerRef.current);
+        idleSettleTimerRef.current = null;
+      }
+    };
   }, [activeKey, effectiveQuality]);
 
   useEffect(() => {
@@ -780,9 +801,43 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
   }, [activeKey, rect, isFluid]);
 
   useEffect(() => {
-    return () => {
+    const cancelForBackground = () => {
       if (fluidRafRef.current) {
         cancelAnimationFrame(fluidRafRef.current);
+        fluidRafRef.current = 0;
+      }
+      fluidAnimRef.current = null;
+      if (svgLayerRef.current) {
+        svgLayerRef.current.style.display = 'none';
+      }
+      if (ringBoxRef.current) {
+        ringBoxRef.current.style.opacity = '1';
+      }
+      if (idleSettleTimerRef.current !== null) {
+        window.clearTimeout(idleSettleTimerRef.current);
+        idleSettleTimerRef.current = null;
+      }
+      setIsSettledIdle(true);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') {
+        cancelForBackground();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', cancelForBackground);
+    window.addEventListener('tv-app-background', cancelForBackground);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', cancelForBackground);
+      window.removeEventListener('tv-app-background', cancelForBackground);
+      if (fluidRafRef.current) {
+        cancelAnimationFrame(fluidRafRef.current);
+        fluidRafRef.current = 0;
+      }
+      if (idleSettleTimerRef.current !== null) {
+        window.clearTimeout(idleSettleTimerRef.current);
+        idleSettleTimerRef.current = null;
       }
     };
   }, []);
@@ -829,7 +884,9 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
       {isSpotlight && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute top-0 left-0 z-0 will-change-[transform,opacity]"
+          className={`pointer-events-none absolute top-0 left-0 z-0 ${
+            isSettledIdle ? '' : 'will-change-[transform,opacity]'
+          }`}
           style={{
             width: `${targetW}px`,
             height: `${targetH}px`,
@@ -839,13 +896,15 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 will-change-transform"
+            className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 ${
+              isSettledIdle ? '' : 'will-change-transform'
+            }`}
             style={{
               width: `${spotW}px`,
               height: `${spotH}px`,
               borderRadius: spotRadius,
               background: spotlightBg,
-              filter: `blur(${spotBlur})`,
+              ...(isSettledIdle ? {} : { filter: `blur(${spotBlur})` }),
               transition:
                 'width 360ms cubic-bezier(0.22, 1, 0.36, 1), height 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
@@ -856,7 +915,9 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
       <div
         ref={ringBoxRef}
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 z-20 will-change-[transform,opacity]"
+        className={`pointer-events-none absolute top-0 left-0 z-20 ${
+          isSettledIdle ? '' : 'will-change-[transform,opacity]'
+        }`}
         style={{
           width: `${targetW}px`,
           height: `${targetH}px`,
@@ -867,7 +928,9 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
         <div
           key={isPolished && !isRow ? `wrap-${wrapCycle}` : 'steady'}
           className={`relative h-full w-full overflow-hidden box-border ${
-            isPolished && !isRow && wrapCycle > 0 ? 'animate-ferro-wrap' : ''
+            isPolished && !isRow && wrapCycle > 0 && !isSettledIdle
+              ? 'animate-ferro-wrap'
+              : ''
           }`}
           style={{
             borderRadius: `${targetR}px`,
@@ -876,7 +939,7 @@ export const FerrofluidAura: React.FC<FerrofluidAuraProps> = ({
             transition: 'border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
-          {isPolished && !isRow && wrapCycle > 0 && (
+          {isPolished && !isRow && wrapCycle > 0 && !isSettledIdle && (
             <div
               aria-hidden="true"
               className="animate-ferro-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2"

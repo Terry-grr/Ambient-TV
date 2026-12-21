@@ -64,6 +64,7 @@ const DQUOTED_REGEX = /"[^"]{0,120}"/g;
 const SQUOTED_REGEX = /'[^']{0,120}'/g;
 
 let memoryEnabled = false;
+const diagnosticsEnabledListeners = new Set<(enabled: boolean) => void>();
 let currentAlbumTab = 'none';
 let pendingQueue: NativeDiagnosticsAppendEventPayload[] = [];
 let flushTimer: number | null = null;
@@ -207,7 +208,9 @@ function getWebStatusSnapshot(): DiagnosticsStatusSnapshot {
 }
 
 export function setDiagnosticsMemoryEnabled(enabled: boolean): void {
-  memoryEnabled = Boolean(enabled);
+  const next = Boolean(enabled);
+  const changed = memoryEnabled !== next;
+  memoryEnabled = next;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(LOCAL_STORAGE_ENABLED_KEY, memoryEnabled ? '1' : '0');
@@ -220,6 +223,11 @@ export function setDiagnosticsMemoryEnabled(enabled: boolean): void {
     if (flushTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(flushTimer);
       flushTimer = null;
+    }
+  }
+  if (changed) {
+    for (const listener of diagnosticsEnabledListeners) {
+      listener(memoryEnabled);
     }
   }
 }
@@ -515,6 +523,7 @@ export function startForegroundFrameMonitor(
   let rafId: number | null = null;
   let lastTickMs = performance.now();
   let skipNextGapCheck = true;
+  let isForeground = document.visibilityState === 'visible';
 
   const stopLoop = () => {
     if (rafId !== null) {
@@ -523,16 +532,19 @@ export function startForegroundFrameMonitor(
     }
   };
 
+  const canRun = () =>
+    memoryEnabled && isForeground && document.visibilityState === 'visible';
+
   const tick = (nowMs: number) => {
     rafId = null;
-    if (document.visibilityState !== 'visible') {
+    if (!canRun()) {
       skipNextGapCheck = true;
       return;
     }
     const deltaMs = nowMs - lastTickMs;
     lastTickMs = nowMs;
 
-    if (!skipNextGapCheck && deltaMs >= 1500 && memoryEnabled) {
+    if (!skipNextGapCheck && deltaMs >= 1500) {
       const ctx = getContext();
       recordDiagnosticEvent(
         'warn',
@@ -557,15 +569,22 @@ export function startForegroundFrameMonitor(
   };
 
   const startLoop = () => {
-    if (document.visibilityState !== 'visible') return;
+    if (!canRun()) return;
     if (rafId !== null) return;
     lastTickMs = performance.now();
     skipNextGapCheck = true;
     rafId = window.requestAnimationFrame(tick);
   };
 
-  const onVisibilityChange = () => {
-    if (document.visibilityState === 'visible') {
+  const pauseMonitor = () => {
+    isForeground = false;
+    skipNextGapCheck = true;
+    stopLoop();
+  };
+
+  const resumeMonitor = () => {
+    isForeground = document.visibilityState === 'visible';
+    if (isForeground) {
       startLoop();
     } else {
       skipNextGapCheck = true;
@@ -573,11 +592,34 @@ export function startForegroundFrameMonitor(
     }
   };
 
-  document.addEventListener('visibilitychange', onVisibilityChange);
+  const onEnabledChange = (enabled: boolean) => {
+    if (enabled) {
+      startLoop();
+    } else {
+      skipNextGapCheck = true;
+      stopLoop();
+    }
+  };
+
+  diagnosticsEnabledListeners.add(onEnabledChange);
+  document.addEventListener('visibilitychange', resumeMonitor);
+  window.addEventListener('pagehide', pauseMonitor);
+  window.addEventListener('pageshow', resumeMonitor);
+  window.addEventListener('tv-app-background', pauseMonitor);
+  window.addEventListener('tv-app-foreground', resumeMonitor);
+  window.addEventListener('blur', pauseMonitor);
+  window.addEventListener('focus', resumeMonitor);
   startLoop();
 
   return () => {
-    document.removeEventListener('visibilitychange', onVisibilityChange);
+    diagnosticsEnabledListeners.delete(onEnabledChange);
+    document.removeEventListener('visibilitychange', resumeMonitor);
+    window.removeEventListener('pagehide', pauseMonitor);
+    window.removeEventListener('pageshow', resumeMonitor);
+    window.removeEventListener('tv-app-background', pauseMonitor);
+    window.removeEventListener('tv-app-foreground', resumeMonitor);
+    window.removeEventListener('blur', pauseMonitor);
+    window.removeEventListener('focus', resumeMonitor);
     stopLoop();
   };
 }

@@ -83,6 +83,9 @@ public class MainActivity extends BridgeActivity {
     private volatile long freezeProbeSeq = 0L;
     private volatile String lastFreezeProbeTrigger = "none";
     private volatile boolean rendererEvictedInBackground = false;
+    private volatile boolean webViewPaused = false;
+    private volatile boolean cacheClearedWhileStopped = false;
+    private volatile boolean recreatePostedAfterEviction = false;
     private boolean bridgeInitFailed = false;
     private volatile String lastWebViewError = null;
     private volatile long nativeDpadSeq = 0L;
@@ -118,6 +121,22 @@ public class MainActivity extends BridgeActivity {
     private TextView fallbackTitleView = null;
     private TextView fallbackSubtitleView = null;
     private Button primaryFallbackBtn = null;
+    private final Runnable deferredEvictionRecreateRunnable = () -> {
+        recreatePostedAfterEviction = false;
+        if (isFinishing() || isDestroyed() || activityStopped) {
+            return;
+        }
+        try {
+            recreate();
+        } catch (Throwable ex) {
+            Log.e(LOG_TAG, "Recreate on resume failed", ex);
+            lastWebViewError = "WebView renderer closed.";
+            showNativeHomeFallback(
+                "WebView failed to load",
+                "The WebView renderer closed unexpectedly. Safe Home kept your launcher running."
+            );
+        }
+    };
 
     private final Runnable activeUiHeartbeatRunnable = () -> {
         if (jsInteractiveActive && canMonitorForegroundFreeze() && !freezeProbeInFlight) {
@@ -755,10 +774,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void revealWebViewAndDismissSplash(boolean notifyVisibleEvent) {
+        revealWebViewAndDismissSplash(notifyVisibleEvent, false);
+    }
+
+    private void revealWebViewAndDismissSplash(boolean notifyVisibleEvent, boolean immediate) {
         if (webViewHost != null) {
             webViewHost.setAlpha(1f);
         }
-        dismissNativeSplash();
+        dismissNativeSplash(immediate);
         ensureWebViewFocus();
         if (!activityPaused && windowHasFocus) {
             HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
@@ -777,10 +800,104 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void dispatchLifecycleEventToJs(String eventName) {
+        if (!reactReady || rendererEvictedInBackground || eventName == null) {
+            return;
+        }
+        try {
+            final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv == null) return;
+            wv.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('" + eventName + "'));",
+                null
+            );
+        } catch (Throwable ignored) {
+            // Best-effort lifecycle notification to JS
+        }
+    }
+
+    private void pauseWebViewIfActive() {
+        if (webViewPaused || rendererEvictedInBackground) {
+            return;
+        }
+        try {
+            final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv == null) return;
+            webViewPaused = true;
+            wv.onPause();
+            wv.pauseTimers();
+        } catch (Throwable ignored) {
+            webViewPaused = false;
+        }
+    }
+
+    private void resumeWebViewIfPaused() {
+        if (rendererEvictedInBackground) {
+            return;
+        }
+        try {
+            final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv == null) return;
+            webViewPaused = false;
+            wv.onResume();
+            wv.resumeTimers();
+        } catch (Throwable ignored) {
+            // Best-effort WebView resume
+        }
+    }
+
+    private void showInstantNativeReturningCover() {
+        if (nativeFallbackView != null || rootHost == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        applySolidWindowBackground();
+        if (splashOverlay != null) {
+            splashOverlay.animate().cancel();
+            splashOverlay.setAlpha(1f);
+            splashOverlay.setVisibility(View.VISIBLE);
+            splashOverlay.bringToFront();
+            return;
+        }
+        try {
+            View cover = LayoutInflater.from(this).inflate(
+                R.layout.native_tv_splash,
+                rootHost,
+                false
+            );
+            cover.setAlpha(1f);
+            rootHost.addView(cover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            splashOverlay = cover;
+            if (webViewHost != null) {
+                webViewHost.setAlpha(0f);
+            }
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Unable to inflate instant native return cover", ex);
+        }
+    }
+
     private void dismissNativeSplash() {
+        dismissNativeSplash(false);
+    }
+
+    private void dismissNativeSplash(boolean immediate) {
         final View overlay = splashOverlay;
         if (overlay == null) return;
         splashOverlay = null;
+        if (immediate) {
+            try {
+                overlay.animate().cancel();
+            } catch (Throwable ignored) {
+                // Ignore cancel errors
+            }
+            if (rootHost != null) {
+                rootHost.removeView(overlay);
+            }
+            ensureWebViewFocus();
+            return;
+        }
         try {
             overlay.setClickable(false);
             overlay.setFocusable(false);
@@ -1199,6 +1316,9 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPageCommitVisible(WebView view, String url) {
                 Log.i(LOG_TAG, "WebView onPageCommitVisible: " + url);
+                if (reactReady && !recreatePostedAfterEviction && splashOverlay != null) {
+                    runOnUiThread(() -> revealWebViewAndDismissSplash(false, true));
+                }
             }
 
             @Override
@@ -1369,6 +1489,20 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         activityStopped = false;
+        cacheClearedWhileStopped = false;
+        if (!rendererEvictedInBackground) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+                    if (wv != null) {
+                        wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
+                    }
+                } catch (Throwable ignored) {
+                    // Best-effort priority restore
+                }
+            }
+            resumeWebViewIfPaused();
+        }
     }
 
     @Override
@@ -1376,19 +1510,28 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         activityStopped = false;
         activityPaused = false;
+        cacheClearedWhileStopped = false;
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, true);
         if (rendererEvictedInBackground) {
             rendererEvictedInBackground = false;
-            Log.i(LOG_TAG, "Recreating MainActivity after background WebView eviction.");
-            try {
-                recreate();
-                return;
-            } catch (Throwable ex) {
-                Log.e(LOG_TAG, "Recreate on resume failed", ex);
+            reactReady = false;
+            Log.i(LOG_TAG, "Showing instant native cover while recreating WebView after eviction.");
+            showInstantNativeReturningCover();
+            if (!recreatePostedAfterEviction) {
+                recreatePostedAfterEviction = true;
+                if (rootHost != null) {
+                    rootHost.post(deferredEvictionRecreateRunnable);
+                } else {
+                    deferredEvictionRecreateRunnable.run();
+                }
             }
+            return;
         }
+        // Always resume WebView & JS timers immediately on the main thread before returning
+        resumeWebViewIfPaused();
+        dispatchLifecycleEventToJs("tv-app-foreground");
         if (reactReady && splashOverlay != null) {
-            revealWebViewAndDismissSplash(false);
+            revealWebViewAndDismissSplash(false, true);
         }
         if (windowHasFocus) {
             HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
@@ -1408,6 +1551,9 @@ public class MainActivity extends BridgeActivity {
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, false);
         disarmForegroundFreezeWatchdog("onPause");
         okHandler.removeCallbacks(okLongPressRunnable);
+        motionHandler.removeCallbacks(motionDpadRepeatRunnable);
+        nativeDpadKeyHeldDir = null;
+        clearActiveMotionDpad(false);
         lastDpadHoldDispatchMs = 0L;
         super.onPause();
     }
@@ -1416,13 +1562,28 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         activityStopped = true;
         activityPaused = true;
+        if (rootHost != null) {
+            rootHost.removeCallbacks(deferredEvictionRecreateRunnable);
+        }
+        recreatePostedAfterEviction = false;
         nativeDpadKeyHeldDir = null;
-        clearActiveMotionDpad(true);
+        clearActiveMotionDpad(false);
+        okHandler.removeCallbacks(okLongPressRunnable);
+        bootHandler.removeCallbacks(bootWatchdogRunnable);
         disarmForegroundFreezeWatchdog("onStop");
+        dispatchLifecycleEventToJs("tv-app-background");
+        pauseWebViewIfActive();
         super.onStop();
         try {
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                getBridge().getWebView().clearCache(false);
+            final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv != null && !rendererEvictedInBackground) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true);
+                }
+                if (!cacheClearedWhileStopped) {
+                    cacheClearedWhileStopped = true;
+                    wv.clearCache(false);
+                }
             }
         } catch (Throwable ignored) {
             // Best-effort in-memory cache trim when backgrounded
@@ -1452,10 +1613,14 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            && !rendererEvictedInBackground
+            && !cacheClearedWhileStopped) {
             try {
-                if (getBridge() != null && getBridge().getWebView() != null) {
-                    getBridge().getWebView().clearCache(false);
+                final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+                if (wv != null) {
+                    cacheClearedWhileStopped = true;
+                    wv.clearCache(false);
                 }
             } catch (Throwable ignored) {
                 // Best-effort memory trim
@@ -1472,8 +1637,8 @@ public class MainActivity extends BridgeActivity {
                 HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, true);
                 HomeButtonAccessibilityService.notifyMainActivityWindowFocus(activityToken, true);
             }
-            if (reactReady && splashOverlay != null) {
-                revealWebViewAndDismissSplash(false);
+            if (reactReady && !recreatePostedAfterEviction && splashOverlay != null) {
+                revealWebViewAndDismissSplash(false, true);
             }
             applyImmersiveFullscreenMode();
             applyKeepScreenOnPreference();
@@ -1504,10 +1669,13 @@ public class MainActivity extends BridgeActivity {
             setIntent(intent);
         }
         boolean wakeRecovery = intent != null && intent.getBooleanExtra("ambient_wake_recover", false);
+        if (!rendererEvictedInBackground) {
+            resumeWebViewIfPaused();
+        }
         applyImmersiveFullscreenMode();
         applyKeepScreenOnPreference();
-        if (reactReady && splashOverlay != null) {
-            revealWebViewAndDismissSplash(false);
+        if (reactReady && !recreatePostedAfterEviction && splashOverlay != null) {
+            revealWebViewAndDismissSplash(false, true);
         }
         if (nativeFallbackView != null && primaryFallbackBtn != null) {
             primaryFallbackBtn.requestFocus();
@@ -1759,10 +1927,15 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, false);
         disarmForegroundFreezeWatchdog("onDestroy");
+        if (rootHost != null) {
+            rootHost.removeCallbacks(deferredEvictionRecreateRunnable);
+        }
+        recreatePostedAfterEviction = false;
         nativeDpadKeyHeldDir = null;
         clearActiveMotionDpad(false);
         okHandler.removeCallbacks(okLongPressRunnable);
         bootHandler.removeCallbacks(bootWatchdogRunnable);
+        motionHandler.removeCallbacks(motionDpadRepeatRunnable);
         super.onDestroy();
     }
 }

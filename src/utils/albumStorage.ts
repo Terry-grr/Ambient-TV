@@ -180,13 +180,23 @@ function touchCropFullResBlobUrl(slug: string, blob: Blob): string {
   return url;
 }
 
+const THUMB_LRU_LIMIT = 36;
+
 function registerThumbBlobUrl(id: string, thumbBlob: Blob): string {
   const existing = activeThumbUrls.get(id);
   if (existing) {
     URL.revokeObjectURL(existing);
+    activeThumbUrls.delete(id);
   }
   const url = URL.createObjectURL(thumbBlob);
   activeThumbUrls.set(id, url);
+  while (activeThumbUrls.size > THUMB_LRU_LIMIT) {
+    const oldestKey = activeThumbUrls.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldUrl = activeThumbUrls.get(oldestKey);
+    activeThumbUrls.delete(oldestKey);
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+  }
   return url;
 }
 
@@ -194,9 +204,17 @@ function registerCropThumbBlobUrl(slug: string, thumbBlob: Blob): string {
   const existing = activeCropThumbUrls.get(slug);
   if (existing) {
     URL.revokeObjectURL(existing);
+    activeCropThumbUrls.delete(slug);
   }
   const url = URL.createObjectURL(thumbBlob);
   activeCropThumbUrls.set(slug, url);
+  while (activeCropThumbUrls.size > THUMB_LRU_LIMIT) {
+    const oldestKey = activeCropThumbUrls.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldUrl = activeCropThumbUrls.get(oldestKey);
+    activeCropThumbUrls.delete(oldestKey);
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+  }
   return url;
 }
 
@@ -224,6 +242,39 @@ export function releaseUnusedFullResUrls(keepImageUrls: string[] = []): void {
     if (!keepCropSlugs.has(slug)) {
       URL.revokeObjectURL(url);
       activeCropBlobUrls.delete(slug);
+    }
+  }
+}
+
+/**
+ * Releases cached thumbnail object URLs and preview data URLs when backgrounded
+ * so low-RAM TVs reclaim decoded image memory while IndexedDB keeps originals intact.
+ */
+export function releaseBackgroundThumbCaches(keepImageUrls: string[] = []): void {
+  const keepLocalIds = new Set<string>();
+  const keepCropSlugs = new Set<string>();
+  for (const ref of keepImageUrls) {
+    const localId = parseLocalPhotoId(ref);
+    if (localId) keepLocalIds.add(localId);
+    const cropSlug = parsePolyHavenCropSlug(ref);
+    if (cropSlug) keepCropSlugs.add(cropSlug.toLowerCase());
+  }
+
+  for (const [id, url] of Array.from(activeThumbUrls.entries())) {
+    if (!keepLocalIds.has(id)) {
+      URL.revokeObjectURL(url);
+      activeThumbUrls.delete(id);
+    }
+  }
+  for (const [slug, url] of Array.from(activeCropThumbUrls.entries())) {
+    if (!keepCropSlugs.has(slug)) {
+      URL.revokeObjectURL(url);
+      activeCropThumbUrls.delete(slug);
+    }
+  }
+  for (const slug of Array.from(activeCropPreviewUrls.keys())) {
+    if (!keepCropSlugs.has(slug)) {
+      activeCropPreviewUrls.delete(slug);
     }
   }
 }
