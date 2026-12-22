@@ -54,7 +54,7 @@ interface AppsDrawerProps {
   onDoneEditing: () => void;
   onOpenSortDrawer?: () => void;
   onOpenArcade?: () => void;
-  arcadeDiscovered?: boolean;
+  arcadeEnabled?: boolean;
   onRowWidthChange?: (width: number) => void;
   onOpenWeatherDetail: () => void;
   onBackHome: () => void;
@@ -89,7 +89,7 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
   onDoneEditing,
   onOpenSortDrawer,
   onOpenArcade,
-  arcadeDiscovered = false,
+  arcadeEnabled = false,
   onRowWidthChange,
   onOpenWeatherDetail,
   onBackHome,
@@ -433,7 +433,7 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
           )}
           <span className="text-xs text-white/50 sm:text-sm">Installed Apps</span>
           <div className="h-px flex-1 bg-white/20" />
-          {!isEditingPositions && arcadeDiscovered && onOpenArcade && (
+          {!isEditingPositions && arcadeEnabled && onOpenArcade && (
             <button
               type="button"
               tabIndex={-1}
@@ -521,22 +521,6 @@ export const AppsDrawer: React.FC<AppsDrawerProps> = ({
           </div>
         )}
       </div>
-
-      {/* Subtle bottom-right chevron cue while Arcade is still hidden */}
-      {!isEditingPositions &&
-        !arcadeDiscovered &&
-        apps.length > 0 &&
-        focusedIndex === apps.length - 1 && (
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={() => onOpenArcade?.()}
-            aria-label="Open Arcade"
-            className="absolute right-4 bottom-4 z-20 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/10 hover:text-white/80 focus-visible:outline-none sm:right-6 sm:bottom-5"
-          >
-            <ChevronRight size={18} aria-hidden="true" />
-          </button>
-        )}
     </div>
   );
 };

@@ -11,7 +11,8 @@ export type ArcadeGameId =
   | 'emoji-match'
   | 'math_make10'
   | 'memory_match'
-  | 'treasure_hunt';
+  | 'treasure_hunt'
+  | 'dots_and_boxes';
 
 export interface ArcadeLeaderboardEntry {
   name: string;
@@ -178,6 +179,9 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
       }
       if (gamesObj.treasure_hunt) {
         games.treasure_hunt = normalizeGameRecord(gamesObj.treasure_hunt);
+      }
+      if (gamesObj.dots_and_boxes) {
+        games.dots_and_boxes = normalizeGameRecord(gamesObj.dots_and_boxes);
       }
     }
 
@@ -501,6 +505,86 @@ export function recordArcadePlayerBest(
   return {
     record: nextRecord,
     recentNames: nextRecentNames,
+    isNewTopScore,
+  };
+}
+
+/**
+ * Increments a player's cumulative win count by 1 (case-insensitive merge)
+ * for head-to-head games like Dots and Boxes.
+ */
+export function recordArcadePlayerWin(
+  gameId: ArcadeGameId,
+  rawName: string
+): {
+  record: ArcadeGameRecord;
+  recentNames: string[];
+  playerWins: number;
+  isNewTopScore: boolean;
+} {
+  const cleanName = sanitizePlayerName(rawName) || 'Player';
+  const nameKey = cleanName.toLowerCase();
+  const now = Date.now();
+  const store = readArcadeScoresStore();
+  const existing = store.games[gameId] ?? emptyGameRecord();
+  const prevTop = existing.leaderboard[0]?.score ?? existing.highScore;
+
+  let matched = false;
+  let playerWins = 1;
+  const merged = existing.leaderboard.map((entry) => {
+    if (sanitizePlayerName(entry.name).toLowerCase() === nameKey) {
+      matched = true;
+      playerWins = entry.score + 1;
+      return { name: cleanName, score: playerWins, playedAt: now };
+    }
+    return entry;
+  });
+
+  if (!matched) {
+    merged.push({ name: cleanName, score: 1, playedAt: now });
+  }
+
+  const nextLeaderboard = sortAndTrimLeaderboard(merged);
+  const top = nextLeaderboard[0];
+  const isNewTopScore = playerWins > prevTop;
+
+  const nextRecord: ArcadeGameRecord = {
+    highScore: top ? top.score : playerWins,
+    highScoreName: top ? top.name : cleanName,
+    lastScore: playerWins,
+    updatedAt: now,
+    leaderboard: nextLeaderboard,
+    ...(existing.bestMoves4x3 !== undefined
+      ? { bestMoves4x3: existing.bestMoves4x3 }
+      : {}),
+  };
+
+  const nextRecentNames = dedupeRecentNames([
+    cleanName,
+    ...store.recentNames,
+  ]);
+
+  const nextStore: ArcadeScoresStore = {
+    recentNames: nextRecentNames,
+    games: {
+      ...store.games,
+      [gameId]: nextRecord,
+    },
+  };
+
+  try {
+    window.localStorage.setItem(
+      ARCADE_SCORES_STORAGE_KEY,
+      JSON.stringify(nextStore)
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+
+  return {
+    record: nextRecord,
+    recentNames: nextRecentNames,
+    playerWins,
     isNewTopScore,
   };
 }

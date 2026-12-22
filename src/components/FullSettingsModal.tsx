@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Gamepad2,
   GitBranch,
   Image as ImageIcon,
   QrCode,
@@ -106,6 +107,8 @@ interface FullSettingsModalProps {
   nativeAppsError?: string | null;
   nativeAppsLoading?: boolean;
   onRefreshNativeApps?: () => void;
+  arcadeEnabled?: boolean;
+  onToggleArcadeEnabled?: () => void;
   onClose: () => void;
 }
 
@@ -373,6 +376,8 @@ export const FullSettingsModal = forwardRef<
       nativeAppsError = null,
       nativeAppsLoading = false,
       onRefreshNativeApps,
+      arcadeEnabled = false,
+      onToggleArcadeEnabled,
       onClose,
     },
     ref
@@ -800,6 +805,7 @@ export const FullSettingsModal = forwardRef<
         wakeCoverRow.push('fs-apps-overlay-settings');
       }
       rows.push(wakeCoverRow);
+      rows.push(['fs-apps-arcade-toggle']);
     } else if (tab === 'github') {
       rows.push(['fs-github-check']);
       rows.push(['fs-github-channel-toggle']);
@@ -1979,6 +1985,49 @@ export const FullSettingsModal = forwardRef<
                         <span>Overlay Settings</span>
                       </button>
                     )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <Gamepad2 size={14} className="shrink-0 text-white/80" aria-hidden="true" />
+                      <span className="text-xs font-semibold text-white">
+                        Arcade
+                      </span>
+                      <span
+                        className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase ${
+                          arcadeEnabled
+                            ? 'border-emerald-400/30 bg-emerald-500/12 text-emerald-200'
+                            : 'border-white/20 bg-white/10 text-white/75'
+                        }`}
+                      >
+                        {arcadeEnabled ? 'On' : 'Off'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-white/60">
+                      Shows the Arcade button on the Apps Drawer divider line and lets you press Right past the end of a row to open games. Turning this off keeps all saved scores, progress, and avatars safely stored.
+                    </p>
+                  </div>
+                  <button
+                    ref={setControlRef('fs-apps-arcade-toggle')}
+                    type="button"
+                    aria-pressed={arcadeEnabled}
+                    data-tv-focus={focusedId === 'fs-apps-arcade-toggle' ? 'true' : undefined}
+                    onFocus={() => setFocus('fs-apps-arcade-toggle')}
+                    onClick={() => {
+                      setFocus('fs-apps-arcade-toggle');
+                      onToggleArcadeEnabled?.();
+                    }}
+                    className={`inline-flex min-h-[34px] shrink-0 scroll-my-3 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold transition-colors ${
+                      arcadeEnabled
+                        ? 'bg-white text-[#07080A] hover:bg-white/90'
+                        : 'border border-white/15 bg-white/10 text-white hover:bg-white/20'
+                    }`}
+                  >
+                    <span>{arcadeEnabled ? 'Arcade: On' : 'Arcade: Off'}</span>
+                  </button>
                 </div>
               </div>
             </div>

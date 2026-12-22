@@ -13,30 +13,45 @@ import {
   getArcadeGameRecord,
   getArcadePlayerSummaries,
 } from '../utils/arcadeScores';
-import { deleteTreasureHuntSave } from '../utils/treasureMaze';
-import {
-  BlockBreakerHandle,
-  BlockBreakerOverlay,
-} from './BlockBreakerOverlay';
-import {
-  SnakeArcadeHandle,
-  SnakeArcadeOverlay,
-  SnakeDirection,
-} from './SnakeArcadeOverlay';
-import {
-  EmojiMatchHandle,
-  EmojiMatchOverlay,
-} from './EmojiMatchOverlay';
-import { MakeTenHandle, MakeTenOverlay } from './MakeTenOverlay';
-import {
-  MemoryMatchHandle,
-  MemoryMatchOverlay,
-} from './MemoryMatchOverlay';
-import { SoarArcadeHandle, SoarArcadeOverlay } from './SoarArcadeOverlay';
-import {
-  TreasureHuntHandle,
-  TreasureHuntOverlay,
-} from './TreasureHuntOverlay';
+import type { BlockBreakerHandle } from './BlockBreakerOverlay';
+import type { SnakeArcadeHandle, SnakeDirection } from './SnakeArcadeOverlay';
+import type { EmojiMatchHandle } from './EmojiMatchOverlay';
+import type { MakeTenHandle } from './MakeTenOverlay';
+import type { MemoryMatchHandle } from './MemoryMatchOverlay';
+import type { SoarArcadeHandle } from './SoarArcadeOverlay';
+import type { TreasureHuntHandle } from './TreasureHuntOverlay';
+import type { DotsAndBoxesHandle } from './DotsAndBoxesOverlay';
+
+const LazySnakeArcadeOverlay = React.lazy(() =>
+  import('./SnakeArcadeOverlay').then((m) => ({ default: m.SnakeArcadeOverlay }))
+);
+const LazyBlockBreakerOverlay = React.lazy(() =>
+  import('./BlockBreakerOverlay').then((m) => ({ default: m.BlockBreakerOverlay }))
+);
+const LazySoarArcadeOverlay = React.lazy(() =>
+  import('./SoarArcadeOverlay').then((m) => ({ default: m.SoarArcadeOverlay }))
+);
+const LazyEmojiMatchOverlay = React.lazy(() =>
+  import('./EmojiMatchOverlay').then((m) => ({ default: m.EmojiMatchOverlay }))
+);
+const LazyMakeTenOverlay = React.lazy(() =>
+  import('./MakeTenOverlay').then((m) => ({ default: m.MakeTenOverlay }))
+);
+const LazyMemoryMatchOverlay = React.lazy(() =>
+  import('./MemoryMatchOverlay').then((m) => ({ default: m.MemoryMatchOverlay }))
+);
+const LazyTreasureHuntOverlay = React.lazy(() =>
+  import('./TreasureHuntOverlay').then((m) => ({ default: m.TreasureHuntOverlay }))
+);
+const LazyDotsAndBoxesOverlay = React.lazy(() =>
+  import('./DotsAndBoxesOverlay').then((m) => ({ default: m.DotsAndBoxesOverlay }))
+);
+
+const GAME_LOADING_FALLBACK = (
+  <div className="tv-surface flex w-full max-w-[360px] flex-col items-center justify-center rounded-3xl border border-white/15 bg-[#0A0D13]/95 px-6 py-8 text-center text-sm font-medium text-white/80 shadow-2xl">
+    Loading game…
+  </div>
+);
 
 export interface ArcadeOverlayHandle {
   handleDirection: (dir: SnakeDirection) => void;
@@ -65,6 +80,7 @@ const ARCADE_GAMES: ArcadeGameDefinition[] = [
   { id: 'math_make10', title: 'Make 10' },
   { id: 'memory_match', title: 'Memory Match' },
   { id: 'treasure_hunt', title: 'Treasure Hunt' },
+  { id: 'dots_and_boxes', title: 'Dots and Boxes' },
 ];
 
 export const ArcadeOverlay = forwardRef<
@@ -90,6 +106,7 @@ export const ArcadeOverlay = forwardRef<
       math_make10: getArcadeGameRecord('math_make10'),
       memory_match: getArcadeGameRecord('memory_match'),
       treasure_hunt: getArcadeGameRecord('treasure_hunt'),
+      dots_and_boxes: getArcadeGameRecord('dots_and_boxes'),
     })
   );
 
@@ -100,6 +117,7 @@ export const ArcadeOverlay = forwardRef<
   const makeTenRef = useRef<MakeTenHandle | null>(null);
   const memoryMatchRef = useRef<MemoryMatchHandle | null>(null);
   const treasureHuntRef = useRef<TreasureHuntHandle | null>(null);
+  const dotsAndBoxesRef = useRef<DotsAndBoxesHandle | null>(null);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const playerRowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const activeGameRef = useRef<ArcadeGameId | null>(activeGame);
@@ -145,6 +163,7 @@ export const ArcadeOverlay = forwardRef<
       math_make10: getArcadeGameRecord('math_make10'),
       memory_match: getArcadeGameRecord('memory_match'),
       treasure_hunt: getArcadeGameRecord('treasure_hunt'),
+      dots_and_boxes: getArcadeGameRecord('dots_and_boxes'),
     });
   }, []);
 
@@ -182,11 +201,19 @@ export const ArcadeOverlay = forwardRef<
     confirmFocusRef.current = 0;
   }, []);
 
-  const confirmDeletePlayer = useCallback(() => {
+  const confirmDeletePlayer = useCallback(async () => {
     const target = confirmDeleteNameRef.current;
     if (!target) return;
     deleteArcadePlayer(target);
-    deleteTreasureHuntSave(target);
+    try {
+      const { deletePlayerAvatar, deleteTreasureHuntSave } = await import(
+        '../utils/treasureMaze'
+      );
+      deleteTreasureHuntSave(target);
+      deletePlayerAvatar(target);
+    } catch {
+      // Ignore cleanup errors if chunk fails to load
+    }
     refreshRecords();
     const nextList = getArcadePlayerSummaries();
     setPlayers(nextList);
@@ -268,6 +295,10 @@ export const ArcadeOverlay = forwardRef<
       treasureHuntRef.current?.handleDirection(dir);
       return;
     }
+    if (activeGameRef.current === 'dots_and_boxes') {
+      dotsAndBoxesRef.current?.handleDirection(dir);
+      return;
+    }
     if (menuModeRef.current === 'EDIT_PLAYERS') {
       if (confirmDeleteNameRef.current !== null) {
         const next: 0 | 1 = confirmFocusRef.current === 0 ? 1 : 0;
@@ -344,6 +375,10 @@ export const ArcadeOverlay = forwardRef<
       treasureHuntRef.current?.handleConfirm();
       return;
     }
+    if (activeGameRef.current === 'dots_and_boxes') {
+      dotsAndBoxesRef.current?.handleConfirm();
+      return;
+    }
     if (menuModeRef.current === 'EDIT_PLAYERS') {
       if (confirmDeleteNameRef.current !== null) {
         if (confirmFocusRef.current === 1) {
@@ -386,31 +421,43 @@ export const ArcadeOverlay = forwardRef<
       activeGameRef.current === 'snake-one' ||
       activeGameRef.current === 'snake'
     ) {
-      snakeRef.current?.handleBack();
+      if (snakeRef.current) snakeRef.current.handleBack();
+      else handleReturnToArcade();
       return;
     }
     if (activeGameRef.current === 'block-breaker') {
-      blockBreakerRef.current?.handleBack();
+      if (blockBreakerRef.current) blockBreakerRef.current.handleBack();
+      else handleReturnToArcade();
       return;
     }
     if (activeGameRef.current === 'soar') {
-      soarRef.current?.handleBack();
+      if (soarRef.current) soarRef.current.handleBack();
+      else handleReturnToArcade();
       return;
     }
     if (activeGameRef.current === 'emoji-match') {
-      emojiMatchRef.current?.handleBack();
+      if (emojiMatchRef.current) emojiMatchRef.current.handleBack();
+      else handleReturnToArcade();
       return;
     }
     if (activeGameRef.current === 'math_make10') {
-      makeTenRef.current?.handleBack();
+      if (makeTenRef.current) makeTenRef.current.handleBack();
+      else handleReturnToArcade();
       return;
     }
     if (activeGameRef.current === 'memory_match') {
-      memoryMatchRef.current?.handleBack();
+      if (memoryMatchRef.current) memoryMatchRef.current.handleBack();
+      else handleReturnToArcade();
       return;
     }
     if (activeGameRef.current === 'treasure_hunt') {
-      treasureHuntRef.current?.handleBack();
+      if (treasureHuntRef.current) treasureHuntRef.current.handleBack();
+      else handleReturnToArcade();
+      return;
+    }
+    if (activeGameRef.current === 'dots_and_boxes') {
+      if (dotsAndBoxesRef.current) dotsAndBoxesRef.current.handleBack();
+      else handleReturnToArcade();
       return;
     }
     if (menuModeRef.current === 'EDIT_PLAYERS') {
@@ -423,7 +470,7 @@ export const ArcadeOverlay = forwardRef<
       return;
     }
     onCloseRef.current();
-  }, [closeEditPlayers]);
+  }, [closeEditPlayers, handleReturnToArcade]);
 
   const handleHome = useCallback((): boolean => {
     if (
@@ -449,6 +496,9 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'treasure_hunt') {
       return Boolean(treasureHuntRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'dots_and_boxes') {
+      return Boolean(dotsAndBoxesRef.current?.handleHome?.());
     }
     return false;
   }, []);
@@ -487,6 +537,8 @@ export const ArcadeOverlay = forwardRef<
           ? 'Memory Match mini-game'
           : activeGame === 'treasure_hunt'
           ? 'Treasure Hunt mini-game'
+          : activeGame === 'dots_and_boxes'
+          ? 'Dots and Boxes mini-game'
           : 'Arcade'
       }
       className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/55 p-3 backdrop-blur-xl sm:p-5"
@@ -497,63 +549,87 @@ export const ArcadeOverlay = forwardRef<
       }}
     >
       {activeGame === 'snake-one' || activeGame === 'snake' ? (
-        <SnakeArcadeOverlay
-          key={activeGame}
-          ref={snakeRef}
-          variant={activeGame === 'snake-one' ? 'snake-one' : 'snake-two'}
-          onBackToArcade={handleReturnToArcade}
-          onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, [activeGame]: updated }))
-          }
-        />
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazySnakeArcadeOverlay
+            key={activeGame}
+            ref={snakeRef}
+            variant={activeGame === 'snake-one' ? 'snake-one' : 'snake-two'}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, [activeGame]: updated }))
+            }
+          />
+        </React.Suspense>
       ) : activeGame === 'block-breaker' ? (
-        <BlockBreakerOverlay
-          ref={blockBreakerRef}
-          onBackToArcade={handleReturnToArcade}
-          onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, 'block-breaker': updated }))
-          }
-        />
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyBlockBreakerOverlay
+            ref={blockBreakerRef}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, 'block-breaker': updated }))
+            }
+          />
+        </React.Suspense>
       ) : activeGame === 'soar' ? (
-        <SoarArcadeOverlay
-          ref={soarRef}
-          onBackToArcade={handleReturnToArcade}
-          onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, soar: updated }))
-          }
-        />
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazySoarArcadeOverlay
+            ref={soarRef}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, soar: updated }))
+            }
+          />
+        </React.Suspense>
       ) : activeGame === 'emoji-match' ? (
-        <EmojiMatchOverlay
-          ref={emojiMatchRef}
-          onBackToArcade={handleReturnToArcade}
-          onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, 'emoji-match': updated }))
-          }
-        />
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyEmojiMatchOverlay
+            ref={emojiMatchRef}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, 'emoji-match': updated }))
+            }
+          />
+        </React.Suspense>
       ) : activeGame === 'math_make10' ? (
-        <MakeTenOverlay
-          ref={makeTenRef}
-          onBackToArcade={handleReturnToArcade}
-          onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, math_make10: updated }))
-          }
-        />
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyMakeTenOverlay
+            ref={makeTenRef}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, math_make10: updated }))
+            }
+          />
+        </React.Suspense>
       ) : activeGame === 'memory_match' ? (
-        <MemoryMatchOverlay
-          ref={memoryMatchRef}
-          onBackToArcade={handleReturnToArcade}
-          onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, memory_match: updated }))
-          }
-        />
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyMemoryMatchOverlay
+            ref={memoryMatchRef}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, memory_match: updated }))
+            }
+          />
+        </React.Suspense>
       ) : activeGame === 'treasure_hunt' ? (
-        <TreasureHuntOverlay
-          ref={treasureHuntRef}
-          onBackToArcade={handleReturnToArcade}
-          onScoreSaved={(updated) =>
-            setRecords((prev) => ({ ...prev, treasure_hunt: updated }))
-          }
-        />
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyTreasureHuntOverlay
+            ref={treasureHuntRef}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, treasure_hunt: updated }))
+            }
+          />
+        </React.Suspense>
+      ) : activeGame === 'dots_and_boxes' ? (
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyDotsAndBoxesOverlay
+            ref={dotsAndBoxesRef}
+            onBackToArcade={handleReturnToArcade}
+            onScoreSaved={(updated) =>
+              setRecords((prev) => ({ ...prev, dots_and_boxes: updated }))
+            }
+          />
+        </React.Suspense>
       ) : menuMode === 'EDIT_PLAYERS' ? (
         <div className="tv-surface relative flex max-h-[90vh] w-full max-w-[600px] flex-col gap-3 rounded-3xl border border-white/15 bg-[#0A0D13]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:gap-4 sm:p-6">
           <div className="shrink-0">

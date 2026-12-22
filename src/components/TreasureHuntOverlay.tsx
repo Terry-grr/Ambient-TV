@@ -22,16 +22,24 @@ import {
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
 import {
+  AVATAR_CHARACTERS,
+  AVATAR_COLORS,
   BonusCoin,
   centerCameraOn,
+  DEFAULT_PLAYER_AVATAR,
   generateTreasureLevel,
+  getPlayerAvatar,
+  hasSavedPlayerAvatar,
   KeyColor,
+  loadPlayerAvatars,
   loadTreasureHuntSave,
   loadTreasureHuntSaves,
   LockedDoor,
   mazeSizeForLevel,
   MazeKey,
+  PlayerAvatar,
   samePoint,
+  savePlayerAvatar,
   saveTreasureHuntState,
   SwitchGate,
   TREASURE_CATALOG,
@@ -49,7 +57,7 @@ import {
   GateBarrierIcon,
   KeyItemIcon,
   LockedDoorIcon,
-  PlayerExplorerIcon,
+  PixelAvatarIcon,
   PortalPadIcon,
   TreasureSvgIcon,
 } from './TreasureHuntIcons';
@@ -74,17 +82,27 @@ type GamePhase =
   | 'WHO_PLAYING'
   | 'PLAYING'
   | 'PAUSED'
+  | 'AVATAR_PICKER'
   | 'LEVEL_COMPLETE'
   | 'SAVE_NAME';
 
 type NamePickerFocus =
   | { kind: 'quick'; index: number }
   | { kind: 'input' }
+  | { kind: 'char'; index: number }
+  | { kind: 'color'; index: number }
   | { kind: 'primary' }
+  | { kind: 'cancel' };
+
+type AvatarModalFocus =
+  | { kind: 'char'; index: number }
+  | { kind: 'color'; index: number }
+  | { kind: 'done' }
   | { kind: 'cancel' };
 
 const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
   { id: 'continue', label: 'Continue' },
+  { id: 'change-avatar', label: 'Change Avatar' },
   { id: 'restart', label: 'Restart Round' },
   { id: 'save-exit', label: 'Save & Exit' },
   { id: 'exit', label: 'Exit' },
@@ -192,6 +210,22 @@ export const TreasureHuntOverlay = forwardRef<
   const [activePlayer, setActivePlayer] = useState<string>(
     savedSnapshot?.playerName ?? 'Explorer'
   );
+  const [avatarMap, setAvatarMap] = useState<Record<string, PlayerAvatar>>(() =>
+    loadPlayerAvatars()
+  );
+  const [activeAvatar, setActiveAvatar] = useState<PlayerAvatar>(() =>
+    getPlayerAvatar(savedSnapshot?.playerName ?? 'Explorer')
+  );
+  const [pickerAvatar, setPickerAvatar] = useState<PlayerAvatar>(() =>
+    ({ ...DEFAULT_PLAYER_AVATAR })
+  );
+  const [avatarDraft, setAvatarDraft] = useState<PlayerAvatar>(() =>
+    ({ ...DEFAULT_PLAYER_AVATAR })
+  );
+  const [avatarModalFocus, setAvatarModalFocus] = useState<AvatarModalFocus>({
+    kind: 'char',
+    index: 0,
+  });
   const [playerNameInput, setPlayerNameInput] = useState<string>('');
   const [nameFocus, setNameFocus] = useState<NamePickerFocus>({ kind: 'input' });
   const [startFocus, setStartFocus] = useState<number>(0);
@@ -207,9 +241,25 @@ export const TreasureHuntOverlay = forwardRef<
   playerNameInputRef.current = playerNameInput;
   const nameFocusRef = useRef(nameFocus);
   nameFocusRef.current = nameFocus;
+  const pickerAvatarRef = useRef(pickerAvatar);
+  pickerAvatarRef.current = pickerAvatar;
+  const pickerAvatarDirtyRef = useRef(false);
+  const avatarDraftRef = useRef(avatarDraft);
+  avatarDraftRef.current = avatarDraft;
+  const avatarModalFocusRef = useRef(avatarModalFocus);
+  avatarModalFocusRef.current = avatarModalFocus;
 
   const hasSave = savedSnapshot !== null;
   const bestLevel = record.highScore;
+
+  const lookupAvatar = useCallback(
+    (name?: string): PlayerAvatar => {
+      if (!name || !name.trim()) return { ...DEFAULT_PLAYER_AVATAR };
+      const found = avatarMap[name.trim().toLowerCase()];
+      return found ? { ...found } : { ...DEFAULT_PLAYER_AVATAR };
+    },
+    [avatarMap]
+  );
 
   const clearNoticeTimer = useCallback(() => {
     if (noticeTimerRef.current !== null) {
@@ -248,7 +298,7 @@ export const TreasureHuntOverlay = forwardRef<
   }, []);
 
   const startLevelState = useCallback(
-    (nextState: TreasureHuntSaveState, chosenPlayer?: string) => {
+    (nextState: TreasureHuntSaveState, chosenPlayer?: string, chosenAvatar?: PlayerAvatar) => {
       clearNoticeTimer();
       const resolvedName =
         sanitizePlayerName(
@@ -256,9 +306,18 @@ export const TreasureHuntOverlay = forwardRef<
         ) || 'Explorer';
       activePlayerRef.current = resolvedName;
       setActivePlayer(resolvedName);
+      const resolvedAvatar = chosenAvatar
+        ? { ...chosenAvatar }
+        : getPlayerAvatar(resolvedName);
+      if (chosenAvatar) {
+        savePlayerAvatar(resolvedName, resolvedAvatar);
+        setAvatarMap(loadPlayerAvatars());
+      }
+      setActiveAvatar(resolvedAvatar);
       const stamped: TreasureHuntSaveState = {
         ...nextState,
         playerName: resolvedName,
+        bonusCoinsTotal: nextState.bonusCoinsTotal ?? 0,
       };
       pendingNextLevelRef.current = null;
       gameRef.current = stamped;
@@ -276,8 +335,14 @@ export const TreasureHuntOverlay = forwardRef<
     const names = getAllArcadePlayerNames();
     setPlayerNames(names);
     playerNamesRef.current = names;
+    setAvatarMap(loadPlayerAvatars());
     setPlayerNameInput('');
     playerNameInputRef.current = '';
+    const initialAvatar =
+      names.length > 0 ? getPlayerAvatar(names[0]) : { ...DEFAULT_PLAYER_AVATAR };
+    pickerAvatarDirtyRef.current = false;
+    pickerAvatarRef.current = initialAvatar;
+    setPickerAvatar(initialAvatar);
     const initialFocus: NamePickerFocus =
       names.length > 0 ? { kind: 'quick', index: 0 } : { kind: 'input' };
     nameFocusRef.current = initialFocus;
@@ -287,11 +352,17 @@ export const TreasureHuntOverlay = forwardRef<
   }, [clearNoticeTimer]);
 
   const startNewGameAs = useCallback(
-    (rawName: string) => {
+    (rawName: string, usePlayerSavedAvatar = false) => {
       blurNameInputClean();
       const cleanName = sanitizePlayerName(rawName) || 'Explorer';
-      const fresh = generateTreasureLevel(1, undefined, {});
-      startLevelState(fresh, cleanName);
+      const chosenAvatar =
+        usePlayerSavedAvatar &&
+        !pickerAvatarDirtyRef.current &&
+        hasSavedPlayerAvatar(cleanName)
+          ? getPlayerAvatar(cleanName)
+          : pickerAvatarRef.current;
+      const fresh = generateTreasureLevel(1, undefined, {}, 0);
+      startLevelState(fresh, cleanName, chosenAvatar);
     },
     [blurNameInputClean, startLevelState]
   );
@@ -332,7 +403,12 @@ export const TreasureHuntOverlay = forwardRef<
     }
     const next =
       pendingNextLevelRef.current ??
-      generateTreasureLevel(cur.level + 1, cur.exitSide, cur.inventory);
+      generateTreasureLevel(
+        cur.level + 1,
+        cur.exitSide,
+        cur.inventory,
+        cur.bonusCoinsTotal ?? 0
+      );
     pendingNextLevelRef.current = null;
     startLevelState(next, cur.playerName ?? activePlayerRef.current);
   }, [startLevelState, openWhoPlaying]);
@@ -351,14 +427,16 @@ export const TreasureHuntOverlay = forwardRef<
     const collectedCoinsCount = (cur.bonusCoins ?? []).filter(
       (c) => c.collected
     ).length;
-    if (collectedCoinsCount > 0) {
-      decrementInventory(nextInventory, 'coin', collectedCoinsCount);
-    }
+    const resetBonusCoinsTotal = Math.max(
+      0,
+      (cur.bonusCoinsTotal ?? 0) - collectedCoinsCount
+    );
     const resetState: TreasureHuntSaveState = {
       ...cur,
       playerPos: { x: cur.entrancePos.x, y: cur.entrancePos.y },
       treasureCollected: false,
       inventory: nextInventory,
+      bonusCoinsTotal: resetBonusCoinsTotal,
       bonusCoins: (cur.bonusCoins ?? []).map((c) => ({
         ...c,
         collected: false,
@@ -399,12 +477,17 @@ export const TreasureHuntOverlay = forwardRef<
     const names = getAllArcadePlayerNames();
     setPlayerNames(names);
     playerNamesRef.current = names;
+    setAvatarMap(loadPlayerAvatars());
     const prefill =
       sanitizePlayerName(
         gameRef.current?.playerName ?? activePlayerRef.current
       ) || '';
     setPlayerNameInput(prefill);
     playerNameInputRef.current = prefill;
+    const initialAvatar = getPlayerAvatar(prefill || activePlayerRef.current);
+    pickerAvatarDirtyRef.current = false;
+    pickerAvatarRef.current = initialAvatar;
+    setPickerAvatar(initialAvatar);
     const initialFocus: NamePickerFocus =
       names.length > 0 ? { kind: 'quick', index: 0 } : { kind: 'input' };
     nameFocusRef.current = initialFocus;
@@ -414,7 +497,7 @@ export const TreasureHuntOverlay = forwardRef<
   }, [clearNoticeTimer]);
 
   const commitSaveAndExit = useCallback(
-    (rawName: string) => {
+    (rawName: string, usePlayerSavedAvatar = false) => {
       blurNameInputClean();
       clearNoticeTimer();
       const cleanName =
@@ -423,6 +506,15 @@ export const TreasureHuntOverlay = forwardRef<
         'Explorer';
       activePlayerRef.current = cleanName;
       setActivePlayer(cleanName);
+      const chosenAvatar =
+        usePlayerSavedAvatar &&
+        !pickerAvatarDirtyRef.current &&
+        hasSavedPlayerAvatar(cleanName)
+          ? getPlayerAvatar(cleanName)
+          : pickerAvatarRef.current;
+      savePlayerAvatar(cleanName, chosenAvatar);
+      setAvatarMap(loadPlayerAvatars());
+      setActiveAvatar(chosenAvatar);
       const cur = gameRef.current;
       if (cur) {
         const toSave: TreasureHuntSaveState =
@@ -432,14 +524,17 @@ export const TreasureHuntOverlay = forwardRef<
                   generateTreasureLevel(
                     cur.level + 1,
                     cur.exitSide,
-                    cur.inventory
+                    cur.inventory,
+                    cur.bonusCoinsTotal ?? 0
                   )),
                 playerName: cleanName,
+                bonusCoinsTotal: cur.bonusCoinsTotal ?? 0,
                 updatedAt: Date.now(),
               }
             : {
                 ...cur,
                 playerName: cleanName,
+                bonusCoinsTotal: cur.bonusCoinsTotal ?? 0,
                 updatedAt: Date.now(),
               };
         saveTreasureHuntState(toSave);
@@ -506,10 +601,47 @@ export const TreasureHuntOverlay = forwardRef<
     setPhase('PLAYING');
   }, []);
 
+  const openAvatarPicker = useCallback(() => {
+    const current = getPlayerAvatar(
+      gameRef.current?.playerName ?? activePlayerRef.current
+    );
+    avatarDraftRef.current = current;
+    setAvatarDraft(current);
+    const charIdx = Math.max(
+      0,
+      AVATAR_CHARACTERS.findIndex((c) => c.id === current.character)
+    );
+    const initialFocus: AvatarModalFocus = { kind: 'char', index: charIdx };
+    avatarModalFocusRef.current = initialFocus;
+    setAvatarModalFocus(initialFocus);
+    phaseRef.current = 'AVATAR_PICKER';
+    setPhase('AVATAR_PICKER');
+  }, []);
+
+  const cancelAvatarPicker = useCallback(() => {
+    phaseRef.current = 'PAUSED';
+    setPhase('PAUSED');
+  }, []);
+
+  const saveAvatarPicker = useCallback(() => {
+    const targetName =
+      sanitizePlayerName(
+        gameRef.current?.playerName ?? activePlayerRef.current
+      ) || 'Explorer';
+    const nextAvatar = { ...avatarDraftRef.current };
+    savePlayerAvatar(targetName, nextAvatar);
+    setAvatarMap(loadPlayerAvatars());
+    setActiveAvatar(nextAvatar);
+    phaseRef.current = 'PAUSED';
+    setPhase('PAUSED');
+  }, []);
+
   const handlePauseSelect = useCallback(
     (id: PauseMenuOption['id']) => {
       if (id === 'continue') {
         closePause();
+      } else if (id === 'change-avatar') {
+        openAvatarPicker();
       } else if (id === 'restart') {
         restartCurrentRound();
       } else if (id === 'save-exit') {
@@ -518,7 +650,7 @@ export const TreasureHuntOverlay = forwardRef<
         exitGame();
       }
     },
-    [closePause, restartCurrentRound, openSaveNamePrompt, exitGame]
+    [closePause, openAvatarPicker, restartCurrentRound, openSaveNamePrompt, exitGame]
   );
 
   const attemptMove = useCallback(
@@ -597,9 +729,10 @@ export const TreasureHuntOverlay = forwardRef<
 
       let nextCollected = cur.treasureCollected;
       let nextInventory = cur.inventory;
+      let nextBonusCoinsTotal = cur.bonusCoinsTotal ?? 0;
       let stepNotice: string | null = doorUnlockedNotice;
 
-      // Bonus coin in dead end adds directly to coin count
+      // Bonus coin in dead end is tracked separately from the main Coin prize
       const coinHere = bonusCoins.find(
         (c) => !c.collected && c.x === nextPlayer.x && c.y === nextPlayer.y
       );
@@ -609,11 +742,11 @@ export const TreasureHuntOverlay = forwardRef<
             ? { ...c, collected: true }
             : c
         );
-        nextInventory = {
-          ...nextInventory,
-          coin: (nextInventory.coin ?? 0) + 1,
-        };
-        if (!stepNotice) stepNotice = '+1 Bonus Coin!';
+        nextBonusCoinsTotal += 1;
+        const levelFoundNow = nextBonusCoins.filter((c) => c.collected).length;
+        if (!stepNotice) {
+          stepNotice = `+1 Bonus Coin! (${levelFoundNow}/${nextBonusCoins.length})`;
+        }
       }
 
       // Key pickup goes into heldKeys strip
@@ -676,6 +809,7 @@ export const TreasureHuntOverlay = forwardRef<
         treasureCollected: nextCollected,
         inventory: nextInventory,
         bonusCoins: nextBonusCoins,
+        bonusCoinsTotal: nextBonusCoinsTotal,
         switches: nextSwitches,
         doors: nextDoors,
         keys: nextKeys,
@@ -697,7 +831,8 @@ export const TreasureHuntOverlay = forwardRef<
             ...generateTreasureLevel(
               cur.level + 1,
               cur.exitSide,
-              nextInventory
+              nextInventory,
+              nextBonusCoinsTotal
             ),
             playerName,
             updatedAt: Date.now(),
@@ -776,21 +911,114 @@ export const TreasureHuntOverlay = forwardRef<
           } else if (dir === 'down') {
             next = { kind: 'input' };
           }
+          if (next.kind === 'quick' && !pickerAvatarDirtyRef.current) {
+            const matchedName = names[next.index];
+            if (matchedName) {
+              const av = getPlayerAvatar(matchedName);
+              pickerAvatarRef.current = av;
+              setPickerAvatar(av);
+            }
+          }
         } else if (current.kind === 'input') {
           if (dir === 'up' && hasQuick) {
             next = { kind: 'quick', index: 0 };
-          } else if (dir === 'down' || dir === 'right') {
+          } else if (dir === 'down') {
+            const ci = Math.max(
+              0,
+              AVATAR_CHARACTERS.findIndex(
+                (c) => c.id === pickerAvatarRef.current.character
+              )
+            );
+            next = { kind: 'char', index: ci };
+          }
+        } else if (current.kind === 'char') {
+          if (dir === 'left') {
+            const idx =
+              (current.index - 1 + AVATAR_CHARACTERS.length) %
+              AVATAR_CHARACTERS.length;
+            next = { kind: 'char', index: idx };
+            const updated: PlayerAvatar = {
+              ...pickerAvatarRef.current,
+              character: AVATAR_CHARACTERS[idx].id,
+            };
+            pickerAvatarDirtyRef.current = true;
+            pickerAvatarRef.current = updated;
+            setPickerAvatar(updated);
+          } else if (dir === 'right') {
+            const idx = (current.index + 1) % AVATAR_CHARACTERS.length;
+            next = { kind: 'char', index: idx };
+            const updated: PlayerAvatar = {
+              ...pickerAvatarRef.current,
+              character: AVATAR_CHARACTERS[idx].id,
+            };
+            pickerAvatarDirtyRef.current = true;
+            pickerAvatarRef.current = updated;
+            setPickerAvatar(updated);
+          } else if (dir === 'up') {
+            next = { kind: 'input' };
+          } else if (dir === 'down') {
+            const ci = Math.max(
+              0,
+              AVATAR_COLORS.findIndex(
+                (c) => c.id === pickerAvatarRef.current.color
+              )
+            );
+            next = { kind: 'color', index: ci };
+          }
+        } else if (current.kind === 'color') {
+          if (dir === 'left') {
+            const idx =
+              (current.index - 1 + AVATAR_COLORS.length) % AVATAR_COLORS.length;
+            next = { kind: 'color', index: idx };
+            const updated: PlayerAvatar = {
+              ...pickerAvatarRef.current,
+              color: AVATAR_COLORS[idx].id,
+            };
+            pickerAvatarDirtyRef.current = true;
+            pickerAvatarRef.current = updated;
+            setPickerAvatar(updated);
+          } else if (dir === 'right') {
+            const idx = (current.index + 1) % AVATAR_COLORS.length;
+            next = { kind: 'color', index: idx };
+            const updated: PlayerAvatar = {
+              ...pickerAvatarRef.current,
+              color: AVATAR_COLORS[idx].id,
+            };
+            pickerAvatarDirtyRef.current = true;
+            pickerAvatarRef.current = updated;
+            setPickerAvatar(updated);
+          } else if (dir === 'up') {
+            const ci = Math.max(
+              0,
+              AVATAR_CHARACTERS.findIndex(
+                (c) => c.id === pickerAvatarRef.current.character
+              )
+            );
+            next = { kind: 'char', index: ci };
+          } else if (dir === 'down') {
             next = { kind: 'primary' };
           }
         } else if (current.kind === 'primary') {
-          if (dir === 'up' || dir === 'left') {
-            next = { kind: 'input' };
+          if (dir === 'up') {
+            const ci = Math.max(
+              0,
+              AVATAR_COLORS.findIndex(
+                (c) => c.id === pickerAvatarRef.current.color
+              )
+            );
+            next = { kind: 'color', index: ci };
           } else if (dir === 'right' || dir === 'down') {
             next = { kind: 'cancel' };
           }
         } else if (current.kind === 'cancel') {
           if (dir === 'up') {
-            next = { kind: 'input' };
+            const ci = Math.max(
+              0,
+              AVATAR_COLORS.findIndex(
+                (c) => c.id === pickerAvatarRef.current.color
+              )
+            );
+            next = { kind: 'color', index: ci };
           } else if (dir === 'left') {
             next = { kind: 'primary' };
           }
@@ -798,6 +1026,96 @@ export const TreasureHuntOverlay = forwardRef<
 
         nameFocusRef.current = next;
         setNameFocus(next);
+        return;
+      }
+
+      if (curPhase === 'AVATAR_PICKER') {
+        const current = avatarModalFocusRef.current;
+        let next: AvatarModalFocus = current;
+
+        if (current.kind === 'char') {
+          if (dir === 'left') {
+            const idx =
+              (current.index - 1 + AVATAR_CHARACTERS.length) %
+              AVATAR_CHARACTERS.length;
+            next = { kind: 'char', index: idx };
+            const updated: PlayerAvatar = {
+              ...avatarDraftRef.current,
+              character: AVATAR_CHARACTERS[idx].id,
+            };
+            avatarDraftRef.current = updated;
+            setAvatarDraft(updated);
+          } else if (dir === 'right') {
+            const idx = (current.index + 1) % AVATAR_CHARACTERS.length;
+            next = { kind: 'char', index: idx };
+            const updated: PlayerAvatar = {
+              ...avatarDraftRef.current,
+              character: AVATAR_CHARACTERS[idx].id,
+            };
+            avatarDraftRef.current = updated;
+            setAvatarDraft(updated);
+          } else if (dir === 'down') {
+            const ci = Math.max(
+              0,
+              AVATAR_COLORS.findIndex((c) => c.id === avatarDraftRef.current.color)
+            );
+            next = { kind: 'color', index: ci };
+          }
+        } else if (current.kind === 'color') {
+          if (dir === 'left') {
+            const idx =
+              (current.index - 1 + AVATAR_COLORS.length) % AVATAR_COLORS.length;
+            next = { kind: 'color', index: idx };
+            const updated: PlayerAvatar = {
+              ...avatarDraftRef.current,
+              color: AVATAR_COLORS[idx].id,
+            };
+            avatarDraftRef.current = updated;
+            setAvatarDraft(updated);
+          } else if (dir === 'right') {
+            const idx = (current.index + 1) % AVATAR_COLORS.length;
+            next = { kind: 'color', index: idx };
+            const updated: PlayerAvatar = {
+              ...avatarDraftRef.current,
+              color: AVATAR_COLORS[idx].id,
+            };
+            avatarDraftRef.current = updated;
+            setAvatarDraft(updated);
+          } else if (dir === 'up') {
+            const ci = Math.max(
+              0,
+              AVATAR_CHARACTERS.findIndex(
+                (c) => c.id === avatarDraftRef.current.character
+              )
+            );
+            next = { kind: 'char', index: ci };
+          } else if (dir === 'down') {
+            next = { kind: 'done' };
+          }
+        } else if (current.kind === 'done') {
+          if (dir === 'up') {
+            const ci = Math.max(
+              0,
+              AVATAR_COLORS.findIndex((c) => c.id === avatarDraftRef.current.color)
+            );
+            next = { kind: 'color', index: ci };
+          } else if (dir === 'right' || dir === 'down') {
+            next = { kind: 'cancel' };
+          }
+        } else if (current.kind === 'cancel') {
+          if (dir === 'up') {
+            const ci = Math.max(
+              0,
+              AVATAR_COLORS.findIndex((c) => c.id === avatarDraftRef.current.color)
+            );
+            next = { kind: 'color', index: ci };
+          } else if (dir === 'left') {
+            next = { kind: 'done' };
+          }
+        }
+
+        avatarModalFocusRef.current = next;
+        setAvatarModalFocus(next);
         return;
       }
 
@@ -862,12 +1180,44 @@ export const TreasureHuntOverlay = forwardRef<
       if (current.kind === 'quick') {
         const chosen = playerNamesRef.current[current.index];
         if (chosen) {
-          if (curPhase === 'WHO_PLAYING') startNewGameAs(chosen);
-          else commitSaveAndExit(chosen);
+          if (curPhase === 'WHO_PLAYING') startNewGameAs(chosen, true);
+          else commitSaveAndExit(chosen, true);
         }
       } else if (current.kind === 'input') {
         if (nameInputRef.current) {
           activateTextInputEdit(nameInputRef.current);
+        }
+      } else if (current.kind === 'char') {
+        const chosenChar = AVATAR_CHARACTERS[current.index]?.id;
+        if (chosenChar) {
+          const updated: PlayerAvatar = {
+            ...pickerAvatarRef.current,
+            character: chosenChar,
+          };
+          pickerAvatarDirtyRef.current = true;
+          pickerAvatarRef.current = updated;
+          setPickerAvatar(updated);
+          const ci = Math.max(
+            0,
+            AVATAR_COLORS.findIndex((c) => c.id === updated.color)
+          );
+          const next: NamePickerFocus = { kind: 'color', index: ci };
+          nameFocusRef.current = next;
+          setNameFocus(next);
+        }
+      } else if (current.kind === 'color') {
+        const chosenColor = AVATAR_COLORS[current.index]?.id;
+        if (chosenColor) {
+          const updated: PlayerAvatar = {
+            ...pickerAvatarRef.current,
+            color: chosenColor,
+          };
+          pickerAvatarDirtyRef.current = true;
+          pickerAvatarRef.current = updated;
+          setPickerAvatar(updated);
+          const next: NamePickerFocus = { kind: 'primary' };
+          nameFocusRef.current = next;
+          setNameFocus(next);
         }
       } else if (current.kind === 'primary') {
         if (curPhase === 'WHO_PLAYING') startNewGameAs(playerNameInputRef.current);
@@ -875,6 +1225,46 @@ export const TreasureHuntOverlay = forwardRef<
       } else if (current.kind === 'cancel') {
         if (curPhase === 'WHO_PLAYING') cancelWhoPlaying();
         else cancelSaveNamePrompt();
+      }
+      return;
+    }
+
+    if (curPhase === 'AVATAR_PICKER') {
+      const current = avatarModalFocusRef.current;
+      if (current.kind === 'char') {
+        const chosenChar = AVATAR_CHARACTERS[current.index]?.id;
+        if (chosenChar) {
+          const updated: PlayerAvatar = {
+            ...avatarDraftRef.current,
+            character: chosenChar,
+          };
+          avatarDraftRef.current = updated;
+          setAvatarDraft(updated);
+          const ci = Math.max(
+            0,
+            AVATAR_COLORS.findIndex((c) => c.id === updated.color)
+          );
+          const next: AvatarModalFocus = { kind: 'color', index: ci };
+          avatarModalFocusRef.current = next;
+          setAvatarModalFocus(next);
+        }
+      } else if (current.kind === 'color') {
+        const chosenColor = AVATAR_COLORS[current.index]?.id;
+        if (chosenColor) {
+          const updated: PlayerAvatar = {
+            ...avatarDraftRef.current,
+            color: chosenColor,
+          };
+          avatarDraftRef.current = updated;
+          setAvatarDraft(updated);
+          const next: AvatarModalFocus = { kind: 'done' };
+          avatarModalFocusRef.current = next;
+          setAvatarModalFocus(next);
+        }
+      } else if (current.kind === 'done') {
+        saveAvatarPicker();
+      } else if (current.kind === 'cancel') {
+        cancelAvatarPicker();
       }
       return;
     }
@@ -902,6 +1292,8 @@ export const TreasureHuntOverlay = forwardRef<
     commitSaveAndExit,
     cancelWhoPlaying,
     cancelSaveNamePrompt,
+    saveAvatarPicker,
+    cancelAvatarPicker,
     exitGame,
     handlePauseSelect,
     advanceToNextLevel,
@@ -928,6 +1320,10 @@ export const TreasureHuntOverlay = forwardRef<
       cancelSaveNamePrompt();
       return;
     }
+    if (curPhase === 'AVATAR_PICKER') {
+      cancelAvatarPicker();
+      return;
+    }
     if (curPhase === 'PLAYING') {
       openPause();
       return;
@@ -939,7 +1335,15 @@ export const TreasureHuntOverlay = forwardRef<
     if (curPhase === 'START' || curPhase === 'LEVEL_COMPLETE') {
       exitGame();
     }
-  }, [cancelContinuePicker, cancelWhoPlaying, cancelSaveNamePrompt, openPause, closePause, exitGame]);
+  }, [
+    cancelContinuePicker,
+    cancelWhoPlaying,
+    cancelSaveNamePrompt,
+    cancelAvatarPicker,
+    openPause,
+    closePause,
+    exitGame,
+  ]);
 
   const handleHome = useCallback((): boolean => {
     const el = nameInputRef.current;
@@ -955,6 +1359,7 @@ export const TreasureHuntOverlay = forwardRef<
     }
     if (
       curPhase === 'PAUSED' ||
+      curPhase === 'AVATAR_PICKER' ||
       curPhase === 'SAVE_NAME' ||
       curPhase === 'LEVEL_COMPLETE'
     ) {
@@ -1014,6 +1419,7 @@ export const TreasureHuntOverlay = forwardRef<
 
   const invSource = game?.inventory ?? savedSnapshot?.inventory ?? {};
   const collectedTotal = totalTreasureCount(invSource);
+  const bonusCoinsTotal = game?.bonusCoinsTotal ?? savedSnapshot?.bonusCoinsTotal ?? 0;
 
   const visibleCols = game ? Math.min(game.size, TREASURE_VIEW_COLS) : 10;
   const visibleRows = game ? Math.min(game.size, TREASURE_VIEW_ROWS) : 10;
@@ -1032,6 +1438,7 @@ export const TreasureHuntOverlay = forwardRef<
   const activeBonusCoins = game?.bonusCoins ?? [];
   const activePortals = game?.portals ?? [];
   const levelCoinsCollected = activeBonusCoins.filter((c) => c.collected).length;
+  const levelCoinsTotal = activeBonusCoins.length;
   const hasClosedGate = activeSwitches.some((s) => !s.activated);
 
   // Determine the clearest next Goal icon/label for the player
@@ -1056,8 +1463,9 @@ export const TreasureHuntOverlay = forwardRef<
             phase !== 'START' &&
             phase !== 'CONTINUE_PICKER' &&
             phase !== 'WHO_PLAYING' && (
-              <span className="text-xs font-medium text-emerald-300/90 sm:text-sm">
-                {game.playerName ?? activePlayer}
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300/90 sm:text-sm">
+                <PixelAvatarIcon avatar={activeAvatar} className="h-5 w-5 shrink-0" />
+                <span>{game.playerName ?? activePlayer}</span>
               </span>
             )}
         </div>
@@ -1141,19 +1549,35 @@ export const TreasureHuntOverlay = forwardRef<
                   </span>
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  {allSaves.slice(0, 4).map((save) => (
-                    <div
-                      key={`${save.playerName ?? 'Explorer'}-${save.updatedAt}`}
-                      className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs"
-                    >
-                      <span className="truncate font-medium text-white">
-                        {save.playerName ?? 'Explorer'}
-                      </span>
-                      <span className="ml-2 shrink-0 text-amber-300 tabular-nums">
-                        Lvl {save.level}
-                      </span>
-                    </div>
-                  ))}
+                  {allSaves.slice(0, 4).map((save) => {
+                    const saveAvatar = lookupAvatar(save.playerName);
+                    const saveCoins = save.bonusCoinsTotal ?? 0;
+                    return (
+                      <div
+                        key={`${save.playerName ?? 'Explorer'}-${save.updatedAt}`}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <PixelAvatarIcon
+                            avatar={saveAvatar}
+                            className="h-5 w-5 shrink-0"
+                          />
+                          <span className="truncate font-medium text-white">
+                            {save.playerName ?? 'Explorer'}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-2 tabular-nums">
+                          {saveCoins > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-amber-200/85">
+                              <BonusCoinIcon className="h-3.5 w-3.5" />
+                              {saveCoins}
+                            </span>
+                          )}
+                          <span className="text-amber-300">Lvl {save.level}</span>
+                        </span>
+                      </div>
+                    );
+                  })}
                   {allSaves.length > 4 && (
                     <span className="text-center text-[11px] text-white/45">
                       +{allSaves.length - 4} more
@@ -1171,28 +1595,41 @@ export const TreasureHuntOverlay = forwardRef<
                     {collectedTotal} found
                   </span>
                 </div>
-                {collectedTotal === 0 ? (
+                {collectedTotal === 0 && bonusCoinsTotal === 0 ? (
                   <p className="py-3 text-xs text-white/45 sm:text-sm">
                     Find treasure inside each maze to fill your bag.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    {TREASURE_CATALOG.filter(
-                      (item) => (invSource[item.kind] ?? 0) > 0
-                    ).map((item) => (
-                      <div
-                        key={item.kind}
-                        className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5"
-                      >
-                        <TreasureSvgIcon
-                          kind={item.kind}
-                          className="h-5 w-5 shrink-0"
-                        />
-                        <span className="text-sm font-medium text-white tabular-nums">
-                          ×{invSource[item.kind]}
-                        </span>
+                  <div className="flex flex-col gap-2">
+                    {collectedTotal > 0 && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {TREASURE_CATALOG.filter(
+                          (item) => (invSource[item.kind] ?? 0) > 0
+                        ).map((item) => (
+                          <div
+                            key={item.kind}
+                            className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5"
+                          >
+                            <TreasureSvgIcon
+                              kind={item.kind}
+                              className="h-5 w-5 shrink-0"
+                            />
+                            <span className="text-sm font-medium text-white tabular-nums">
+                              ×{invSource[item.kind]}
+                            </span>
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                    )}
+                    {bonusCoinsTotal > 0 && (
+                      <div className="flex items-center justify-between border-t border-white/10 pt-2 text-xs text-amber-200 tabular-nums">
+                        <span className="inline-flex items-center gap-1.5">
+                          <BonusCoinIcon className="h-4 w-4" />
+                          Bonus coins
+                        </span>
+                        <span className="font-semibold">{bonusCoinsTotal}</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </>
@@ -1214,6 +1651,8 @@ export const TreasureHuntOverlay = forwardRef<
             {allSaves.map((save, idx) => {
               const isFocused = continueFocus === idx;
               const bagCount = totalTreasureCount(save.inventory);
+              const saveCoins = save.bonusCoinsTotal ?? 0;
+              const saveAvatar = lookupAvatar(save.playerName);
               return (
                 <button
                   key={`${save.playerName ?? 'Explorer'}-${idx}`}
@@ -1224,20 +1663,29 @@ export const TreasureHuntOverlay = forwardRef<
                     setContinueFocus(idx);
                   }}
                   onClick={() => continueSelectedSave(save)}
-                  className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl border px-5 text-left transition-transform focus:outline-none ${
+                  className={`flex min-h-[56px] w-full items-center justify-between gap-3 rounded-2xl border px-4 text-left transition-transform focus:outline-none ${
                     isFocused
                       ? 'scale-[1.03] border-sky-300 bg-emerald-500/30 text-white ring-2 ring-sky-300/85'
                       : 'border-white/20 bg-white/[0.07] text-white/90 hover:bg-white/14'
                   }`}
                 >
-                  <span className="truncate text-base font-semibold sm:text-lg">
-                    {save.playerName ?? 'Explorer'}
+                  <span className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-[#050608]/80">
+                      <PixelAvatarIcon avatar={saveAvatar} className="h-7 w-7" />
+                    </span>
+                    <span className="truncate text-base font-semibold sm:text-lg">
+                      {save.playerName ?? 'Explorer'}
+                    </span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-3 text-xs tabular-nums sm:text-sm">
+                  <span className="flex shrink-0 items-center gap-2.5 text-xs tabular-nums sm:text-sm">
                     <span className="font-semibold text-amber-300">
                       Lvl {save.level}
                     </span>
                     <span className="text-white/65">{bagCount} found</span>
+                    <span className="inline-flex items-center gap-1 text-amber-200/90">
+                      <BonusCoinIcon className="h-4 w-4" />
+                      {saveCoins}
+                    </span>
                   </span>
                 </button>
               );
@@ -1262,12 +1710,12 @@ export const TreasureHuntOverlay = forwardRef<
           </div>
         </div>
       ) : phase === 'WHO_PLAYING' || phase === 'SAVE_NAME' ? (
-        <div className="flex flex-col items-center justify-center gap-5 rounded-2xl border border-white/12 bg-[#050608] px-6 py-7 text-center">
+        <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-white/12 bg-[#050608] px-6 py-5 text-center">
           <div>
             <p className="font-display text-2xl font-semibold tracking-tight text-amber-300 sm:text-3xl">
               {isSaveNameMode ? 'Save Progress' : "Who's playing?"}
             </p>
-            <p className="mt-1 text-xs text-white/65 sm:text-sm">
+            <p className="mt-0.5 text-xs text-white/65 sm:text-sm">
               {isSaveNameMode
                 ? `Pick a player name or type a new one to save Level ${game?.level ?? 1}.`
                 : 'Pick a name from the leaderboard or enter a new one.'}
@@ -1275,10 +1723,11 @@ export const TreasureHuntOverlay = forwardRef<
           </div>
 
           {playerNames.length > 0 && (
-            <div className="flex max-w-full flex-wrap items-center justify-center gap-2.5">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
               {playerNames.map((name, idx) => {
                 const isFocused =
                   nameFocus.kind === 'quick' && nameFocus.index === idx;
+                const chipAvatar = lookupAvatar(name);
                 return (
                   <button
                     key={name}
@@ -1287,18 +1736,24 @@ export const TreasureHuntOverlay = forwardRef<
                     onFocus={() => {
                       nameFocusRef.current = { kind: 'quick', index: idx };
                       setNameFocus({ kind: 'quick', index: idx });
+                      if (!pickerAvatarDirtyRef.current) {
+                        const av = getPlayerAvatar(name);
+                        pickerAvatarRef.current = av;
+                        setPickerAvatar(av);
+                      }
                     }}
                     onClick={() => {
-                      if (isSaveNameMode) commitSaveAndExit(name);
-                      else startNewGameAs(name);
+                      if (isSaveNameMode) commitSaveAndExit(name, true);
+                      else startNewGameAs(name, true);
                     }}
-                    className={`min-h-[46px] rounded-2xl border px-5 text-sm font-semibold transition-transform focus:outline-none sm:text-base ${
+                    className={`inline-flex min-h-[44px] items-center gap-2 rounded-2xl border px-4 text-sm font-semibold transition-transform focus:outline-none sm:text-base ${
                       isFocused
                         ? 'scale-[1.04] border-sky-300 bg-sky-400/25 text-white ring-2 ring-sky-300/85'
                         : 'border-white/20 bg-white/[0.08] text-white/85 hover:bg-white/16'
                     }`}
                   >
-                    {name}
+                    <PixelAvatarIcon avatar={chipAvatar} className="h-6 w-6 shrink-0" />
+                    <span>{name}</span>
                   </button>
                 );
               })}
@@ -1306,7 +1761,7 @@ export const TreasureHuntOverlay = forwardRef<
           )}
 
           <form
-            className="flex w-full max-w-md flex-col items-center gap-3"
+            className="flex w-full max-w-lg flex-col items-center gap-3"
             onSubmit={(e) => {
               e.preventDefault();
               const inputEl = nameInputRef.current;
@@ -1329,8 +1784,14 @@ export const TreasureHuntOverlay = forwardRef<
                 setNameFocus({ kind: 'input' });
               }}
               onChange={(e) => {
-                playerNameInputRef.current = e.target.value;
-                setPlayerNameInput(e.target.value);
+                const nextVal = e.target.value;
+                playerNameInputRef.current = nextVal;
+                setPlayerNameInput(nextVal);
+                if (!pickerAvatarDirtyRef.current && hasSavedPlayerAvatar(nextVal)) {
+                  const av = getPlayerAvatar(nextVal);
+                  pickerAvatarRef.current = av;
+                  setPickerAvatar(av);
+                }
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
@@ -1355,14 +1816,104 @@ export const TreasureHuntOverlay = forwardRef<
                   }
                 }
               }}
-              className={`min-h-[48px] w-full rounded-2xl border bg-white/[0.08] px-4 text-center text-base text-white placeholder-white/40 focus:outline-none ${
+              className={`min-h-[44px] w-full max-w-md rounded-2xl border bg-white/[0.08] px-4 text-center text-base text-white placeholder-white/40 focus:outline-none ${
                 nameFocus.kind === 'input'
                   ? 'border-sky-300 ring-2 ring-sky-300/75'
                   : 'border-white/20'
               }`}
             />
 
-            <div className="flex w-full items-center justify-center gap-3">
+            {/* Compact D-pad-friendly Illustrated Avatar Selector */}
+            <div className="flex w-full items-center justify-center gap-4 border-y border-white/10 py-3">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-[#0E131D]">
+                <PixelAvatarIcon avatar={pickerAvatar} className="h-12 w-12" />
+              </div>
+
+              <div className="flex flex-col items-start gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {AVATAR_CHARACTERS.map((char, idx) => {
+                    const selected = pickerAvatar.character === char.id;
+                    const focused =
+                      nameFocus.kind === 'char' && nameFocus.index === idx;
+                    return (
+                      <button
+                        key={char.id}
+                        type="button"
+                        tabIndex={-1}
+                        onFocus={() => {
+                          nameFocusRef.current = { kind: 'char', index: idx };
+                          setNameFocus({ kind: 'char', index: idx });
+                        }}
+                        onClick={() => {
+                          const updated: PlayerAvatar = {
+                            ...pickerAvatarRef.current,
+                            character: char.id,
+                          };
+                          pickerAvatarDirtyRef.current = true;
+                          pickerAvatarRef.current = updated;
+                          setPickerAvatar(updated);
+                          nameFocusRef.current = { kind: 'char', index: idx };
+                          setNameFocus({ kind: 'char', index: idx });
+                        }}
+                        className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-transform focus:outline-none sm:text-sm ${
+                          focused
+                            ? 'scale-[1.04] border-sky-300 bg-sky-400/25 text-white ring-2 ring-sky-300/85'
+                            : selected
+                            ? 'border-white/45 bg-white/16 text-white'
+                            : 'border-white/15 bg-white/[0.05] text-white/70 hover:bg-white/12'
+                        }`}
+                      >
+                        <PixelAvatarIcon
+                          avatar={{ character: char.id, color: pickerAvatar.color }}
+                          className="h-5 w-5 shrink-0"
+                        />
+                        <span>{char.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  {AVATAR_COLORS.map((col, idx) => {
+                    const selected = pickerAvatar.color === col.id;
+                    const focused =
+                      nameFocus.kind === 'color' && nameFocus.index === idx;
+                    return (
+                      <button
+                        key={col.id}
+                        type="button"
+                        tabIndex={-1}
+                        aria-label={`${col.label} colour`}
+                        onFocus={() => {
+                          nameFocusRef.current = { kind: 'color', index: idx };
+                          setNameFocus({ kind: 'color', index: idx });
+                        }}
+                        onClick={() => {
+                          const updated: PlayerAvatar = {
+                            ...pickerAvatarRef.current,
+                            color: col.id,
+                          };
+                          pickerAvatarDirtyRef.current = true;
+                          pickerAvatarRef.current = updated;
+                          setPickerAvatar(updated);
+                          nameFocusRef.current = { kind: 'color', index: idx };
+                          setNameFocus({ kind: 'color', index: idx });
+                        }}
+                        className={`h-8 w-8 rounded-full border-2 transition-transform focus:outline-none ${col.swatchClass} ${
+                          focused
+                            ? 'scale-110 ring-2 ring-sky-300 ring-offset-2 ring-offset-[#050608]'
+                            : selected
+                            ? 'scale-105 ring-2 ring-white/85 ring-offset-1 ring-offset-[#050608]'
+                            : 'opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex w-full max-w-md items-center justify-center gap-3">
               <button
                 type="submit"
                 tabIndex={-1}
@@ -1370,7 +1921,7 @@ export const TreasureHuntOverlay = forwardRef<
                   nameFocusRef.current = { kind: 'primary' };
                   setNameFocus({ kind: 'primary' });
                 }}
-                className={`min-h-[48px] flex-1 rounded-2xl border px-5 text-base font-semibold transition-transform focus:outline-none ${
+                className={`min-h-[46px] flex-1 rounded-2xl border px-5 text-base font-semibold transition-transform focus:outline-none ${
                   nameFocus.kind === 'primary'
                     ? 'scale-[1.03] border-sky-300 bg-emerald-500/30 text-white ring-2 ring-sky-300/85'
                     : 'border-emerald-300/40 bg-emerald-500/15 text-emerald-100'
@@ -1386,7 +1937,7 @@ export const TreasureHuntOverlay = forwardRef<
                   setNameFocus({ kind: 'cancel' });
                 }}
                 onClick={isSaveNameMode ? cancelSaveNamePrompt : cancelWhoPlaying}
-                className={`min-h-[48px] flex-1 rounded-2xl border px-5 text-base font-medium transition-transform focus:outline-none ${
+                className={`min-h-[46px] flex-1 rounded-2xl border px-5 text-base font-medium transition-transform focus:outline-none ${
                   nameFocus.kind === 'cancel'
                     ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/85'
                     : 'border-white/20 bg-white/[0.07] text-white/80'
@@ -1399,21 +1950,27 @@ export const TreasureHuntOverlay = forwardRef<
         </div>
       ) : phase === 'LEVEL_COMPLETE' && game ? (
         <div className="flex flex-col items-center gap-5 rounded-2xl border-2 border-emerald-300/50 bg-[#050608] px-6 py-8 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15">
-            <TreasureSvgIcon kind={game.treasureKind} className="h-11 w-11" />
+          <div className="flex items-center gap-4">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-white/15 bg-[#0E131D]">
+              <PixelAvatarIcon avatar={activeAvatar} className="h-12 w-12" />
+            </div>
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-amber-300/50 bg-amber-400/15">
+              <TreasureSvgIcon kind={game.treasureKind} className="h-11 w-11" />
+            </div>
           </div>
           <div className="flex flex-col gap-1">
             <p className="font-display text-3xl font-semibold text-emerald-300 sm:text-4xl">
               Level {game.level} Complete!
             </p>
-            <p className="text-sm text-white/75 sm:text-base">
+            <p className="text-sm text-white/75 tabular-nums sm:text-base">
               Added 1 {labelForTreasure(game.treasureKind)}
               {levelCoinsCollected > 0
                 ? ` · +${levelCoinsCollected} bonus coin${
                     levelCoinsCollected === 1 ? '' : 's'
                   }`
-                : ''}{' '}
-              · Next maze: {mazeSizeForLevel(game.level + 1)}×
+                : ''}
+              {bonusCoinsTotal > 0 ? ` (Total: ${bonusCoinsTotal})` : ''} · Next
+              maze: {mazeSizeForLevel(game.level + 1)}×
               {mazeSizeForLevel(game.level + 1)}
             </p>
             <p className="text-xs font-medium text-emerald-300/80">
@@ -1554,7 +2111,10 @@ export const TreasureHuntOverlay = forwardRef<
                         className={`flex h-9 w-9 items-center justify-center rounded-md sm:h-10 sm:w-10 ${tileClass}`}
                       >
                         {isPlayer ? (
-                          <PlayerExplorerIcon className="h-7 w-7 sm:h-8 sm:w-8" />
+                          <PixelAvatarIcon
+                            avatar={activeAvatar}
+                            className="h-8 w-8 sm:h-9 sm:w-9"
+                          />
                         ) : unopenedDoor ? (
                           <LockedDoorIcon
                             color={unopenedDoor.color}
@@ -1703,6 +2263,34 @@ export const TreasureHuntOverlay = forwardRef<
                 )}
 
                 <div>
+                  <div className="mb-1.5 flex items-baseline justify-between">
+                    <span className="text-xs font-medium tracking-wide text-white/65 uppercase">
+                      Bonus Coins
+                    </span>
+                    {levelCoinsTotal > 0 && (
+                      <span className="text-[11px] text-white/50 tabular-nums">
+                        {levelCoinsCollected}/{levelCoinsTotal} here
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={`flex items-center justify-between rounded-xl border px-2.5 py-1.5 ${
+                      bonusCoinsTotal > 0
+                        ? 'border-amber-300/40 bg-amber-400/12 text-amber-100'
+                        : 'border-white/10 bg-white/[0.02] text-white/45'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+                      <BonusCoinIcon className="h-5 w-5 shrink-0" />
+                      <span>Total</span>
+                    </span>
+                    <span className="text-sm font-semibold tabular-nums">
+                      {bonusCoinsTotal}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
                   <div className="mb-2 flex items-baseline justify-between">
                     <span className="text-xs font-medium tracking-wide text-white/65 uppercase">
                       Inventory
@@ -1759,6 +2347,149 @@ export const TreasureHuntOverlay = forwardRef<
           }}
           onSelect={handlePauseSelect}
         />
+      )}
+
+      {phase === 'AVATAR_PICKER' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Change Avatar"
+          className="absolute inset-0 z-30 flex items-center justify-center rounded-3xl bg-[#050608]/88 p-4"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex w-full max-w-[420px] flex-col items-center gap-4 rounded-3xl border border-white/20 bg-[#0A0D13]/98 px-6 py-6 text-center text-white shadow-2xl">
+            <div>
+              <h3 className="font-display text-2xl font-semibold tracking-tight text-white">
+                Change Avatar
+              </h3>
+              <p className="mt-1 text-xs text-white/60 sm:text-sm">
+                {game?.playerName ?? activePlayer} · Saved for future games
+              </p>
+            </div>
+
+            <div className="flex h-24 w-24 items-center justify-center rounded-2xl border border-white/15 bg-[#0E131D]">
+              <PixelAvatarIcon avatar={avatarDraft} className="h-[72px] w-[72px]" />
+            </div>
+
+            <div className="flex w-full flex-col items-center gap-3">
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {AVATAR_CHARACTERS.map((char, idx) => {
+                  const selected = avatarDraft.character === char.id;
+                  const focused =
+                    avatarModalFocus.kind === 'char' &&
+                    avatarModalFocus.index === idx;
+                  return (
+                    <button
+                      key={char.id}
+                      type="button"
+                      tabIndex={-1}
+                      onFocus={() => {
+                        avatarModalFocusRef.current = { kind: 'char', index: idx };
+                        setAvatarModalFocus({ kind: 'char', index: idx });
+                      }}
+                      onClick={() => {
+                        const updated: PlayerAvatar = {
+                          ...avatarDraftRef.current,
+                          character: char.id,
+                        };
+                        avatarDraftRef.current = updated;
+                        setAvatarDraft(updated);
+                        avatarModalFocusRef.current = { kind: 'char', index: idx };
+                        setAvatarModalFocus({ kind: 'char', index: idx });
+                      }}
+                      className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3.5 text-sm font-semibold transition-transform focus:outline-none ${
+                        focused
+                          ? 'scale-[1.04] border-sky-300 bg-sky-400/25 text-white ring-2 ring-sky-300/85'
+                          : selected
+                          ? 'border-white/45 bg-white/16 text-white'
+                          : 'border-white/15 bg-white/[0.06] text-white/75 hover:bg-white/14'
+                      }`}
+                    >
+                      <PixelAvatarIcon
+                        avatar={{ character: char.id, color: avatarDraft.color }}
+                        className="h-5 w-5 shrink-0"
+                      />
+                      <span>{char.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-center gap-3 py-1">
+                {AVATAR_COLORS.map((col, idx) => {
+                  const selected = avatarDraft.color === col.id;
+                  const focused =
+                    avatarModalFocus.kind === 'color' &&
+                    avatarModalFocus.index === idx;
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={`${col.label} colour`}
+                      onFocus={() => {
+                        avatarModalFocusRef.current = { kind: 'color', index: idx };
+                        setAvatarModalFocus({ kind: 'color', index: idx });
+                      }}
+                      onClick={() => {
+                        const updated: PlayerAvatar = {
+                          ...avatarDraftRef.current,
+                          color: col.id,
+                        };
+                        avatarDraftRef.current = updated;
+                        setAvatarDraft(updated);
+                        avatarModalFocusRef.current = { kind: 'color', index: idx };
+                        setAvatarModalFocus({ kind: 'color', index: idx });
+                      }}
+                      className={`h-9 w-9 rounded-full border-2 transition-transform focus:outline-none ${col.swatchClass} ${
+                        focused
+                          ? 'scale-110 ring-2 ring-sky-300 ring-offset-2 ring-offset-[#0A0D13]'
+                          : selected
+                          ? 'scale-105 ring-2 ring-white/85 ring-offset-2 ring-offset-[#0A0D13]'
+                          : 'opacity-75 hover:opacity-100'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex w-full items-center gap-3 pt-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                onFocus={() => {
+                  avatarModalFocusRef.current = { kind: 'done' };
+                  setAvatarModalFocus({ kind: 'done' });
+                }}
+                onClick={saveAvatarPicker}
+                className={`min-h-[46px] flex-1 rounded-2xl border px-5 text-base font-semibold transition-transform focus:outline-none ${
+                  avatarModalFocus.kind === 'done'
+                    ? 'scale-[1.03] border-sky-300 bg-emerald-500/30 text-white ring-2 ring-sky-300/85'
+                    : 'border-emerald-300/40 bg-emerald-500/15 text-emerald-100'
+                }`}
+              >
+                Done
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onFocus={() => {
+                  avatarModalFocusRef.current = { kind: 'cancel' };
+                  setAvatarModalFocus({ kind: 'cancel' });
+                }}
+                onClick={cancelAvatarPicker}
+                className={`min-h-[46px] flex-1 rounded-2xl border px-5 text-base font-medium transition-transform focus:outline-none ${
+                  avatarModalFocus.kind === 'cancel'
+                    ? 'scale-[1.03] border-sky-300 bg-white/20 text-white ring-2 ring-sky-300/85'
+                    : 'border-white/20 bg-white/[0.07] text-white/80'
+                }`}
+              >
+                Back
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

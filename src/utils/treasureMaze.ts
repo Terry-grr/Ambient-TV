@@ -42,6 +42,37 @@ export interface BonusCoin {
   collected: boolean;
 }
 
+export type AvatarCharacter = 'knight' | 'princess' | 'wizard';
+export type AvatarColor = 'red' | 'pink' | 'blue' | 'purple' | 'green';
+
+export interface PlayerAvatar {
+  character: AvatarCharacter;
+  color: AvatarColor;
+}
+
+export const AVATAR_CHARACTERS: { id: AvatarCharacter; label: string }[] = [
+  { id: 'knight', label: 'Knight' },
+  { id: 'princess', label: 'Princess' },
+  { id: 'wizard', label: 'Wizard' },
+];
+
+export const AVATAR_COLORS: {
+  id: AvatarColor;
+  label: string;
+  swatchClass: string;
+}[] = [
+  { id: 'red', label: 'Red', swatchClass: 'bg-red-500 border-red-300' },
+  { id: 'pink', label: 'Pink', swatchClass: 'bg-pink-400 border-pink-200' },
+  { id: 'blue', label: 'Blue', swatchClass: 'bg-sky-500 border-sky-200' },
+  { id: 'purple', label: 'Purple', swatchClass: 'bg-purple-500 border-purple-200' },
+  { id: 'green', label: 'Green', swatchClass: 'bg-emerald-500 border-emerald-200' },
+];
+
+export const DEFAULT_PLAYER_AVATAR: PlayerAvatar = {
+  character: 'knight',
+  color: 'blue',
+};
+
 export interface TreasureHuntSaveState {
   level: number;
   size: number;
@@ -58,6 +89,7 @@ export interface TreasureHuntSaveState {
   camera: GridPoint;
   playerName?: string;
   bonusCoins?: BonusCoin[];
+  bonusCoinsTotal?: number;
   portals?: PortalPair[];
   switches?: SwitchGate[];
   doors?: LockedDoor[];
@@ -68,6 +100,7 @@ export interface TreasureHuntSaveState {
 
 export const TREASURE_SAVE_STORAGE_KEY = 'ambient_tv_treasure_save';
 export const TREASURE_SAVES_MAP_STORAGE_KEY = 'ambient_tv_treasure_saves';
+export const TREASURE_AVATARS_STORAGE_KEY = 'ambient_tv_treasure_avatars';
 export const TREASURE_VIEW_COLS = 12;
 export const TREASURE_VIEW_ROWS = 10;
 export const TREASURE_LOOK_AHEAD = 3;
@@ -1011,9 +1044,16 @@ function buildGuaranteedFallbackLevel(
 export function generateTreasureLevel(
   level: number,
   requestedEntranceSide?: MazeSide,
-  previousInventory: Partial<Record<TreasureKind, number>> = {}
+  previousInventory: Partial<Record<TreasureKind, number>> = {},
+  previousBonusCoinsTotal: number = 0
 ): TreasureHuntSaveState {
   const safeLevel = Math.max(1, Math.floor(level));
+  const safeBonusCoinsTotal =
+    typeof previousBonusCoinsTotal === 'number' &&
+    Number.isFinite(previousBonusCoinsTotal) &&
+    previousBonusCoinsTotal >= 0
+      ? Math.floor(previousBonusCoinsTotal)
+      : 0;
   const size = mazeSizeForLevel(safeLevel);
   const entranceSide = requestedEntranceSide ?? pickRandomSide();
   const exitSide = pickRandomSide(entranceSide);
@@ -1028,17 +1068,25 @@ export function generateTreasureLevel(
       treasureKind,
       previousInventory
     );
-    if (generated) return generated;
+    if (generated) {
+      return {
+        ...generated,
+        bonusCoinsTotal: safeBonusCoinsTotal,
+      };
+    }
   }
 
-  return buildGuaranteedFallbackLevel(
-    safeLevel,
-    size,
-    entranceSide,
-    exitSide,
-    treasureKind,
-    previousInventory
-  );
+  return {
+    ...buildGuaranteedFallbackLevel(
+      safeLevel,
+      size,
+      entranceSide,
+      exitSide,
+      treasureKind,
+      previousInventory
+    ),
+    bonusCoinsTotal: safeBonusCoinsTotal,
+  };
 }
 
 function isValidSide(val: unknown): val is MazeSide {
@@ -1202,6 +1250,13 @@ function parseTreasureHuntSaveObject(parsed: unknown): TreasureHuntSaveState | n
         ? clampCamera({ x: rawCam.x, y: rawCam.y }, size)
         : centerCameraOn(obj.playerPos, size);
 
+    const bonusCoinsTotal =
+      typeof obj.bonusCoinsTotal === 'number' &&
+      Number.isFinite(obj.bonusCoinsTotal) &&
+      obj.bonusCoinsTotal >= 0
+        ? Math.floor(obj.bonusCoinsTotal)
+        : 0;
+
     return {
       level,
       size,
@@ -1217,6 +1272,7 @@ function parseTreasureHuntSaveObject(parsed: unknown): TreasureHuntSaveState | n
       inventory,
       camera,
       bonusCoins,
+      bonusCoinsTotal,
       portals,
       switches,
       doors,
@@ -1327,3 +1383,98 @@ export function deleteTreasureHuntSave(playerName: string): void {
     // Ignore storage errors
   }
 }
+
+function isValidAvatarCharacter(val: unknown): val is AvatarCharacter {
+  return val === 'knight' || val === 'princess' || val === 'wizard';
+}
+
+function isValidAvatarColor(val: unknown): val is AvatarColor {
+  return (
+    val === 'red' ||
+    val === 'pink' ||
+    val === 'blue' ||
+    val === 'purple' ||
+    val === 'green'
+  );
+}
+
+export function sanitizePlayerAvatar(raw: unknown): PlayerAvatar {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_PLAYER_AVATAR };
+  }
+  const rec = raw as Record<string, unknown>;
+  return {
+    character: isValidAvatarCharacter(rec.character)
+      ? rec.character
+      : DEFAULT_PLAYER_AVATAR.character,
+    color: isValidAvatarColor(rec.color)
+      ? rec.color
+      : DEFAULT_PLAYER_AVATAR.color,
+  };
+}
+
+export function loadPlayerAvatars(): Record<string, PlayerAvatar> {
+  const out: Record<string, PlayerAvatar> = {};
+  try {
+    const raw = window.localStorage.getItem(TREASURE_AVATARS_STORAGE_KEY);
+    if (!raw) return out;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return out;
+    }
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      const cleanKey = key.trim().toLowerCase();
+      if (!cleanKey) continue;
+      out[cleanKey] = sanitizePlayerAvatar(val);
+    }
+  } catch {
+    // Ignore malformed avatar storage
+  }
+  return out;
+}
+
+export function hasSavedPlayerAvatar(playerName?: string): boolean {
+  if (!playerName || !playerName.trim()) return false;
+  const key = normalizeSavePlayerKey(playerName);
+  const map = loadPlayerAvatars();
+  return key in map;
+}
+
+export function getPlayerAvatar(playerName?: string): PlayerAvatar {
+  if (!playerName || !playerName.trim()) {
+    return { ...DEFAULT_PLAYER_AVATAR };
+  }
+  const map = loadPlayerAvatars();
+  const found = map[normalizeSavePlayerKey(playerName)];
+  return found ? { ...found } : { ...DEFAULT_PLAYER_AVATAR };
+}
+
+export function savePlayerAvatar(playerName: string, avatar: PlayerAvatar): void {
+  try {
+    const cleanKey = normalizeSavePlayerKey(playerName);
+    const map = loadPlayerAvatars();
+    map[cleanKey] = sanitizePlayerAvatar(avatar);
+    window.localStorage.setItem(
+      TREASURE_AVATARS_STORAGE_KEY,
+      JSON.stringify(map)
+    );
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+export function deletePlayerAvatar(playerName: string): void {
+  try {
+    const cleanKey = normalizeSavePlayerKey(playerName);
+    const map = loadPlayerAvatars();
+    if (!(cleanKey in map)) return;
+    delete map[cleanKey];
+    window.localStorage.setItem(
+      TREASURE_AVATARS_STORAGE_KEY,
+      JSON.stringify(map)
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+

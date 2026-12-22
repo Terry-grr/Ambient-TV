@@ -81,9 +81,7 @@ const SPARK_CLASSES = [
   'animate-maketen-spark-f bg-yellow-300',
 ];
 
-function equationsRequired(level: number): number {
-  return Math.min(Math.max(1, level), 5);
-}
+const TWO_TILE_TARGET_LIMIT = 30;
 
 function shuffleArray<T>(items: T[]): T[] {
   const copy = [...items];
@@ -94,6 +92,16 @@ function shuffleArray<T>(items: T[]): T[] {
     copy[j] = tmp;
   }
   return copy;
+}
+
+function has2TileSolution(values: number[], target: number): boolean {
+  const n = values.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (values[i] + values[j] === target) return true;
+    }
+  }
+  return false;
 }
 
 function has2Or3TileSolution(values: number[], target: number): boolean {
@@ -130,6 +138,18 @@ function pickPositivesWithRepeats(
     counts.set(pick, (counts.get(pick) ?? 0) + 1);
   }
   return shuffleArray(chosen);
+}
+
+function buildPositivePair(target: number, maxTile: number): [number, number] | null {
+  const twoPairs: [number, number][] = [];
+  for (let a = 1; a <= maxTile; a++) {
+    const b = target - a;
+    if (b >= a && b <= maxTile) {
+      twoPairs.push([a, b]);
+    }
+  }
+  if (twoPairs.length === 0) return null;
+  return twoPairs[Math.floor(Math.random() * twoPairs.length)];
 }
 
 function buildPositiveSubset2Or3(target: number, maxTile: number): number[] | null {
@@ -200,7 +220,9 @@ function generateEquationBoard(level: number): { target: number; tiles: NumberTi
     };
   }
 
-  // Level 3+: subtraction (-#) tiles start appearing; duplicates allowed; always solvable in 2 or 3 tiles
+  // Level 3+: subtraction (-#) tiles start appearing; duplicates allowed.
+  // Levels under 30 ALWAYS guarantee a 2-tile solution.
+  const requireTwoTiles = target < TWO_TILE_TARGET_LIMIT;
   const negPool = target <= 10 ? NEGATIVE_POOL_EARLY : NEGATIVE_POOL_ADVANCED;
   const maxPos =
     target <= 8
@@ -211,22 +233,24 @@ function generateEquationBoard(level: number): { target: number; tiles: NumberTi
     const roll = Math.random();
     let values: number[] = [];
 
-    if (roll < 0.42) {
+    if (roll < (requireTwoTiles ? 0.5 : 0.42)) {
       // Strategy A: 2-tile solution using a negative tile (p + n = target)
       const neg = negPool[Math.floor(Math.random() * negPool.length)];
       const p = target - neg;
-      if (p >= 1 && p <= maxPos) {
+      const allowStrategyA = requireTwoTiles ? p >= 1 : p >= 1 && p <= maxPos;
+      if (allowStrategyA) {
+        const distractorMax = requireTwoTiles ? Math.max(maxPos, p) : maxPos;
         const counts = new Map<number, number>([[p, 1]]);
         const wantSecondNeg = Math.random() < 0.4;
         const extraNegs = wantSecondNeg
           ? shuffleArray(negPool.filter((v) => v !== neg)).slice(0, 1)
           : [];
         const needPos = TILE_COUNT - 2 - extraNegs.length;
-        const extras = pickPositivesWithRepeats(needPos, maxPos, counts, 2);
+        const extras = pickPositivesWithRepeats(needPos, distractorMax, counts, 2);
         values = [p, neg, ...extraNegs, ...extras];
       }
-    } else if (roll < 0.7) {
-      // Strategy B: 3-tile solution using a negative tile (a + b + n = target, duplicates like a===b allowed)
+    } else if (!requireTwoTiles && roll < 0.7) {
+      // Strategy B (30+ only): 3-tile solution using a negative tile (a + b + n = target)
       const neg = negPool[Math.floor(Math.random() * negPool.length)];
       const boosted = target - neg;
       const twoPairs: [number, number][] = [];
@@ -249,28 +273,37 @@ function generateEquationBoard(level: number): { target: number; tiles: NumberTi
     }
 
     if (values.length !== TILE_COUNT) {
-      // Strategy C: 2- or 3-tile positive solution (duplicates allowed, e.g. 2+2 or 1+1+1) + 1-2 negative tiles
-      const posSubset = buildPositiveSubset2Or3(target, maxPos);
+      // Strategy C: positive solution (strictly 2 tiles under 30; 2 or 3 tiles for 30+) + 1-2 negative tiles
+      const posSubset = requireTwoTiles
+        ? buildPositivePair(target, Math.max(maxPos, target - 1))
+        : buildPositiveSubset2Or3(target, maxPos);
       if (!posSubset) continue;
       const counts = new Map<number, number>();
       for (const v of posSubset) counts.set(v, (counts.get(v) ?? 0) + 1);
       const maxNegs = Math.min(2, TILE_COUNT - posSubset.length);
       const negCount = maxNegs >= 2 && Math.random() < 0.4 ? 2 : 1;
       const negs = shuffleArray(negPool).slice(0, negCount);
+      const distractorMax = requireTwoTiles
+        ? Math.max(maxPos, ...posSubset)
+        : maxPos;
       const extras = pickPositivesWithRepeats(
         TILE_COUNT - posSubset.length - negs.length,
-        maxPos,
+        distractorMax,
         counts,
         2
       );
       values = [...posSubset, ...negs, ...extras];
     }
 
+    const isSolvable = requireTwoTiles
+      ? has2TileSolution(values, target)
+      : has2Or3TileSolution(values, target);
+
     if (
       values.length === TILE_COUNT &&
       hasAcceptableMultiplicity(values, 3) &&
       values.some((v) => v < 0) &&
-      has2Or3TileSolution(values, target)
+      isSolvable
     ) {
       return {
         target,
@@ -280,7 +313,7 @@ function generateEquationBoard(level: number): { target: number; tiles: NumberTi
   }
 
   // Deterministic guaranteed-solvable fallback for every level >= 3:
-  // (target + 1) + (-1) = target, plus positive tiles (and -2)
+  // (target + 1) + (-1) = target (2 tiles), plus positive tiles (and -2)
   const neededPos = target + 1;
   const fallbackMax = Math.max(maxPos, neededPos + 2, 7);
   const counts = new Map<number, number>([[neededPos, 1]]);
@@ -304,7 +337,6 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     // Mutable game state stored in refs; React state updates only for discrete UI changes
     const phaseRef = useRef<GamePhase>('START');
     const roundRef = useRef<number>(1);
-    const equationIndexRef = useRef<number>(1);
     const targetRef = useRef<number>(1);
     const tilesRef = useRef<NumberTile[]>([]);
     const pickedIdsRef = useRef<Set<number>>(new Set());
@@ -330,7 +362,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     // Minimal HUD & grid display state
     const [phase, setPhase] = useState<GamePhase>('START');
     const [round, setRound] = useState<number>(1);
-    const [equationIndex, setEquationIndex] = useState<number>(1);
+    const [boardVersion, setBoardVersion] = useState<number>(0);
     const [target, setTarget] = useState<number>(1);
     const [tiles, setTiles] = useState<NumberTile[]>([]);
     const [pickedIds, setPickedIds] = useState<number[]>([]);
@@ -394,12 +426,11 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
     );
 
     const loadRound = useCallback(
-      (nextLevel: number, nextEqIndex: number = 1) => {
+      (nextLevel: number) => {
         clearPendingTimer();
         clearNoticeTimer();
         const generated = generateEquationBoard(nextLevel);
         roundRef.current = nextLevel;
-        equationIndexRef.current = nextEqIndex;
         targetRef.current = generated.target;
         tilesRef.current = generated.tiles;
         pickedIdsRef.current = new Set();
@@ -408,7 +439,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
         phaseRef.current = 'PLAYING';
 
         setRound(nextLevel);
-        setEquationIndex(nextEqIndex);
+        setBoardVersion((v) => v + 1);
         setTarget(generated.target);
         setTiles(generated.tiles);
         setPickedIds([]);
@@ -423,11 +454,6 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       clearPendingTimer();
       clearNoticeTimer();
       const currentLevel = roundRef.current;
-      const totalEqs = equationsRequired(currentLevel);
-      if (equationIndexRef.current < totalEqs) {
-        loadRound(currentLevel, equationIndexRef.current + 1);
-        return;
-      }
       if (currentLevel % 10 === 0) {
         milestoneFocusRef.current = 0;
         setMilestoneFocus(0);
@@ -437,7 +463,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
         setSparkKey((k) => k + 1);
         return;
       }
-      loadRound(currentLevel + 1, 1);
+      loadRound(currentLevel + 1);
     }, [clearPendingTimer, clearNoticeTimer, loadRound]);
 
     const resetCurrentRound = useCallback(() => {
@@ -469,7 +495,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       runBestStreakRef.current = 0;
       setRunBestStreak(0);
       setLastRunNote(null);
-      loadRound(1, 1);
+      loadRound(1);
     }, [blurNameInputClean, loadRound]);
 
     const enterNameEntry = useCallback((finalScore: number) => {
@@ -593,7 +619,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
           isPausedRef.current = false;
           setIsPaused(false);
           pausedFromPhaseRef.current = 'PLAYING';
-          loadRound(roundRef.current, 1);
+          loadRound(roundRef.current);
         } else if (id === 'exit') {
           exitGame();
         }
@@ -649,13 +675,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
 
         phaseRef.current = 'CELEBRATE';
         setPhase('CELEBRATE');
-        const eqsNeeded = equationsRequired(roundRef.current);
-        const isLevelDone = equationIndexRef.current >= eqsNeeded;
-        setFeedback(
-          isLevelDone
-            ? `Level ${roundRef.current} complete!`
-            : `Yay! You made ${currentTarget}! (${equationIndexRef.current}/${eqsNeeded})`
-        );
+        setFeedback(`Level ${roundRef.current} complete!`);
         setSparkKey((k) => k + 1);
 
         timerRef.current = window.setTimeout(() => {
@@ -877,7 +897,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
 
       if (currentPhase === 'MILESTONE') {
         if (milestoneFocusRef.current === 0) {
-          loadRound(roundRef.current + 1, 1);
+          loadRound(roundRef.current + 1);
         } else {
           exitGame();
         }
@@ -1023,8 +1043,6 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
       };
     }, [clearPendingTimer, clearNoticeTimer]);
 
-    const equationsTotal = equationsRequired(round);
-
     const tileById = new Map<number, number>();
     for (const t of tiles) {
       tileById.set(t.id, t.value);
@@ -1132,9 +1150,6 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
             </div>
             <span className="text-white/60">
               Level <span className="font-medium text-white">{round}</span>
-            </span>
-            <span className="text-white/60">
-              Eq <span className="font-medium text-sky-300">{equationIndex}/{equationsTotal}</span>
             </span>
             <span className="text-white/60">
               Streak <span className="font-medium text-emerald-300">{streak}</span>
@@ -1445,7 +1460,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
               <button
                 type="button"
                 tabIndex={-1}
-                onClick={() => loadRound(roundRef.current + 1, 1)}
+                onClick={() => loadRound(roundRef.current + 1)}
                 className={`min-h-[54px] flex-1 rounded-2xl border px-5 text-base font-semibold transition-transform focus:outline-none sm:text-lg ${
                   milestoneFocus === 0
                     ? 'scale-[1.03] border-sky-300 bg-emerald-400/25 text-white ring-2 ring-sky-300/80'
@@ -1511,7 +1526,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
           <div className="flex flex-col gap-2.5 sm:gap-3">
             {/* Target + Equation + Total + Counting Dots */}
             <div
-              key={isOvershoot ? `shake-${shakeKey}` : `bar-${round}-${equationIndex}`}
+              key={isOvershoot ? `shake-${shakeKey}` : `bar-${round}-${boardVersion}`}
               className={`relative flex flex-col gap-2 rounded-2xl border px-4 py-2.5 transition-colors sm:py-3 ${
                 isCelebrate
                   ? 'border-emerald-300/70 bg-emerald-500/15'
@@ -1677,7 +1692,7 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
 
                 return (
                   <button
-                    key={`${round}-${equationIndex}-${tile.id}`}
+                    key={`${round}-${boardVersion}-${tile.id}`}
                     type="button"
                     tabIndex={-1}
                     aria-disabled={isPicked || blockedFirstNegative}

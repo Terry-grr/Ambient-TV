@@ -1,7 +1,7 @@
 import React from 'react';
 
 export interface PauseMenuOption {
-  id: 'continue' | 'restart' | 'save-exit' | 'exit';
+  id: 'continue' | 'change-avatar' | 'restart' | 'save-exit' | 'exit';
   label: string;
 }
 
