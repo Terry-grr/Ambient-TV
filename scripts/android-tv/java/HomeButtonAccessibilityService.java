@@ -2,6 +2,7 @@ package com.ambient.tvlauncher;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.AppOpsManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -15,6 +16,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -863,11 +865,41 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return true;
         }
+        Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
         try {
-            return Settings.canDrawOverlays(ctx);
+            if (Settings.canDrawOverlays(appCtx)) {
+                return true;
+            }
         } catch (Throwable ignored) {
-            return false;
+            // Fall through to AppOpsManager check
         }
+        // Fallback for Android 8-11 TV builds where Settings.canDrawOverlays can lag
+        // or return false immediately after granting Display over other apps.
+        try {
+            AppOpsManager appOps = (AppOpsManager) appCtx.getSystemService(Context.APP_OPS_SERVICE);
+            if (appOps != null) {
+                int mode;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    mode = appOps.unsafeCheckOpNoThrow(
+                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                        Process.myUid(),
+                        appCtx.getPackageName()
+                    );
+                } else {
+                    mode = appOps.checkOpNoThrow(
+                        AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                        Process.myUid(),
+                        appCtx.getPackageName()
+                    );
+                }
+                if (mode == AppOpsManager.MODE_ALLOWED) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Ignore AppOps read failures
+        }
+        return false;
     }
 
     public static boolean isAccessibilityServiceActive(Context ctx) {

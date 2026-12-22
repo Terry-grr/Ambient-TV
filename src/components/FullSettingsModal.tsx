@@ -465,15 +465,31 @@ export const FullSettingsModal = forwardRef<
       if (tab !== 'apps') return;
       void refreshHomeInterceptStatus();
 
+      let retryTimers: number[] = [];
+      const clearRetryTimers = () => {
+        for (const id of retryTimers) {
+          window.clearTimeout(id);
+        }
+        retryTimers = [];
+      };
+
       const onFocusOrVisible = () => {
         if (document.visibilityState === 'hidden') return;
+        clearRetryTimers();
         void refreshHomeInterceptStatus();
+        retryTimers.push(
+          window.setTimeout(() => void refreshHomeInterceptStatus(), 450),
+          window.setTimeout(() => void refreshHomeInterceptStatus(), 1200)
+        );
       };
 
       window.addEventListener('focus', onFocusOrVisible);
+      window.addEventListener('tv-app-foreground', onFocusOrVisible);
       document.addEventListener('visibilitychange', onFocusOrVisible);
       return () => {
+        clearRetryTimers();
         window.removeEventListener('focus', onFocusOrVisible);
+        window.removeEventListener('tv-app-foreground', onFocusOrVisible);
         document.removeEventListener('visibilitychange', onFocusOrVisible);
       };
     }, [tab, refreshHomeInterceptStatus]);

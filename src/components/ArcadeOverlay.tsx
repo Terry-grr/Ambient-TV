@@ -8,9 +8,7 @@ import React, {
 } from 'react';
 import {
   ArcadeGameId,
-  ArcadeGameRecord,
   deleteArcadePlayer,
-  getArcadeGameRecord,
   getArcadePlayerSummaries,
 } from '../utils/arcadeScores';
 import type { BlockBreakerHandle } from './BlockBreakerOverlay';
@@ -83,6 +81,8 @@ const ARCADE_GAMES: ArcadeGameDefinition[] = [
   { id: 'dots_and_boxes', title: 'Dots and Boxes' },
 ];
 
+const ARCADE_GRID_COLS = 3;
+
 export const ArcadeOverlay = forwardRef<
   ArcadeOverlayHandle,
   ArcadeOverlayProps
@@ -96,19 +96,6 @@ export const ArcadeOverlay = forwardRef<
   const [editFocus, setEditFocus] = useState<number>(0); // 0..players.length-1 = player rows, players.length = Back
   const [confirmDeleteName, setConfirmDeleteName] = useState<string | null>(null);
   const [confirmFocus, setConfirmFocus] = useState<0 | 1>(0); // 0 = Cancel (safe default), 1 = Delete
-  const [records, setRecords] = useState<Record<ArcadeGameId, ArcadeGameRecord>>(
-    () => ({
-      'snake-one': getArcadeGameRecord('snake-one'),
-      snake: getArcadeGameRecord('snake'),
-      'block-breaker': getArcadeGameRecord('block-breaker'),
-      soar: getArcadeGameRecord('soar'),
-      'emoji-match': getArcadeGameRecord('emoji-match'),
-      math_make10: getArcadeGameRecord('math_make10'),
-      memory_match: getArcadeGameRecord('memory_match'),
-      treasure_hunt: getArcadeGameRecord('treasure_hunt'),
-      dots_and_boxes: getArcadeGameRecord('dots_and_boxes'),
-    })
-  );
 
   const snakeRef = useRef<SnakeArcadeHandle | null>(null);
   const blockBreakerRef = useRef<BlockBreakerHandle | null>(null);
@@ -152,20 +139,6 @@ export const ArcadeOverlay = forwardRef<
       el.scrollIntoView({ block: 'nearest' });
     }
   }, [isOpen, activeGame, menuMode, editFocus, confirmDeleteName]);
-
-  const refreshRecords = useCallback(() => {
-    setRecords({
-      'snake-one': getArcadeGameRecord('snake-one'),
-      snake: getArcadeGameRecord('snake'),
-      'block-breaker': getArcadeGameRecord('block-breaker'),
-      soar: getArcadeGameRecord('soar'),
-      'emoji-match': getArcadeGameRecord('emoji-match'),
-      math_make10: getArcadeGameRecord('math_make10'),
-      memory_match: getArcadeGameRecord('memory_match'),
-      treasure_hunt: getArcadeGameRecord('treasure_hunt'),
-      dots_and_boxes: getArcadeGameRecord('dots_and_boxes'),
-    });
-  }, []);
 
   const refreshPlayers = useCallback(() => {
     setPlayers(getArcadePlayerSummaries());
@@ -214,7 +187,6 @@ export const ArcadeOverlay = forwardRef<
     } catch {
       // Ignore cleanup errors if chunk fails to load
     }
-    refreshRecords();
     const nextList = getArcadePlayerSummaries();
     setPlayers(nextList);
     playersRef.current = nextList;
@@ -228,7 +200,7 @@ export const ArcadeOverlay = forwardRef<
       editFocusRef.current = clamped;
       return clamped;
     });
-  }, [refreshRecords]);
+  }, []);
 
   useEffect(() => {
     try {
@@ -242,7 +214,6 @@ export const ArcadeOverlay = forwardRef<
       setConfirmDeleteName(null);
       return;
     }
-    refreshRecords();
     refreshPlayers();
     setActiveGame(null);
     setMenuMode('GAMES');
@@ -255,13 +226,12 @@ export const ArcadeOverlay = forwardRef<
         // Ignore native bridge call errors
       }
     };
-  }, [isOpen, refreshRecords, refreshPlayers]);
+  }, [isOpen, refreshPlayers]);
 
   const handleReturnToArcade = useCallback(() => {
-    refreshRecords();
     refreshPlayers();
     setActiveGame(null);
-  }, [refreshRecords, refreshPlayers]);
+  }, [refreshPlayers]);
 
   const handleDirection = useCallback((dir: SnakeDirection) => {
     if (
@@ -323,15 +293,57 @@ export const ArcadeOverlay = forwardRef<
       return;
     }
 
-    const backIdx = ARCADE_GAMES.length;
-    const editIdx = ARCADE_GAMES.length + 1;
+    const count = ARCADE_GAMES.length;
+    const backIdx = count;
+    const editIdx = count + 1;
+    const lastRowStart =
+      count > 0
+        ? Math.floor((count - 1) / ARCADE_GRID_COLS) * ARCADE_GRID_COLS
+        : 0;
     const cur = focusedRowRef.current;
+
+    if (cur < count) {
+      const col = cur % ARCADE_GRID_COLS;
+      if (dir === 'left') {
+        if (col > 0) {
+          const next = cur - 1;
+          focusedRowRef.current = next;
+          setFocusedRow(next);
+        }
+      } else if (dir === 'right') {
+        if (col < ARCADE_GRID_COLS - 1 && cur + 1 < count) {
+          const next = cur + 1;
+          focusedRowRef.current = next;
+          setFocusedRow(next);
+        }
+      } else if (dir === 'up') {
+        if (cur - ARCADE_GRID_COLS >= 0) {
+          const next = cur - ARCADE_GRID_COLS;
+          focusedRowRef.current = next;
+          setFocusedRow(next);
+        }
+      } else if (dir === 'down') {
+        const nextRowStart =
+          Math.floor(cur / ARCADE_GRID_COLS) * ARCADE_GRID_COLS + ARCADE_GRID_COLS;
+        if (cur + ARCADE_GRID_COLS < count) {
+          const next = cur + ARCADE_GRID_COLS;
+          focusedRowRef.current = next;
+          setFocusedRow(next);
+        } else if (nextRowStart < count) {
+          const next = count - 1;
+          focusedRowRef.current = next;
+          setFocusedRow(next);
+        } else {
+          const next = col === ARCADE_GRID_COLS - 1 ? editIdx : backIdx;
+          focusedRowRef.current = next;
+          setFocusedRow(next);
+        }
+      }
+      return;
+    }
+
     if (dir === 'up') {
-      const next = cur >= backIdx ? ARCADE_GAMES.length - 1 : Math.max(0, cur - 1);
-      focusedRowRef.current = next;
-      setFocusedRow(next);
-    } else if (dir === 'down') {
-      const next = cur < ARCADE_GAMES.length - 1 ? cur + 1 : backIdx;
+      const next = cur === editIdx ? Math.max(0, count - 1) : lastRowStart;
       focusedRowRef.current = next;
       setFocusedRow(next);
     } else if (dir === 'left' && cur === editIdx) {
@@ -555,9 +567,6 @@ export const ArcadeOverlay = forwardRef<
             ref={snakeRef}
             variant={activeGame === 'snake-one' ? 'snake-one' : 'snake-two'}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, [activeGame]: updated }))
-            }
           />
         </React.Suspense>
       ) : activeGame === 'block-breaker' ? (
@@ -565,9 +574,6 @@ export const ArcadeOverlay = forwardRef<
           <LazyBlockBreakerOverlay
             ref={blockBreakerRef}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, 'block-breaker': updated }))
-            }
           />
         </React.Suspense>
       ) : activeGame === 'soar' ? (
@@ -575,9 +581,6 @@ export const ArcadeOverlay = forwardRef<
           <LazySoarArcadeOverlay
             ref={soarRef}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, soar: updated }))
-            }
           />
         </React.Suspense>
       ) : activeGame === 'emoji-match' ? (
@@ -585,9 +588,6 @@ export const ArcadeOverlay = forwardRef<
           <LazyEmojiMatchOverlay
             ref={emojiMatchRef}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, 'emoji-match': updated }))
-            }
           />
         </React.Suspense>
       ) : activeGame === 'math_make10' ? (
@@ -595,9 +595,6 @@ export const ArcadeOverlay = forwardRef<
           <LazyMakeTenOverlay
             ref={makeTenRef}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, math_make10: updated }))
-            }
           />
         </React.Suspense>
       ) : activeGame === 'memory_match' ? (
@@ -605,9 +602,6 @@ export const ArcadeOverlay = forwardRef<
           <LazyMemoryMatchOverlay
             ref={memoryMatchRef}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, memory_match: updated }))
-            }
           />
         </React.Suspense>
       ) : activeGame === 'treasure_hunt' ? (
@@ -615,9 +609,6 @@ export const ArcadeOverlay = forwardRef<
           <LazyTreasureHuntOverlay
             ref={treasureHuntRef}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, treasure_hunt: updated }))
-            }
           />
         </React.Suspense>
       ) : activeGame === 'dots_and_boxes' ? (
@@ -625,9 +616,6 @@ export const ArcadeOverlay = forwardRef<
           <LazyDotsAndBoxesOverlay
             ref={dotsAndBoxesRef}
             onBackToArcade={handleReturnToArcade}
-            onScoreSaved={(updated) =>
-              setRecords((prev) => ({ ...prev, dots_and_boxes: updated }))
-            }
           />
         </React.Suspense>
       ) : menuMode === 'EDIT_PLAYERS' ? (
@@ -776,62 +764,40 @@ export const ArcadeOverlay = forwardRef<
           )}
         </div>
       ) : (
-        <div className="tv-surface flex max-h-[90vh] w-full max-w-[600px] flex-col gap-3 rounded-3xl border border-white/15 bg-[#0A0D13]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:gap-4 sm:p-6">
+        <div className="tv-surface flex max-h-[90vh] w-full max-w-[680px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:gap-5 sm:p-6">
           <h2 className="shrink-0 font-display text-2xl font-light tracking-tight text-white sm:text-3xl">
             Arcade
           </h2>
 
-          {/* Scrollable Table: Game button | High Score | Player */}
-          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-            <table className="w-full table-fixed border-collapse text-left">
-              <thead className="sticky top-0 z-10 bg-[#0A0D13]">
-                <tr className="border-b border-white/15 text-xs font-medium tracking-wide text-white/55 uppercase">
-                  <th className="w-[46%] pb-2 pr-4 font-medium">Game</th>
-                  <th className="w-[24%] pb-2 pr-4 text-right font-medium">
-                    High Score
-                  </th>
-                  <th className="w-[30%] pb-2 text-left font-medium">
-                    Player
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/10">
-                {ARCADE_GAMES.map((game, idx) => {
-                  const rec = records[game.id];
-                  const isFocused = focusedRow === idx;
-                  const hasScore =
-                    rec.leaderboard.length > 0 || rec.highScore > 0;
-                  return (
-                    <tr key={game.id}>
-                      <td className="py-2 pr-4 align-middle">
-                        <button
-                          ref={(el) => {
-                            rowRefs.current[idx] = el;
-                          }}
-                          type="button"
-                          tabIndex={-1}
-                          onFocus={() => setFocusedRow(idx)}
-                          onClick={() => setActiveGame(game.id)}
-                          className={`min-h-[44px] w-full max-w-[200px] rounded-xl border px-4 text-left text-sm font-medium transition-colors sm:text-base ${
-                            isFocused
-                              ? 'border-white/90 bg-white/20 text-white'
-                              : 'border-white/18 bg-white/8 text-white/85 hover:bg-white/15'
-                          }`}
-                        >
-                          {game.title}
-                        </button>
-                      </td>
-                      <td className="py-2 pr-4 text-right align-middle text-sm font-medium text-white tabular-nums sm:text-base">
-                        {hasScore ? rec.highScore : '—'}
-                      </td>
-                      <td className="truncate py-2 align-middle text-sm text-white/70 sm:text-base">
-                        {hasScore ? rec.highScoreName || 'Player' : '—'}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          {/* 3-across grid of game launch buttons */}
+          <div className="min-h-0 flex-1 overflow-y-auto p-1">
+            <div className="grid grid-cols-3 gap-3 sm:gap-4">
+              {ARCADE_GAMES.map((game, idx) => {
+                const isFocused = focusedRow === idx;
+                return (
+                  <button
+                    key={game.id}
+                    ref={(el) => {
+                      rowRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    tabIndex={-1}
+                    onFocus={() => {
+                      focusedRowRef.current = idx;
+                      setFocusedRow(idx);
+                    }}
+                    onClick={() => setActiveGame(game.id)}
+                    className={`flex min-h-[78px] w-full items-center justify-center rounded-2xl border px-3 py-4 text-center text-sm font-medium leading-snug transition-all sm:min-h-[92px] sm:text-base ${
+                      isFocused
+                        ? 'scale-[1.02] border-white/90 bg-white/20 text-white ring-2 ring-white/55'
+                        : 'border-white/18 bg-white/8 text-white/85 hover:bg-white/15 hover:text-white'
+                    }`}
+                  >
+                    {game.title}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/12 pt-3">
@@ -841,7 +807,10 @@ export const ArcadeOverlay = forwardRef<
               }}
               type="button"
               tabIndex={-1}
-              onFocus={() => setFocusedRow(ARCADE_GAMES.length)}
+              onFocus={() => {
+                focusedRowRef.current = ARCADE_GAMES.length;
+                setFocusedRow(ARCADE_GAMES.length);
+              }}
               onClick={() => onCloseRef.current()}
               className={`min-h-[44px] rounded-xl border px-5 text-sm font-medium transition-colors ${
                 focusedRow === ARCADE_GAMES.length
@@ -857,7 +826,10 @@ export const ArcadeOverlay = forwardRef<
               }}
               type="button"
               tabIndex={-1}
-              onFocus={() => setFocusedRow(ARCADE_GAMES.length + 1)}
+              onFocus={() => {
+                focusedRowRef.current = ARCADE_GAMES.length + 1;
+                setFocusedRow(ARCADE_GAMES.length + 1);
+              }}
               onClick={openEditPlayers}
               className={`min-h-[44px] rounded-xl border px-5 text-sm font-medium transition-colors ${
                 focusedRow === ARCADE_GAMES.length + 1
