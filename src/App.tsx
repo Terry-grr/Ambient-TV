@@ -108,7 +108,6 @@ import {
   syncTextInputPassthrough,
   unlockTextInputOnPointerDown,
 } from './utils/tvTextInput';
-import { startGamepadDpadListener } from './utils/gamepadDpad';
 import {
   fetchNativeInstalledApps,
   isNativeAndroidPlatform,
@@ -3640,10 +3639,8 @@ export default function App() {
     window.addEventListener('tv-hardware-dpad', onHardwareDpad);
     window.addEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
     window.addEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
-    const stopGamepadDpad = startGamepadDpadListener();
     window.addEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
     return () => {
-      stopGamepadDpad();
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keypress', onKeyPress, true);
       window.removeEventListener('keyup', onKeyUp, true);
@@ -3659,6 +3656,54 @@ export default function App() {
       if (enterHoldTimerRef.current) window.clearTimeout(enterHoldTimerRef.current);
     };
   }, []);
+
+  // Keep mouse cursor hidden and ignore stray mouse/trackpad events on native Android TV
+  // (without polling the Gamepad API outside the Arcade).
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let lastTouchPointerMs = -Infinity;
+    document.documentElement.classList.add('tv-hide-cursor');
+
+    const onBlockedPointerEvent = (e: Event) => {
+      if (!e.isTrusted) return;
+      if (e instanceof PointerEvent && e.pointerType === 'touch') {
+        lastTouchPointerMs = performance.now();
+        return;
+      }
+      if (e instanceof PointerEvent && e.pointerType !== 'mouse') return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    const onBlockedMouseEvent = (e: MouseEvent) => {
+      if (!e.isTrusted) return;
+      if (performance.now() - lastTouchPointerMs < 600) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    window.addEventListener('pointermove', onBlockedPointerEvent, true);
+    window.addEventListener('pointerdown', onBlockedPointerEvent, true);
+    window.addEventListener('pointerup', onBlockedPointerEvent, true);
+    window.addEventListener('mousemove', onBlockedMouseEvent, true);
+    window.addEventListener('mousedown', onBlockedMouseEvent, true);
+    window.addEventListener('mouseup', onBlockedMouseEvent, true);
+    window.addEventListener('click', onBlockedMouseEvent, true);
+    window.addEventListener('contextmenu', onBlockedMouseEvent, true);
+    window.addEventListener('wheel', onBlockedMouseEvent, { capture: true, passive: false });
+    return () => {
+      document.documentElement.classList.remove('tv-hide-cursor');
+      window.removeEventListener('pointermove', onBlockedPointerEvent, true);
+      window.removeEventListener('pointerdown', onBlockedPointerEvent, true);
+      window.removeEventListener('pointerup', onBlockedPointerEvent, true);
+      window.removeEventListener('mousemove', onBlockedMouseEvent, true);
+      window.removeEventListener('mousedown', onBlockedMouseEvent, true);
+      window.removeEventListener('mouseup', onBlockedMouseEvent, true);
+      window.removeEventListener('click', onBlockedMouseEvent, true);
+      window.removeEventListener('contextmenu', onBlockedMouseEvent, true);
+      window.removeEventListener('wheel', onBlockedMouseEvent, true);
+    };
+  }, [isNativeAndroid]);
 
   // Touch swipe navigation between Default / Ambient / Quick Settings / Apps Drawer
   const suppressTouchWakeUntilRef = useRef<number>(0);

@@ -11,6 +11,7 @@ import {
   deleteArcadePlayer,
   getArcadePlayerSummaries,
 } from '../utils/arcadeScores';
+import { startGamepadDpadListener } from '../utils/gamepadDpad';
 import type { BlockBreakerHandle } from './BlockBreakerOverlay';
 import type { SnakeArcadeHandle, SnakeDirection } from './SnakeArcadeOverlay';
 import type { EmojiMatchHandle } from './EmojiMatchOverlay';
@@ -227,6 +228,11 @@ export const ArcadeOverlay = forwardRef<
       }
     };
   }, [isOpen, refreshPlayers]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    return startGamepadDpadListener();
+  }, [isOpen]);
 
   const handleReturnToArcade = useCallback(() => {
     refreshPlayers();
