@@ -12,6 +12,7 @@ interface ArcadePauseOverlayProps {
   onSelect: (id: PauseMenuOption['id']) => void;
   onFocusIndex?: (idx: number) => void;
   hint?: string;
+  headerExtra?: React.ReactNode;
 }
 
 /**
@@ -25,6 +26,7 @@ export const ArcadePauseOverlay: React.FC<ArcadePauseOverlayProps> = ({
   onSelect,
   onFocusIndex,
   hint = 'Back to continue',
+  headerExtra,
 }) => {
   return (
     <div
@@ -45,6 +47,8 @@ export const ArcadePauseOverlay: React.FC<ArcadePauseOverlayProps> = ({
             {title} · {hint}
           </p>
         </div>
+
+        {headerExtra}
 
         <div className="flex w-full flex-col gap-2.5">
           {options.map((option, idx) => {

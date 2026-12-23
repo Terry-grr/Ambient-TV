@@ -8,16 +8,64 @@ export type ArcadeGameId =
   | 'snake'
   | 'block-breaker'
   | 'soar'
+  | 'soar2'
   | 'emoji-match'
   | 'math_make10'
   | 'memory_match'
   | 'treasure_hunt'
-  | 'dots_and_boxes';
+  | 'dots_and_boxes'
+  | 'number_hop'
+  | 'puzzle_pals';
 
 export interface ArcadeLeaderboardEntry {
   name: string;
   score: number;
   playedAt: number;
+}
+
+export interface NumberHopSavedRun {
+  level: number;
+  correctInLevel: number;
+  runStars: number;
+  streak: number;
+}
+
+export interface NumberHopProfile {
+  bestLevel: number;
+  totalStars: number;
+  unlockedStickers: string[];
+  savedRun?: NumberHopSavedRun;
+}
+
+export interface NumberHopState {
+  profiles: Record<string, NumberHopProfile>;
+  lastPlayer?: string;
+}
+
+export type PuzzlePalsSize = 4 | 5 | 6 | 7;
+export type PuzzlePalsMode = 'coop' | 'solo';
+
+export interface PuzzlePalsSavedRun {
+  size: PuzzlePalsSize;
+  seed: number;
+  templateId: number;
+  placedIndices: number[];
+  trayOrder: number[];
+  currentTurn: 1 | 2;
+  wrongStreak: number;
+  mode: PuzzlePalsMode;
+}
+
+export interface PuzzlePalsState {
+  completedCount: number;
+  largestSize: 0 | PuzzlePalsSize;
+  unlockedStickers: string[];
+  preferredSize: PuzzlePalsSize;
+  preferredMode: PuzzlePalsMode;
+  showBoardBackground: boolean;
+  showTrayPreview: boolean;
+  lastTemplateId?: number;
+  savedRun?: PuzzlePalsSavedRun;
 }
 
 export interface ArcadeGameRecord {
@@ -27,6 +75,8 @@ export interface ArcadeGameRecord {
   updatedAt: number;
   leaderboard: ArcadeLeaderboardEntry[];
   bestMoves4x3?: number;
+  numberHop?: NumberHopState;
+  puzzlePals?: PuzzlePalsState;
 }
 
 export interface ArcadeScoresStore {
@@ -128,6 +178,9 @@ function normalizeGameRecord(raw: unknown): ArcadeGameRecord {
       ? Math.floor(rawBestMoves)
       : undefined;
 
+  const numberHop = normalizeNumberHopState(obj.numberHop);
+  const puzzlePals = normalizePuzzlePalsState(obj.puzzlePals);
+
   const top = leaderboard[0];
   return {
     highScore: top ? top.score : legacyHigh,
@@ -136,6 +189,179 @@ function normalizeGameRecord(raw: unknown): ArcadeGameRecord {
     updatedAt,
     leaderboard,
     ...(bestMoves4x3 !== undefined ? { bestMoves4x3 } : {}),
+    ...(numberHop !== undefined ? { numberHop } : {}),
+    ...(puzzlePals !== undefined ? { puzzlePals } : {}),
+  };
+}
+
+export const NUMBER_HOP_DEFAULT_PLAYER = 'Pond';
+
+function normalizeNumberHopSavedRun(raw: unknown): NumberHopSavedRun | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const level = Math.max(1, Math.min(6, sanitizeScoreInt(obj.level) || 1));
+  const correctInLevel = Math.max(0, Math.min(4, sanitizeScoreInt(obj.correctInLevel)));
+  const runStars = sanitizeScoreInt(obj.runStars);
+  const streak = sanitizeScoreInt(obj.streak);
+  return { level, correctInLevel, runStars, streak };
+}
+
+function normalizeNumberHopProfile(raw: unknown): NumberHopProfile {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { bestLevel: 1, totalStars: 0, unlockedStickers: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  const bestLevel = Math.max(1, Math.min(6, sanitizeScoreInt(obj.bestLevel) || 1));
+  const totalStars = sanitizeScoreInt(obj.totalStars);
+  const rawStickers = Array.isArray(obj.unlockedStickers) ? obj.unlockedStickers : [];
+  const seen = new Set<string>();
+  const unlockedStickers: string[] = [];
+  for (const s of rawStickers) {
+    if (typeof s !== 'string') continue;
+    const clean = s.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    unlockedStickers.push(clean);
+  }
+  const savedRun = normalizeNumberHopSavedRun(obj.savedRun);
+  return {
+    bestLevel,
+    totalStars,
+    unlockedStickers,
+    ...(savedRun ? { savedRun } : {}),
+  };
+}
+
+function normalizeNumberHopState(raw: unknown): NumberHopState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawProfiles = obj.profiles;
+  const profiles: Record<string, NumberHopProfile> = {};
+  if (rawProfiles && typeof rawProfiles === 'object' && !Array.isArray(rawProfiles)) {
+    for (const [k, v] of Object.entries(rawProfiles as Record<string, unknown>)) {
+      const cleanKey = sanitizePlayerName(k);
+      if (!cleanKey) continue;
+      profiles[cleanKey] = normalizeNumberHopProfile(v);
+    }
+  }
+  const lastPlayer = sanitizePlayerName(obj.lastPlayer);
+  return {
+    profiles,
+    ...(lastPlayer ? { lastPlayer } : {}),
+  };
+}
+
+function sanitizePuzzleSize(value: unknown, fallback: PuzzlePalsSize = 5): PuzzlePalsSize {
+  if (value === 4 || value === 5 || value === 6 || value === 7) return value;
+  return fallback;
+}
+
+function sanitizeLargestPuzzleSize(value: unknown): 0 | PuzzlePalsSize {
+  if (value === 4 || value === 5 || value === 6 || value === 7) return value;
+  return 0;
+}
+
+function sanitizePuzzleMode(value: unknown): PuzzlePalsMode {
+  return value === 'solo' ? 'solo' : 'coop';
+}
+
+function normalizePuzzlePalsSavedRun(raw: unknown): PuzzlePalsSavedRun | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const size = sanitizePuzzleSize(obj.size, 5);
+  const total = size * size;
+  const seed = sanitizeScoreInt(obj.seed);
+  const templateId = Math.max(0, Math.min(9, sanitizeScoreInt(obj.templateId)));
+  const mode = sanitizePuzzleMode(obj.mode);
+  const currentTurn: 1 | 2 = mode === 'solo' ? 1 : obj.currentTurn === 2 ? 2 : 1;
+  const wrongStreak = sanitizeScoreInt(obj.wrongStreak);
+
+  const placedSet = new Set<number>();
+  const placedIndices: number[] = [];
+  if (Array.isArray(obj.placedIndices)) {
+    for (const item of obj.placedIndices) {
+      if (typeof item !== 'number' || !Number.isInteger(item)) continue;
+      if (item < 0 || item >= total || placedSet.has(item)) continue;
+      placedSet.add(item);
+      placedIndices.push(item);
+    }
+  }
+
+  const traySet = new Set<number>();
+  const trayOrder: number[] = [];
+  if (Array.isArray(obj.trayOrder)) {
+    for (const item of obj.trayOrder) {
+      if (typeof item !== 'number' || !Number.isInteger(item)) continue;
+      if (item < 0 || item >= total || placedSet.has(item) || traySet.has(item)) continue;
+      traySet.add(item);
+      trayOrder.push(item);
+    }
+  }
+
+  // Ensure every unplaced index appears in trayOrder even if stored data was partial
+  for (let i = 0; i < total; i++) {
+    if (!placedSet.has(i) && !traySet.has(i)) {
+      trayOrder.push(i);
+    }
+  }
+
+  if (placedIndices.length >= total || trayOrder.length === 0) {
+    return undefined;
+  }
+
+  return {
+    size,
+    seed,
+    templateId,
+    placedIndices,
+    trayOrder,
+    currentTurn,
+    wrongStreak,
+    mode,
+  };
+}
+
+function normalizePuzzlePalsState(raw: unknown): PuzzlePalsState | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const completedCount = sanitizeScoreInt(obj.completedCount);
+  const largestSize = sanitizeLargestPuzzleSize(obj.largestSize);
+  const preferredSize = sanitizePuzzleSize(obj.preferredSize, 5);
+  const preferredMode = sanitizePuzzleMode(obj.preferredMode);
+  const rawStickers = Array.isArray(obj.unlockedStickers) ? obj.unlockedStickers : [];
+  const seen = new Set<string>();
+  const unlockedStickers: string[] = [];
+  for (const s of rawStickers) {
+    if (typeof s !== 'string') continue;
+    const clean = s.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    unlockedStickers.push(clean);
+  }
+  const lastTemplateId =
+    typeof obj.lastTemplateId === 'number' &&
+    Number.isInteger(obj.lastTemplateId) &&
+    obj.lastTemplateId >= 0 &&
+    obj.lastTemplateId <= 9
+      ? obj.lastTemplateId
+      : undefined;
+  const showBoardBackground =
+    typeof obj.showBoardBackground === 'boolean'
+      ? obj.showBoardBackground
+      : false;
+  const showTrayPreview =
+    typeof obj.showTrayPreview === 'boolean' ? obj.showTrayPreview : true;
+  const savedRun = normalizePuzzlePalsSavedRun(obj.savedRun);
+  return {
+    completedCount,
+    largestSize,
+    unlockedStickers,
+    preferredSize,
+    preferredMode,
+    showBoardBackground,
+    showTrayPreview,
+    ...(lastTemplateId !== undefined ? { lastTemplateId } : {}),
+    ...(savedRun ? { savedRun } : {}),
   };
 }
 
@@ -168,6 +394,9 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
       if (gamesObj.soar) {
         games.soar = normalizeGameRecord(gamesObj.soar);
       }
+      if (gamesObj.soar2) {
+        games.soar2 = normalizeGameRecord(gamesObj.soar2);
+      }
       if (gamesObj['emoji-match']) {
         games['emoji-match'] = normalizeGameRecord(gamesObj['emoji-match']);
       }
@@ -182,6 +411,12 @@ export function readArcadeScoresStore(): ArcadeScoresStore {
       }
       if (gamesObj.dots_and_boxes) {
         games.dots_and_boxes = normalizeGameRecord(gamesObj.dots_and_boxes);
+      }
+      if (gamesObj.number_hop) {
+        games.number_hop = normalizeGameRecord(gamesObj.number_hop);
+      }
+      if (gamesObj.puzzle_pals) {
+        games.puzzle_pals = normalizeGameRecord(gamesObj.puzzle_pals);
       }
     }
 
@@ -611,6 +846,25 @@ export function deleteArcadePlayer(rawName: string): ArcadeScoresStore {
       )
     );
     const top = filtered[0];
+    let nextNumberHop = gameRec.numberHop;
+    if (gameKey === 'number_hop' && nextNumberHop) {
+      const keptProfiles: Record<string, NumberHopProfile> = {};
+      for (const [pName, pData] of Object.entries(nextNumberHop.profiles)) {
+        if (sanitizePlayerName(pName).toLowerCase() !== cleanTarget) {
+          keptProfiles[pName] = pData;
+        }
+      }
+      const keptLast =
+        nextNumberHop.lastPlayer &&
+        sanitizePlayerName(nextNumberHop.lastPlayer).toLowerCase() !== cleanTarget
+          ? nextNumberHop.lastPlayer
+          : undefined;
+      nextNumberHop = {
+        profiles: keptProfiles,
+        ...(keptLast ? { lastPlayer: keptLast } : {}),
+      };
+    }
+
     nextGames[gameKey as ArcadeGameId] = {
       highScore: top ? top.score : 0,
       highScoreName: top ? top.name : '',
@@ -620,6 +874,8 @@ export function deleteArcadePlayer(rawName: string): ArcadeScoresStore {
       ...(gameRec.bestMoves4x3 !== undefined
         ? { bestMoves4x3: gameRec.bestMoves4x3 }
         : {}),
+      ...(nextNumberHop !== undefined ? { numberHop: nextNumberHop } : {}),
+      ...(gameRec.puzzlePals !== undefined ? { puzzlePals: gameRec.puzzlePals } : {}),
     };
   }
 
@@ -640,3 +896,159 @@ export function deleteArcadePlayer(rawName: string): ArcadeScoresStore {
   return nextStore;
 }
 
+function emptyNumberHopProfile(): NumberHopProfile {
+  return { bestLevel: 1, totalStars: 0, unlockedStickers: [] };
+}
+
+export function getNumberHopState(): NumberHopState {
+  const rec = getArcadeGameRecord('number_hop');
+  return rec.numberHop ?? { profiles: {} };
+}
+
+export function getNumberHopProfile(rawPlayerName?: string): NumberHopProfile {
+  const cleanName = sanitizePlayerName(rawPlayerName) || NUMBER_HOP_DEFAULT_PLAYER;
+  const state = getNumberHopState();
+  const keyLower = cleanName.toLowerCase();
+  for (const [k, profile] of Object.entries(state.profiles)) {
+    if (sanitizePlayerName(k).toLowerCase() === keyLower) {
+      return profile;
+    }
+  }
+  return emptyNumberHopProfile();
+}
+
+export function getNumberHopGridSummary(): {
+  bestLevel: number;
+  totalStars: number;
+} {
+  const state = getNumberHopState();
+  let bestLevel = 0;
+  let totalStars = 0;
+  for (const profile of Object.values(state.profiles)) {
+    if (profile.totalStars > 0 || profile.bestLevel > 1 || profile.unlockedStickers.length > 0) {
+      if (profile.bestLevel > bestLevel) bestLevel = profile.bestLevel;
+      if (profile.totalStars > totalStars) totalStars = profile.totalStars;
+    }
+  }
+  return { bestLevel, totalStars };
+}
+
+export function saveNumberHopProfile(
+  rawPlayerName: string,
+  profile: NumberHopProfile,
+  setAsLastPlayer: boolean = true
+): NumberHopState {
+  const cleanName = sanitizePlayerName(rawPlayerName) || NUMBER_HOP_DEFAULT_PLAYER;
+  const now = Date.now();
+  const store = readArcadeScoresStore();
+  const existing = store.games.number_hop ?? emptyGameRecord();
+  const currentState = existing.numberHop ?? { profiles: {} };
+
+  const nextProfiles: Record<string, NumberHopProfile> = {};
+  const keyLower = cleanName.toLowerCase();
+  for (const [k, v] of Object.entries(currentState.profiles)) {
+    if (sanitizePlayerName(k).toLowerCase() !== keyLower) {
+      nextProfiles[k] = v;
+    }
+  }
+
+  const normalizedProfile = normalizeNumberHopProfile(profile);
+  nextProfiles[cleanName] = normalizedProfile;
+
+  const nextState: NumberHopState = {
+    profiles: nextProfiles,
+    ...(setAsLastPlayer
+      ? { lastPlayer: cleanName }
+      : currentState.lastPlayer
+      ? { lastPlayer: currentState.lastPlayer }
+      : {}),
+  };
+
+  // Sync leaderboard for shared Edit Players cleanup and Arcade summaries
+  const nextLeaderboard = sortAndTrimLeaderboard(
+    Object.entries(nextProfiles)
+      .filter(([, p]) => p.totalStars > 0 || p.bestLevel > 1)
+      .map(([name, p]) => ({ name, score: p.totalStars, playedAt: now }))
+  );
+  const top = nextLeaderboard[0];
+
+  const nextRecord: ArcadeGameRecord = {
+    highScore: top ? top.score : 0,
+    highScoreName: top ? top.name : '',
+    lastScore: normalizedProfile.totalStars,
+    updatedAt: now,
+    leaderboard: nextLeaderboard,
+    numberHop: nextState,
+  };
+
+  const nextStore: ArcadeScoresStore = {
+    recentNames: store.recentNames,
+    games: {
+      ...store.games,
+      number_hop: nextRecord,
+    },
+  };
+
+  try {
+    window.localStorage.setItem(
+      ARCADE_SCORES_STORAGE_KEY,
+      JSON.stringify(nextStore)
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+
+  return nextState;
+}
+
+export function emptyPuzzlePalsState(): PuzzlePalsState {
+  return {
+    completedCount: 0,
+    largestSize: 0,
+    unlockedStickers: [],
+    preferredSize: 5,
+    preferredMode: 'coop',
+    showBoardBackground: false,
+    showTrayPreview: true,
+  };
+}
+
+export function getPuzzlePalsState(): PuzzlePalsState {
+  const rec = getArcadeGameRecord('puzzle_pals');
+  return rec.puzzlePals ?? emptyPuzzlePalsState();
+}
+
+export function savePuzzlePalsState(nextState: PuzzlePalsState): PuzzlePalsState {
+  const now = Date.now();
+  const store = readArcadeScoresStore();
+  const normalized = normalizePuzzlePalsState(nextState) ?? emptyPuzzlePalsState();
+  const existing = store.games.puzzle_pals ?? emptyGameRecord();
+
+  const nextRecord: ArcadeGameRecord = {
+    highScore: normalized.completedCount,
+    highScoreName: existing.highScoreName || '',
+    lastScore: normalized.completedCount,
+    updatedAt: now,
+    leaderboard: existing.leaderboard,
+    puzzlePals: normalized,
+  };
+
+  const nextStore: ArcadeScoresStore = {
+    recentNames: store.recentNames,
+    games: {
+      ...store.games,
+      puzzle_pals: nextRecord,
+    },
+  };
+
+  try {
+    window.localStorage.setItem(
+      ARCADE_SCORES_STORAGE_KEY,
+      JSON.stringify(nextStore)
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures
+  }
+
+  return normalized;
+}

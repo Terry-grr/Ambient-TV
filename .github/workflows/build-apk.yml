@@ -13,7 +13,7 @@ on:
         type: string
         default: ""
       release_notes:
-        description: "Optional release notes (defaults to triggering commit description)"
+        description: "Optional release notes (supports \\n or pasted bullets; defaults to commit description)"
         required: false
         type: string
         default: ""
@@ -325,9 +325,22 @@ jobs:
               }
             }
 
+            const normalizeManualNotes = (raw) => {
+              if (!raw) return '';
+              let normalized = String(raw).replace(/\\r\\n|\\n/g, '\n');
+              // GitHub's single-line Run workflow input strips newlines when pasting bullets;
+              // restore line breaks before inline Markdown bullets when no real newlines remain.
+              if (!/[\r\n]/.test(normalized)) {
+                normalized = normalized
+                  .replace(/\s+(?=-\s+\*\*)/g, '\n')
+                  .replace(/\s*•\s+/g, '\n- ');
+              }
+              return normalized.trim();
+            };
+
             return {
               rawTitle: inputTitle || autoTitle,
-              rawBody: inputNotes || autoBody,
+              rawBody: normalizeManualNotes(inputNotes) || autoBody,
             };
           }
 

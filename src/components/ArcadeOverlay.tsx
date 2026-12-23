@@ -18,8 +18,11 @@ import type { EmojiMatchHandle } from './EmojiMatchOverlay';
 import type { MakeTenHandle } from './MakeTenOverlay';
 import type { MemoryMatchHandle } from './MemoryMatchOverlay';
 import type { SoarArcadeHandle } from './SoarArcadeOverlay';
+import type { Soar2ArcadeHandle } from './Soar2ArcadeOverlay';
 import type { TreasureHuntHandle } from './TreasureHuntOverlay';
 import type { DotsAndBoxesHandle } from './DotsAndBoxesOverlay';
+import type { NumberHopHandle } from './NumberHopOverlay';
+import type { PuzzlePalsHandle } from './PuzzlePalsOverlay';
 
 const LazySnakeArcadeOverlay = React.lazy(() =>
   import('./SnakeArcadeOverlay').then((m) => ({ default: m.SnakeArcadeOverlay }))
@@ -29,6 +32,9 @@ const LazyBlockBreakerOverlay = React.lazy(() =>
 );
 const LazySoarArcadeOverlay = React.lazy(() =>
   import('./SoarArcadeOverlay').then((m) => ({ default: m.SoarArcadeOverlay }))
+);
+const LazySoar2ArcadeOverlay = React.lazy(() =>
+  import('./Soar2ArcadeOverlay').then((m) => ({ default: m.Soar2ArcadeOverlay }))
 );
 const LazyEmojiMatchOverlay = React.lazy(() =>
   import('./EmojiMatchOverlay').then((m) => ({ default: m.EmojiMatchOverlay }))
@@ -45,6 +51,187 @@ const LazyTreasureHuntOverlay = React.lazy(() =>
 const LazyDotsAndBoxesOverlay = React.lazy(() =>
   import('./DotsAndBoxesOverlay').then((m) => ({ default: m.DotsAndBoxesOverlay }))
 );
+const LazyNumberHopOverlay = React.lazy(() =>
+  import('./NumberHopOverlay').then((m) => ({ default: m.NumberHopOverlay }))
+);
+const LazyPuzzlePalsOverlay = React.lazy(() =>
+  import('./PuzzlePalsOverlay').then((m) => ({ default: m.PuzzlePalsOverlay }))
+);
+
+const NumberHopTileFrogSvg: React.FC = () => (
+  <svg viewBox="0 0 48 48" className="h-4 w-4 shrink-0" aria-hidden="true">
+    <circle cx="15" cy="14" r="6" fill="#4FB376" />
+    <circle cx="33" cy="14" r="6" fill="#4FB376" />
+    <circle cx="15" cy="14" r="3.2" fill="#F8FAFC" />
+    <circle cx="33" cy="14" r="3.2" fill="#F8FAFC" />
+    <circle cx="15.6" cy="14.4" r="1.7" fill="#0E2019" />
+    <circle cx="32.4" cy="14.4" r="1.7" fill="#0E2019" />
+    <ellipse cx="24" cy="27" rx="16" ry="13" fill="#4FB376" />
+    <ellipse cx="24" cy="31" rx="10" ry="6.5" fill="#A9E5B8" />
+    <path
+      d="M16 28.5 Q24 34 32 28.5"
+      fill="none"
+      stroke="#0E2019"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+const PuzzlePalsTileSvg: React.FC = () => (
+  <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+    <path
+      d="M7 11a2 2 0 0 1 2-2h5.2a3.3 3.3 0 1 1 6.6 0H26a2 2 0 0 1 2 2v5.2a3.3 3.3 0 1 1 0 6.6V28a2 2 0 0 1-2 2h-5.2a3.3 3.3 0 1 0-6.6 0H9a2 2 0 0 1-2-2v-5.2a3.3 3.3 0 1 0 0-6.6V11z"
+      fill="#F59E0B"
+    />
+    <circle cx="17.5" cy="18.5" r="2.6" fill="#38BDF8" />
+  </svg>
+);
+
+const ArcadeGameTileIcon: React.FC<{ id: ArcadeGameId }> = ({ id }) => {
+  switch (id) {
+    case 'snake-one':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <path
+            d="M8 26h14a5 5 0 0 0 0-10H14a5 5 0 0 1 0-10h9"
+            fill="none"
+            stroke="#4ADE80"
+            strokeWidth="5.2"
+            strokeLinecap="round"
+          />
+          <circle cx="24" cy="6" r="1.4" fill="#0F172A" />
+          <circle cx="29" cy="26" r="3.4" fill="#F87171" />
+        </svg>
+      );
+    case 'snake':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <path
+            d="M7 25h9V14h10V8"
+            fill="none"
+            stroke="#38BDF8"
+            strokeWidth="5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="26" cy="8" r="1.5" fill="#0F172A" />
+          <circle cx="27" cy="25" r="3.8" fill="#FACC15" />
+        </svg>
+      );
+    case 'block-breaker':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <rect x="4" y="6" width="8.5" height="5" rx="1.2" fill="#F87171" />
+          <rect x="13.75" y="6" width="8.5" height="5" rx="1.2" fill="#FBBF24" />
+          <rect x="23.5" y="6" width="8.5" height="5" rx="1.2" fill="#34D399" />
+          <rect x="8.5" y="12.5" width="9" height="5" rx="1.2" fill="#60A5FA" />
+          <rect x="18.75" y="12.5" width="9" height="5" rx="1.2" fill="#A78BFA" />
+          <circle cx="20" cy="22.5" r="2.6" fill="#F8FAFC" />
+          <rect x="10" y="28" width="16" height="4" rx="2" fill="#38BDF8" />
+        </svg>
+      );
+    case 'soar':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <circle cx="18" cy="18" r="12.5" fill="none" stroke="#38BDF8" strokeWidth="2.4" opacity="0.45" />
+          <path
+            d="M6 21 Q12 10 18 19 Q24 10 30 21"
+            fill="none"
+            stroke="#F8FAFC"
+            strokeWidth="3.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="18" cy="22" r="2" fill="#FACC15" />
+        </svg>
+      );
+    case 'soar2':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <circle cx="18" cy="18" r="13.5" fill="none" stroke="#818CF8" strokeWidth="2.2" />
+          <circle cx="18" cy="18" r="8.2" fill="none" stroke="#38BDF8" strokeWidth="1.8" opacity="0.7" />
+          <path
+            d="M8.5 23.5 Q13.5 14 18 21.5 Q22.5 14 27.5 23.5"
+            fill="none"
+            stroke="#FDE047"
+            strokeWidth="3.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'emoji-match':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <circle cx="12.5" cy="15.5" r="8" fill="#FACC15" />
+          <circle cx="10" cy="14" r="1.2" fill="#1E293B" />
+          <circle cx="15" cy="14" r="1.2" fill="#1E293B" />
+          <path d="M9.5 18 Q12.5 20.5 15.5 18" fill="none" stroke="#1E293B" strokeWidth="1.3" strokeLinecap="round" />
+          <circle cx="23.5" cy="21" r="8" fill="#FB7185" />
+          <circle cx="21" cy="19.5" r="1.2" fill="#1E293B" />
+          <circle cx="26" cy="19.5" r="1.2" fill="#1E293B" />
+          <path d="M20.5 23.5 Q23.5 26 26.5 23.5" fill="none" stroke="#1E293B" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+      );
+    case 'math_make10':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <rect x="4" y="6" width="28" height="24" rx="6" fill="#10B981" />
+          <text
+            x="18"
+            y="23.5"
+            textAnchor="middle"
+            fill="#F8FAFC"
+            fontSize="16"
+            fontWeight="700"
+          >
+            10
+          </text>
+        </svg>
+      );
+    case 'memory_match':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <rect x="5" y="7" width="14" height="19" rx="3" fill="#6366F1" />
+          <rect x="16" y="10" width="15" height="20" rx="3" fill="#F8FAFC" />
+          <path
+            d="M23.5 14.5l1.5 3.1 3.4.5-2.5 2.4.6 3.4-3-1.6-3 1.6.6-3.4-2.5-2.4 3.4-.5z"
+            fill="#F59E0B"
+          />
+        </svg>
+      );
+    case 'treasure_hunt':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <path d="M6 16 Q6 9 18 9 Q30 9 30 16 Z" fill="#B45309" />
+          <rect x="6" y="16" width="24" height="13" rx="2.5" fill="#92400E" />
+          <rect x="6" y="15.2" width="24" height="3.2" fill="#FBBF24" />
+          <rect x="15" y="14" width="6" height="8" rx="1.2" fill="#FDE047" />
+          <circle cx="18" cy="18" r="1.2" fill="#78350F" />
+        </svg>
+      );
+    case 'dots_and_boxes':
+      return (
+        <svg viewBox="0 0 36 36" className="h-4 w-4 shrink-0" aria-hidden="true">
+          <rect x="9" y="9" width="18" height="18" fill="#38BDF8" opacity="0.35" />
+          <line x1="9" y1="9" x2="27" y2="9" stroke="#38BDF8" strokeWidth="3" />
+          <line x1="9" y1="9" x2="9" y2="27" stroke="#38BDF8" strokeWidth="3" />
+          <line x1="27" y1="9" x2="27" y2="27" stroke="#F87171" strokeWidth="3" />
+          <line x1="9" y1="27" x2="27" y2="27" stroke="#F87171" strokeWidth="3" />
+          <circle cx="9" cy="9" r="3.2" fill="#F8FAFC" />
+          <circle cx="27" cy="9" r="3.2" fill="#F8FAFC" />
+          <circle cx="9" cy="27" r="3.2" fill="#F8FAFC" />
+          <circle cx="27" cy="27" r="3.2" fill="#F8FAFC" />
+        </svg>
+      );
+    case 'number_hop':
+      return <NumberHopTileFrogSvg />;
+    case 'puzzle_pals':
+    default:
+      return <PuzzlePalsTileSvg />;
+  }
+};
 
 const GAME_LOADING_FALLBACK = (
   <div className="tv-surface flex w-full max-w-[360px] flex-col items-center justify-center rounded-3xl border border-white/15 bg-[#0A0D13]/95 px-6 py-8 text-center text-sm font-medium text-white/80 shadow-2xl">
@@ -75,11 +262,14 @@ const ARCADE_GAMES: ArcadeGameDefinition[] = [
   { id: 'snake', title: 'Snake Two' },
   { id: 'block-breaker', title: 'Block Breaker' },
   { id: 'soar', title: 'Soar' },
+  { id: 'soar2', title: 'Soar 2' },
   { id: 'emoji-match', title: 'Emoji Match' },
   { id: 'math_make10', title: 'Make 10' },
   { id: 'memory_match', title: 'Memory Match' },
   { id: 'treasure_hunt', title: 'Treasure Hunt' },
   { id: 'dots_and_boxes', title: 'Dots and Boxes' },
+  { id: 'number_hop', title: 'Number Hop' },
+  { id: 'puzzle_pals', title: 'Puzzle Pals' },
 ];
 
 const ARCADE_GRID_COLS = 3;
@@ -101,11 +291,14 @@ export const ArcadeOverlay = forwardRef<
   const snakeRef = useRef<SnakeArcadeHandle | null>(null);
   const blockBreakerRef = useRef<BlockBreakerHandle | null>(null);
   const soarRef = useRef<SoarArcadeHandle | null>(null);
+  const soar2Ref = useRef<Soar2ArcadeHandle | null>(null);
   const emojiMatchRef = useRef<EmojiMatchHandle | null>(null);
   const makeTenRef = useRef<MakeTenHandle | null>(null);
   const memoryMatchRef = useRef<MemoryMatchHandle | null>(null);
   const treasureHuntRef = useRef<TreasureHuntHandle | null>(null);
   const dotsAndBoxesRef = useRef<DotsAndBoxesHandle | null>(null);
+  const numberHopRef = useRef<NumberHopHandle | null>(null);
+  const puzzlePalsRef = useRef<PuzzlePalsHandle | null>(null);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const playerRowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const activeGameRef = useRef<ArcadeGameId | null>(activeGame);
@@ -255,6 +448,10 @@ export const ArcadeOverlay = forwardRef<
       soarRef.current?.handleDirection(dir);
       return;
     }
+    if (activeGameRef.current === 'soar2') {
+      soar2Ref.current?.handleDirection(dir);
+      return;
+    }
     if (activeGameRef.current === 'emoji-match') {
       emojiMatchRef.current?.handleDirection(dir);
       return;
@@ -273,6 +470,14 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'dots_and_boxes') {
       dotsAndBoxesRef.current?.handleDirection(dir);
+      return;
+    }
+    if (activeGameRef.current === 'number_hop') {
+      numberHopRef.current?.handleDirection(dir);
+      return;
+    }
+    if (activeGameRef.current === 'puzzle_pals') {
+      puzzlePalsRef.current?.handleDirection(dir);
       return;
     }
     if (menuModeRef.current === 'EDIT_PLAYERS') {
@@ -377,6 +582,10 @@ export const ArcadeOverlay = forwardRef<
       soarRef.current?.handleConfirm();
       return;
     }
+    if (activeGameRef.current === 'soar2') {
+      soar2Ref.current?.handleConfirm();
+      return;
+    }
     if (activeGameRef.current === 'emoji-match') {
       emojiMatchRef.current?.handleConfirm();
       return;
@@ -395,6 +604,14 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'dots_and_boxes') {
       dotsAndBoxesRef.current?.handleConfirm();
+      return;
+    }
+    if (activeGameRef.current === 'number_hop') {
+      numberHopRef.current?.handleConfirm();
+      return;
+    }
+    if (activeGameRef.current === 'puzzle_pals') {
+      puzzlePalsRef.current?.handleConfirm();
       return;
     }
     if (menuModeRef.current === 'EDIT_PLAYERS') {
@@ -453,6 +670,11 @@ export const ArcadeOverlay = forwardRef<
       else handleReturnToArcade();
       return;
     }
+    if (activeGameRef.current === 'soar2') {
+      if (soar2Ref.current) soar2Ref.current.handleBack();
+      else handleReturnToArcade();
+      return;
+    }
     if (activeGameRef.current === 'emoji-match') {
       if (emojiMatchRef.current) emojiMatchRef.current.handleBack();
       else handleReturnToArcade();
@@ -475,6 +697,16 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'dots_and_boxes') {
       if (dotsAndBoxesRef.current) dotsAndBoxesRef.current.handleBack();
+      else handleReturnToArcade();
+      return;
+    }
+    if (activeGameRef.current === 'number_hop') {
+      if (numberHopRef.current) numberHopRef.current.handleBack();
+      else handleReturnToArcade();
+      return;
+    }
+    if (activeGameRef.current === 'puzzle_pals') {
+      if (puzzlePalsRef.current) puzzlePalsRef.current.handleBack();
       else handleReturnToArcade();
       return;
     }
@@ -503,6 +735,9 @@ export const ArcadeOverlay = forwardRef<
     if (activeGameRef.current === 'soar') {
       return Boolean(soarRef.current?.handleHome?.());
     }
+    if (activeGameRef.current === 'soar2') {
+      return Boolean(soar2Ref.current?.handleHome?.());
+    }
     if (activeGameRef.current === 'emoji-match') {
       return Boolean(emojiMatchRef.current?.handleHome?.());
     }
@@ -517,6 +752,12 @@ export const ArcadeOverlay = forwardRef<
     }
     if (activeGameRef.current === 'dots_and_boxes') {
       return Boolean(dotsAndBoxesRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'number_hop') {
+      return Boolean(numberHopRef.current?.handleHome?.());
+    }
+    if (activeGameRef.current === 'puzzle_pals') {
+      return Boolean(puzzlePalsRef.current?.handleHome?.());
     }
     return false;
   }, []);
@@ -547,6 +788,8 @@ export const ArcadeOverlay = forwardRef<
           ? 'Block Breaker mini-game'
           : activeGame === 'soar'
           ? 'Soar mini-game'
+          : activeGame === 'soar2'
+          ? 'Soar 2 mini-game'
           : activeGame === 'emoji-match'
           ? 'Emoji Match mini-game'
           : activeGame === 'math_make10'
@@ -557,6 +800,10 @@ export const ArcadeOverlay = forwardRef<
           ? 'Treasure Hunt mini-game'
           : activeGame === 'dots_and_boxes'
           ? 'Dots and Boxes mini-game'
+          : activeGame === 'number_hop'
+          ? 'Number Hop mini-game'
+          : activeGame === 'puzzle_pals'
+          ? 'Puzzle Pals mini-game'
           : 'Arcade'
       }
       className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/55 p-3 backdrop-blur-xl sm:p-5"
@@ -586,6 +833,13 @@ export const ArcadeOverlay = forwardRef<
         <React.Suspense fallback={GAME_LOADING_FALLBACK}>
           <LazySoarArcadeOverlay
             ref={soarRef}
+            onBackToArcade={handleReturnToArcade}
+          />
+        </React.Suspense>
+      ) : activeGame === 'soar2' ? (
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazySoar2ArcadeOverlay
+            ref={soar2Ref}
             onBackToArcade={handleReturnToArcade}
           />
         </React.Suspense>
@@ -621,6 +875,20 @@ export const ArcadeOverlay = forwardRef<
         <React.Suspense fallback={GAME_LOADING_FALLBACK}>
           <LazyDotsAndBoxesOverlay
             ref={dotsAndBoxesRef}
+            onBackToArcade={handleReturnToArcade}
+          />
+        </React.Suspense>
+      ) : activeGame === 'number_hop' ? (
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyNumberHopOverlay
+            ref={numberHopRef}
+            onBackToArcade={handleReturnToArcade}
+          />
+        </React.Suspense>
+      ) : activeGame === 'puzzle_pals' ? (
+        <React.Suspense fallback={GAME_LOADING_FALLBACK}>
+          <LazyPuzzlePalsOverlay
+            ref={puzzlePalsRef}
             onBackToArcade={handleReturnToArcade}
           />
         </React.Suspense>
@@ -770,14 +1038,14 @@ export const ArcadeOverlay = forwardRef<
           )}
         </div>
       ) : (
-        <div className="tv-surface flex max-h-[90vh] w-full max-w-[680px] flex-col gap-4 rounded-3xl border border-white/15 bg-[#0A0D13]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:gap-5 sm:p-6">
+        <div className="tv-surface flex max-h-[90vh] w-full max-w-[600px] flex-col gap-3 rounded-3xl border border-white/15 bg-[#0A0D13]/95 p-5 text-white shadow-2xl backdrop-blur-2xl sm:gap-4 sm:p-6">
           <h2 className="shrink-0 font-display text-2xl font-light tracking-tight text-white sm:text-3xl">
             Arcade
           </h2>
 
           {/* 3-across grid of game launch buttons */}
           <div className="min-h-0 flex-1 overflow-y-auto p-1">
-            <div className="grid grid-cols-3 gap-3 sm:gap-4">
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
               {ARCADE_GAMES.map((game, idx) => {
                 const isFocused = focusedRow === idx;
                 return (
@@ -793,13 +1061,16 @@ export const ArcadeOverlay = forwardRef<
                       setFocusedRow(idx);
                     }}
                     onClick={() => setActiveGame(game.id)}
-                    className={`flex min-h-[78px] w-full items-center justify-center rounded-2xl border px-3 py-4 text-center text-sm font-medium leading-snug transition-all sm:min-h-[92px] sm:text-base ${
+                    className={`flex min-h-[54px] w-full flex-col items-center justify-center rounded-xl border px-2.5 py-2 text-center text-sm font-medium leading-snug transition-all sm:min-h-[62px] sm:text-[15px] ${
                       isFocused
                         ? 'scale-[1.02] border-white/90 bg-white/20 text-white ring-2 ring-white/55'
                         : 'border-white/18 bg-white/8 text-white/85 hover:bg-white/15 hover:text-white'
                     }`}
                   >
-                    {game.title}
+                    <span className="inline-flex items-center justify-center gap-1.5">
+                      <ArcadeGameTileIcon id={game.id} />
+                      <span>{game.title}</span>
+                    </span>
                   </button>
                 );
               })}
