@@ -81,39 +81,21 @@ const BOARD_GRID_CLASS: Record<PuzzlePalsSize, string> = {
   7: 'grid-cols-7 grid-rows-7',
 };
 
-const TRAY_COLS_BY_SIZE: Record<PuzzlePalsSize, number> = {
-  4: 5,
-  5: 5,
-  6: 6,
-  7: 6,
-};
-
-const TRAY_GRID_CLASS: Record<number, string> = {
-  5: 'grid-cols-5',
-  6: 'grid-cols-6',
-};
-
-const TRAY_ROWS = 2;
+const TRAY_COLS = 2;
+const TRAY_ROWS_WITH_PREVIEW = 2; // 2 cols × 2 rows = 4 pieces per page
+const TRAY_ROWS_WITHOUT_PREVIEW = 4; // 2 cols × 4 rows = 8 pieces per page
 
 const HINT_WRONG_THRESHOLD = 4;
 
-function getTrayCols(size: PuzzlePalsSize): number {
-  return TRAY_COLS_BY_SIZE[size];
-}
-
-function getTrayPieceCols(
-  size: PuzzlePalsSize,
-  showPreview: boolean
-): number {
-  const totalCols = getTrayCols(size);
-  return showPreview ? totalCols - 2 : totalCols;
+function getTrayRows(showPreview: boolean): number {
+  return showPreview ? TRAY_ROWS_WITH_PREVIEW : TRAY_ROWS_WITHOUT_PREVIEW;
 }
 
 function getTrayPageSize(
-  size: PuzzlePalsSize,
+  _size: PuzzlePalsSize,
   showPreview: boolean
 ): number {
-  return getTrayPieceCols(size, showPreview) * TRAY_ROWS;
+  return TRAY_COLS * getTrayRows(showPreview);
 }
 
 function createFreshSeed(): number {
@@ -151,7 +133,7 @@ const PuzzleSliceSvg: React.FC<{
     <svg
       viewBox={`${x} ${y} ${w} ${h}`}
       className={className}
-      preserveAspectRatio="xMidYMid slice"
+      preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
       <use href="#puzzle-scene" />
@@ -940,15 +922,16 @@ export const PuzzlePalsOverlay = forwardRef<
         return;
       }
 
-      // PLAYING
+      // PLAYING — board (left) + vertical piece tray (right)
       const curSize = sizeRef.current;
-      const pieceCols = getTrayPieceCols(curSize, showTrayPreviewRef.current);
-      const pageSize = pieceCols * TRAY_ROWS;
+      const trayRows = getTrayRows(showTrayPreviewRef.current);
+      const pageSize = TRAY_COLS * trayRows;
       const trayLen = trayOrderRef.current.length;
       const totalPages = Math.max(1, Math.ceil(trayLen / pageSize));
       const curPage = Math.min(trayPageRef.current, totalPages - 1);
       const pageStart = curPage * pageSize;
       const pageLen = Math.max(0, Math.min(pageSize, trayLen - pageStart));
+      const visibleTrayRows = Math.max(1, Math.ceil(pageLen / TRAY_COLS));
 
       if (focusRegionRef.current === 'board') {
         const row = Math.floor(boardCursorRef.current / curSize);
@@ -957,56 +940,57 @@ export const PuzzlePalsOverlay = forwardRef<
           const next = boardCursorRef.current - 1;
           boardCursorRef.current = next;
           setBoardCursor(next);
-        } else if (dir === 'right' && col < curSize - 1) {
-          const next = boardCursorRef.current + 1;
-          boardCursorRef.current = next;
-          setBoardCursor(next);
-        } else if (dir === 'up' && row > 0) {
-          const next = boardCursorRef.current - curSize;
-          boardCursorRef.current = next;
-          setBoardCursor(next);
-        } else if (dir === 'down') {
-          if (row < curSize - 1) {
-            const next = boardCursorRef.current + curSize;
+        } else if (dir === 'right') {
+          if (col < curSize - 1) {
+            const next = boardCursorRef.current + 1;
             boardCursorRef.current = next;
             setBoardCursor(next);
           } else if (pageLen > 0) {
-            const targetCol = Math.min(
-              pieceCols - 1,
-              Math.round((col / Math.max(1, curSize - 1)) * (pieceCols - 1))
+            // Cross right into the vertical tray (left column of matching row)
+            const targetRow = Math.min(
+              visibleTrayRows - 1,
+              Math.round((row / Math.max(1, curSize - 1)) * (visibleTrayRows - 1))
             );
-            const nextTrayIdx = Math.min(pageLen - 1, targetCol);
+            const nextTrayIdx = Math.min(pageLen - 1, targetRow * TRAY_COLS);
             trayCursorRef.current = nextTrayIdx;
             focusRegionRef.current = 'tray';
             setTrayCursor(nextTrayIdx);
             setFocusRegion('tray');
           }
+        } else if (dir === 'up' && row > 0) {
+          const next = boardCursorRef.current - curSize;
+          boardCursorRef.current = next;
+          setBoardCursor(next);
+        } else if (dir === 'down' && row < curSize - 1) {
+          const next = boardCursorRef.current + curSize;
+          boardCursorRef.current = next;
+          setBoardCursor(next);
         }
         return;
       }
 
-      // Tray region (preview block is non-focusable and skipped automatically)
+      // Vertical tray region (preview block is non-focusable and skipped automatically)
       if (pageLen === 0) {
         focusRegionRef.current = 'board';
         setFocusRegion('board');
         return;
       }
       const curIdx = Math.min(trayCursorRef.current, pageLen - 1);
-      const tRow = Math.floor(curIdx / pieceCols);
-      const tCol = curIdx % pieceCols;
+      const tRow = Math.floor(curIdx / TRAY_COLS);
+      const tCol = curIdx % TRAY_COLS;
 
-      if (dir === 'up') {
-        if (tRow > 0) {
-          const next = curIdx - pieceCols;
+      if (dir === 'left') {
+        if (tCol > 0) {
+          const next = curIdx - 1;
           trayCursorRef.current = next;
           setTrayCursor(next);
         } else {
-          // Jump to bottom row of the board
-          const targetCol = Math.min(
+          // Cross left onto the rightmost column of the board
+          const targetRow = Math.min(
             curSize - 1,
-            Math.round((tCol / Math.max(1, pieceCols - 1)) * (curSize - 1))
+            Math.round((tRow / Math.max(1, visibleTrayRows - 1)) * (curSize - 1))
           );
-          const nextBoard = (curSize - 1) * curSize + targetCol;
+          const nextBoard = targetRow * curSize + (curSize - 1);
           boardCursorRef.current = nextBoard;
           focusRegionRef.current = 'board';
           setBoardCursor(nextBoard);
@@ -1015,25 +999,25 @@ export const PuzzlePalsOverlay = forwardRef<
         return;
       }
 
-      if (dir === 'down') {
-        if (tRow < TRAY_ROWS - 1 && curIdx + pieceCols < pageLen) {
-          const next = curIdx + pieceCols;
+      if (dir === 'right') {
+        if (tCol < TRAY_COLS - 1 && curIdx + 1 < pageLen) {
+          const next = curIdx + 1;
           trayCursorRef.current = next;
           setTrayCursor(next);
         }
         return;
       }
 
-      if (dir === 'left') {
-        if (tCol > 0) {
-          const next = curIdx - 1;
+      if (dir === 'up') {
+        if (tRow > 0) {
+          const next = curIdx - TRAY_COLS;
           trayCursorRef.current = next;
           setTrayCursor(next);
         } else if (curPage > 0) {
           const nextPage = curPage - 1;
           const nextPageLen = Math.min(pageSize, trayLen - nextPage * pageSize);
-          const desired = tRow * pieceCols + (pieceCols - 1);
-          const nextIdx = Math.min(nextPageLen - 1, desired);
+          const lastRow = Math.max(0, Math.ceil(nextPageLen / TRAY_COLS) - 1);
+          const nextIdx = Math.min(nextPageLen - 1, lastRow * TRAY_COLS + tCol);
           trayPageRef.current = nextPage;
           trayCursorRef.current = nextIdx;
           setTrayPage(nextPage);
@@ -1042,16 +1026,15 @@ export const PuzzlePalsOverlay = forwardRef<
         return;
       }
 
-      if (dir === 'right') {
-        if (tCol < pieceCols - 1 && curIdx + 1 < pageLen) {
-          const next = curIdx + 1;
+      if (dir === 'down') {
+        if (tRow < trayRows - 1 && curIdx + TRAY_COLS < pageLen) {
+          const next = curIdx + TRAY_COLS;
           trayCursorRef.current = next;
           setTrayCursor(next);
         } else if (curPage < totalPages - 1) {
           const nextPage = curPage + 1;
           const nextPageLen = Math.min(pageSize, trayLen - nextPage * pageSize);
-          const desired = tRow * pieceCols;
-          const nextIdx = Math.min(nextPageLen - 1, desired);
+          const nextIdx = Math.min(nextPageLen - 1, tCol);
           trayPageRef.current = nextPage;
           trayCursorRef.current = nextIdx;
           setTrayPage(nextPage);
@@ -1264,9 +1247,8 @@ export const PuzzlePalsOverlay = forwardRef<
   // Derived render values
   const totalPieces = size * size;
   const placedCount = placedSet.size;
-  const trayCols = getTrayCols(size);
-  const trayPieceCols = getTrayPieceCols(size, showTrayPreview);
-  const trayPageSize = trayPieceCols * TRAY_ROWS;
+  const trayRows = getTrayRows(showTrayPreview);
+  const trayPageSize = TRAY_COLS * trayRows;
   const totalPages = Math.max(1, Math.ceil(trayOrder.length / trayPageSize));
   const safeTrayPage = Math.min(trayPage, totalPages - 1);
   const pageItems = trayOrder.slice(
@@ -1281,7 +1263,11 @@ export const PuzzlePalsOverlay = forwardRef<
 
   return (
     <div
-      className="tv-surface relative flex max-h-[94vh] w-full max-w-[780px] flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0A0D13]/98 p-3.5 text-white shadow-2xl sm:p-5"
+      className={`tv-surface relative flex w-full flex-col rounded-3xl border border-white/15 bg-[#0A0D13]/98 text-white shadow-2xl ${
+        phase === 'PLAYING'
+          ? 'h-[92vh] max-h-[680px] max-w-[1080px] overflow-hidden p-2.5 sm:p-3 lg:p-4'
+          : 'max-h-[92vh] max-w-[880px] overflow-y-auto p-3 sm:p-4'
+      }`}
       onClick={(e) => e.stopPropagation()}
     >
       {/* Single hidden reusable SVG scene definition */}
@@ -1289,186 +1275,195 @@ export const PuzzlePalsOverlay = forwardRef<
         <PuzzleSceneDefs templateId={templateId} seed={seed} />
       )}
 
-      {/* START SCREEN */}
+      {/* START SCREEN — compact landscape layout so all buttons fit on 16:9 TVs */}
       {phase === 'START' && (
-        <div className="flex flex-col items-center gap-4 py-2 text-center sm:gap-5 sm:py-3">
-          <div className="flex items-center gap-3">
-            <BearMarkerSvg className="h-11 w-11 sm:h-12 sm:w-12" />
-            <div>
-              <h2 className="font-display text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-                Puzzle Pals
-              </h2>
-              <p className="mt-0.5 text-xs text-white/65 sm:text-sm">
-                D-pad to pick a piece or slot · OK to place
+        <div className="flex flex-col gap-3 text-center sm:gap-3.5">
+          {/* Compact Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+            <div className="flex items-center gap-2.5">
+              <BearMarkerSvg className="h-9 w-9 shrink-0 sm:h-10 sm:w-10" />
+              <div className="text-left">
+                <h2 className="font-display text-2xl font-semibold leading-tight tracking-tight text-white sm:text-3xl">
+                  Puzzle Pals
+                </h2>
+                <p className="text-[11px] text-white/65 sm:text-xs">
+                  D-pad to pick a piece or slot · OK to place
+                </p>
+              </div>
+              <BunnyMarkerSvg className="h-9 w-9 shrink-0 sm:h-10 sm:w-10" />
+            </div>
+
+            <div className="flex items-center gap-2 text-xs text-white/75 tabular-nums sm:text-sm">
+              <span>
+                Completed:{' '}
+                <strong className="text-white">{storeState.completedCount}</strong>
+              </span>
+              <span aria-hidden="true" className="text-white/35">
+                ·
+              </span>
+              <span>
+                Best:{' '}
+                <strong className="text-white">
+                  {storeState.largestSize > 0
+                    ? `${storeState.largestSize}×${storeState.largestSize}`
+                    : '—'}
+                </strong>
+              </span>
+            </div>
+          </div>
+
+          {/* 2-Column Setup Body */}
+          <div className="grid w-full grid-cols-1 items-start gap-3 sm:grid-cols-2 sm:gap-4">
+            {/* Left: Puzzle Size Selector */}
+            <div className="flex flex-col gap-2">
+              <p className="text-left text-xs font-medium text-white/65">
+                Choose puzzle size
               </p>
+              <div className="grid grid-cols-2 gap-2">
+                {SIZE_OPTIONS.map((opt) => {
+                  const isSelected = selectedSize === opt.size;
+                  const isFocused = startZone === 'size' && isSelected;
+                  return (
+                    <button
+                      key={opt.size}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        selectedSizeRef.current = opt.size;
+                        startZoneRef.current = 'size';
+                        setSelectedSize(opt.size);
+                        setStartZone('size');
+                        persistPreferences(opt.size, selectedModeRef.current);
+                      }}
+                      className={`flex min-h-[54px] flex-col items-center justify-center rounded-2xl border px-3 py-1.5 transition-transform focus:outline-none ${
+                        isFocused
+                          ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
+                          : isSelected
+                          ? 'border-amber-300/80 bg-amber-400/20 text-white'
+                          : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
+                      }`}
+                    >
+                      <span className="text-sm font-semibold sm:text-base">
+                        {opt.label}
+                      </span>
+                      <span className="text-xs text-white/70 tabular-nums">
+                        {opt.size}×{opt.size} ({opt.pieces})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <BunnyMarkerSvg className="h-11 w-11 sm:h-12 sm:w-12" />
-          </div>
 
-          {/* Unboxed stats */}
-          <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-white/75 tabular-nums sm:text-sm">
-            <span>
-              Completed: <strong className="text-white">{storeState.completedCount}</strong>
-            </span>
-            <span aria-hidden="true" className="text-white/35">
-              ·
-            </span>
-            <span>
-              Best size:{' '}
-              <strong className="text-white">
-                {storeState.largestSize > 0
-                  ? `${storeState.largestSize}×${storeState.largestSize}`
-                  : '—'}
-              </strong>
-            </span>
-          </div>
+            {/* Right: Mode, Settings, Sticker Shelf */}
+            <div className="flex flex-col gap-2.5">
+              {/* Mode Toggle: 2P Co-op (default) / Solo */}
+              <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/12 bg-white/[0.04] p-1">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => {
+                    selectedModeRef.current = 'coop';
+                    startZoneRef.current = 'mode';
+                    setSelectedMode('coop');
+                    setStartZone('mode');
+                    persistPreferences(selectedSizeRef.current, 'coop');
+                  }}
+                  className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors sm:text-sm ${
+                    selectedMode === 'coop'
+                      ? startZone === 'mode'
+                        ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/75'
+                        : 'border-white/30 bg-white/15 text-white'
+                      : 'border-transparent text-white/65 hover:text-white'
+                  }`}
+                >
+                  <BearMarkerSvg className="h-4 w-4 sm:h-5 sm:w-5" />
+                  <BunnyMarkerSvg className="h-4 w-4 sm:h-5 sm:w-5" />
+                  <span>2P Co-op</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => {
+                    selectedModeRef.current = 'solo';
+                    startZoneRef.current = 'mode';
+                    setSelectedMode('solo');
+                    setStartZone('mode');
+                    persistPreferences(selectedSizeRef.current, 'solo');
+                  }}
+                  className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors sm:text-sm ${
+                    selectedMode === 'solo'
+                      ? startZone === 'mode'
+                        ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/75'
+                        : 'border-white/30 bg-white/15 text-white'
+                      : 'border-transparent text-white/65 hover:text-white'
+                  }`}
+                >
+                  <BearMarkerSvg className="h-4 w-4 sm:h-5 sm:w-5" />
+                  <span>Solo</span>
+                </button>
+              </div>
 
-          {/* Size Selector */}
-          <div className="w-full max-w-[560px]">
-            <p className="mb-2 text-xs font-medium text-white/60">
-              Choose puzzle size
-            </p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
-              {SIZE_OPTIONS.map((opt) => {
-                const isSelected = selectedSize === opt.size;
-                const isFocused = startZone === 'size' && isSelected;
-                return (
-                  <button
-                    key={opt.size}
-                    type="button"
-                    tabIndex={-1}
-                    onClick={() => {
-                      selectedSizeRef.current = opt.size;
-                      startZoneRef.current = 'size';
-                      setSelectedSize(opt.size);
-                      setStartZone('size');
-                      persistPreferences(opt.size, selectedModeRef.current);
-                    }}
-                    className={`flex min-h-[58px] flex-col items-center justify-center rounded-2xl border px-3 py-2 transition-transform focus:outline-none ${
-                      isFocused
-                        ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
-                        : isSelected
-                        ? 'border-amber-300/80 bg-amber-400/20 text-white'
-                        : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
-                    }`}
-                  >
-                    <span className="text-sm font-semibold sm:text-base">
-                      {opt.label}
-                    </span>
-                    <span className="text-xs text-white/70 tabular-nums">
-                      {opt.size}×{opt.size} ({opt.pieces})
-                    </span>
-                  </button>
-                );
-              })}
+              {/* Game Settings Toggles */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => {
+                    startZoneRef.current = 'settings';
+                    startSettingIdxRef.current = 0;
+                    setStartZone('settings');
+                    setStartSettingIdx(0);
+                    toggleBoardBackground();
+                  }}
+                  className={`flex min-h-[40px] items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition-transform ${
+                    startZone === 'settings' && startSettingIdx === 0
+                      ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
+                      : showBoardBackground
+                      ? 'border-emerald-300/50 bg-emerald-500/15 text-emerald-100'
+                      : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
+                  }`}
+                >
+                  <span className="truncate">Board BG</span>
+                  <span className={showBoardBackground ? 'text-emerald-200' : 'text-white/55'}>
+                    {showBoardBackground ? 'On' : 'Off'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => {
+                    startZoneRef.current = 'settings';
+                    startSettingIdxRef.current = 1;
+                    setStartZone('settings');
+                    setStartSettingIdx(1);
+                    toggleTrayPreview();
+                  }}
+                  className={`flex min-h-[40px] items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition-transform ${
+                    startZone === 'settings' && startSettingIdx === 1
+                      ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
+                      : showTrayPreview
+                      ? 'border-amber-300/55 bg-amber-400/15 text-amber-100'
+                      : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
+                  }`}
+                >
+                  <span className="truncate">Tray Preview</span>
+                  <span className={showTrayPreview ? 'text-amber-200' : 'text-white/55'}>
+                    {showTrayPreview ? 'On' : 'Off'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Compact Sticker Shelf Preview */}
+              <div className="rounded-2xl border border-white/10 bg-[#121826]/70 px-3 py-2">
+                <p className="mb-1.5 text-[11px] text-white/60">Sticker Shelf</p>
+                <StickerShelfPreview unlockedIds={storeState.unlockedStickers} compact />
+              </div>
             </div>
           </div>
 
-          {/* Mode Toggle: 2P Co-op (default) / Solo */}
-          <div className="flex items-center gap-2 rounded-2xl border border-white/12 bg-white/[0.04] p-1">
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={() => {
-                selectedModeRef.current = 'coop';
-                startZoneRef.current = 'mode';
-                setSelectedMode('coop');
-                setStartZone('mode');
-                persistPreferences(selectedSizeRef.current, 'coop');
-              }}
-              className={`flex min-h-[42px] items-center gap-2 rounded-xl border px-4 text-sm font-semibold transition-colors ${
-                selectedMode === 'coop'
-                  ? startZone === 'mode'
-                    ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/75'
-                    : 'border-white/30 bg-white/15 text-white'
-                  : 'border-transparent text-white/65 hover:text-white'
-              }`}
-            >
-              <BearMarkerSvg className="h-5 w-5" />
-              <BunnyMarkerSvg className="h-5 w-5" />
-              <span>2P Co-op</span>
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={() => {
-                selectedModeRef.current = 'solo';
-                startZoneRef.current = 'mode';
-                setSelectedMode('solo');
-                setStartZone('mode');
-                persistPreferences(selectedSizeRef.current, 'solo');
-              }}
-              className={`flex min-h-[42px] items-center gap-2 rounded-xl border px-4 text-sm font-semibold transition-colors ${
-                selectedMode === 'solo'
-                  ? startZone === 'mode'
-                    ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/75'
-                    : 'border-white/30 bg-white/15 text-white'
-                  : 'border-transparent text-white/65 hover:text-white'
-              }`}
-            >
-              <BearMarkerSvg className="h-5 w-5" />
-              <span>Solo</span>
-            </button>
-          </div>
-
-          {/* Game Settings Toggles */}
-          <div className="flex w-full max-w-[520px] flex-wrap items-center justify-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={() => {
-                startZoneRef.current = 'settings';
-                startSettingIdxRef.current = 0;
-                setStartZone('settings');
-                setStartSettingIdx(0);
-                toggleBoardBackground();
-              }}
-              className={`flex min-h-[42px] items-center justify-between gap-2.5 rounded-xl border px-4 text-xs font-semibold transition-transform sm:text-sm ${
-                startZone === 'settings' && startSettingIdx === 0
-                  ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
-                  : showBoardBackground
-                  ? 'border-emerald-300/50 bg-emerald-500/15 text-emerald-100'
-                  : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
-              }`}
-            >
-              <span>Board Background</span>
-              <span className={showBoardBackground ? 'text-emerald-200' : 'text-white/55'}>
-                {showBoardBackground ? 'On' : 'Off'}
-              </span>
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={() => {
-                startZoneRef.current = 'settings';
-                startSettingIdxRef.current = 1;
-                setStartZone('settings');
-                setStartSettingIdx(1);
-                toggleTrayPreview();
-              }}
-              className={`flex min-h-[42px] items-center justify-between gap-2.5 rounded-xl border px-4 text-xs font-semibold transition-transform sm:text-sm ${
-                startZone === 'settings' && startSettingIdx === 1
-                  ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
-                  : showTrayPreview
-                  ? 'border-amber-300/55 bg-amber-400/15 text-amber-100'
-                  : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
-              }`}
-            >
-              <span>Tray Preview</span>
-              <span className={showTrayPreview ? 'text-amber-200' : 'text-white/55'}>
-                {showTrayPreview ? 'On' : 'Off'}
-              </span>
-            </button>
-          </div>
-
-          {/* Sticker Shelf Preview */}
-          <div className="w-full max-w-[520px] rounded-2xl border border-white/10 bg-[#121826]/70 px-4 py-3">
-            <p className="mb-2 text-xs text-white/60">Sticker Shelf</p>
-            <StickerShelfPreview unlockedIds={storeState.unlockedStickers} />
-          </div>
-
-          {/* Primary Actions */}
-          <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+          {/* Primary Actions — always visible */}
+          <div className="flex shrink-0 flex-wrap items-center justify-center gap-2.5 border-t border-white/10 pt-2.5 sm:gap-3">
             {startActions.map((act, idx) => {
               const isFocused = startZone === 'actions' && startActionIdx === idx;
               const label =
@@ -1493,7 +1488,7 @@ export const PuzzlePalsOverlay = forwardRef<
                     else if (act === 'new') startNewPuzzle(selectedSize, selectedMode);
                     else exitToArcade();
                   }}
-                  className={`min-h-[48px] whitespace-nowrap rounded-2xl border px-6 text-base font-semibold transition-transform focus:outline-none ${
+                  className={`min-h-[44px] whitespace-nowrap rounded-2xl border px-6 text-sm font-semibold transition-transform focus:outline-none sm:min-h-[46px] sm:text-base ${
                     isFocused
                       ? act === 'continue'
                         ? 'scale-[1.03] border-sky-300 bg-emerald-500/35 text-white ring-2 ring-sky-300/85'
@@ -1515,45 +1510,45 @@ export const PuzzlePalsOverlay = forwardRef<
         </div>
       )}
 
-      {/* ACTIVE PLAY */}
+      {/* ACTIVE PLAY — landscape side-by-side: exact 4:3 board + vertical piece tray */}
       {phase === 'PLAYING' && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5 sm:gap-3">
-          {/* Compact HUD */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 sm:gap-2.5">
+          {/* Compact Single-Row HUD */}
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 pb-1.5 sm:pb-2">
             {/* Turn Markers */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <div
-                className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold sm:text-sm ${
+                className={`flex items-center gap-1.5 rounded-xl border px-2 py-0.5 text-xs font-semibold sm:px-2.5 sm:py-1 sm:text-sm ${
                   currentTurn === 1
                     ? 'border-amber-300/85 bg-amber-400/20 text-amber-100'
                     : 'border-white/10 bg-white/[0.04] text-white/45'
                 }`}
               >
-                <BearMarkerSvg className="h-5 w-5 shrink-0" />
+                <BearMarkerSvg className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
                 <span>Player 1</span>
               </div>
               {mode === 'coop' && (
                 <div
-                  className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold sm:text-sm ${
+                  className={`flex items-center gap-1.5 rounded-xl border px-2 py-0.5 text-xs font-semibold sm:px-2.5 sm:py-1 sm:text-sm ${
                     currentTurn === 2
                       ? 'border-sky-300/85 bg-sky-400/20 text-sky-100'
                       : 'border-white/10 bg-white/[0.04] text-white/45'
                   }`}
                 >
-                  <BunnyMarkerSvg className="h-5 w-5 shrink-0" />
+                  <BunnyMarkerSvg className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
                   <span>Player 2</span>
                 </div>
               )}
             </div>
 
             {/* Held Piece Preview & Progress */}
-            <div className="flex items-center gap-3 text-xs text-white/80 tabular-nums sm:text-sm">
+            <div className="flex items-center gap-2 text-xs text-white/80 tabular-nums sm:gap-3 sm:text-sm">
               {heldPieceIdx !== null && (
                 <div className="flex items-center gap-1.5 rounded-lg border border-amber-300/60 bg-amber-400/15 px-2 py-0.5 text-amber-100">
-                  <div className="h-6 w-8 overflow-hidden rounded-sm border border-white/30">
+                  <div className="aspect-[4/3] h-5 overflow-hidden rounded-sm border border-white/30 sm:h-6">
                     <PuzzleSliceSvg pieceIndex={heldPieceIdx} size={size} />
                   </div>
-                  <span className="text-xs font-medium">In hand</span>
+                  <span className="text-[11px] font-medium sm:text-xs">In hand</span>
                 </div>
               )}
               <span>
@@ -1567,134 +1562,124 @@ export const PuzzlePalsOverlay = forwardRef<
                 type="button"
                 tabIndex={-1}
                 onClick={openPause}
-                className="min-h-[34px] rounded-xl border border-white/18 bg-white/[0.08] px-3 text-xs font-medium text-white/85 hover:bg-white/15"
+                className="min-h-[32px] rounded-xl border border-white/18 bg-white/[0.08] px-3 text-xs font-medium text-white/85 hover:bg-white/15"
               >
                 Pause
               </button>
             </div>
           </div>
 
-          {/* 4:3 Board Area with Faint Scene Guide */}
-          <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center">
-            <div className="relative aspect-[4/3] w-full max-w-[390px] overflow-hidden rounded-2xl border border-white/25 bg-[#121826] sm:max-w-[440px]">
-              {/* Optional faint full-picture guide */}
-              {showBoardBackground && (
-                <svg
-                  viewBox={`0 0 ${PUZZLE_SCENE_W} ${PUZZLE_SCENE_H}`}
-                  className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.17]"
-                  aria-hidden="true"
-                >
-                  <use href="#puzzle-scene" />
-                </svg>
-              )}
-
-              {/* Empty & Placed Slot Grid */}
-              <div
-                className={`relative z-10 grid h-full w-full gap-0.5 p-0.5 ${BOARD_GRID_CLASS[size]}`}
-              >
-                {Array.from({ length: totalPieces }, (_, slotIdx) => {
-                  const isPlaced = placedSet.has(slotIdx);
-                  const isFocused =
-                    focusRegion === 'board' && boardCursor === slotIdx;
-                  const isSnapping = snapSlotIdx === slotIdx;
-                  const isWobbling = wobbleSlotIdx === slotIdx;
-                  const isHinting = hintSlotIdx === slotIdx;
-
-                  return (
-                    <button
-                      key={slotIdx}
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={isPlaced ? `Placed piece ${slotIdx + 1}` : `Empty slot ${slotIdx + 1}`}
-                      onClick={() => {
-                        boardCursorRef.current = slotIdx;
-                        focusRegionRef.current = 'board';
-                        setBoardCursor(slotIdx);
-                        setFocusRegion('board');
-                        if (heldPieceRef.current !== null && !isPlaced) {
-                          attemptPlacement(slotIdx);
-                        }
-                      }}
-                      className={`relative overflow-hidden rounded-[5px] border transition-transform focus:outline-none ${
-                        isPlaced
-                          ? isFocused
-                            ? 'border-white ring-2 ring-white/85'
-                            : 'border-white/10'
-                          : isFocused
-                          ? heldPieceIdx !== null
-                            ? 'z-20 scale-[1.03] border-amber-300 bg-amber-300/20 ring-2 ring-amber-300'
-                            : 'z-20 border-sky-300 bg-sky-300/15 ring-2 ring-sky-300/90'
-                          : isHinting
-                          ? 'z-10 border-emerald-300 bg-emerald-400/25 animate-puzzle-hint'
-                          : 'border-white/15 bg-black/20 hover:bg-white/10'
-                      } ${isSnapping ? 'animate-puzzle-snap' : ''} ${
-                        isWobbling ? 'animate-puzzle-wobble' : ''
-                      }`}
+          {/* Main Horizontal Stage: Exact 4:3 Board (left) + Vertical Piece Tray (right) */}
+          <div className="flex min-h-0 flex-1 flex-row items-stretch gap-2.5 sm:gap-3">
+            {/* Left: Board Stage + Feedback Line */}
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center">
+              <div className="puzzle-board-stage flex min-h-0 min-w-0 w-full flex-1 items-center justify-center">
+                <div className="puzzle-board-frame relative overflow-hidden rounded-2xl border border-white/25 bg-[#121826]">
+                  {/* Optional faint full-picture guide */}
+                  {showBoardBackground && (
+                    <svg
+                      viewBox={`0 0 ${PUZZLE_SCENE_W} ${PUZZLE_SCENE_H}`}
+                      className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.17]"
+                      preserveAspectRatio="xMidYMid meet"
+                      aria-hidden="true"
                     >
-                      {isPlaced ? (
-                        <PuzzleSliceSvg pieceIndex={slotIdx} size={size} />
-                      ) : isFocused && heldPieceIdx !== null ? (
-                        <div className="h-full w-full opacity-80">
-                          <PuzzleSliceSvg pieceIndex={heldPieceIdx} size={size} />
-                        </div>
-                      ) : null}
-                    </button>
-                  );
-                })}
+                      <use href="#puzzle-scene" />
+                    </svg>
+                  )}
+
+                  {/* Empty & Placed Slot Grid */}
+                  <div
+                    className={`relative z-10 grid h-full w-full gap-[2px] p-[2px] ${BOARD_GRID_CLASS[size]}`}
+                  >
+                    {Array.from({ length: totalPieces }, (_, slotIdx) => {
+                      const isPlaced = placedSet.has(slotIdx);
+                      const isFocused =
+                        focusRegion === 'board' && boardCursor === slotIdx;
+                      const isSnapping = snapSlotIdx === slotIdx;
+                      const isWobbling = wobbleSlotIdx === slotIdx;
+                      const isHinting = hintSlotIdx === slotIdx;
+
+                      return (
+                        <button
+                          key={slotIdx}
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={isPlaced ? `Placed piece ${slotIdx + 1}` : `Empty slot ${slotIdx + 1}`}
+                          onClick={() => {
+                            boardCursorRef.current = slotIdx;
+                            focusRegionRef.current = 'board';
+                            setBoardCursor(slotIdx);
+                            setFocusRegion('board');
+                            if (heldPieceRef.current !== null && !isPlaced) {
+                              attemptPlacement(slotIdx);
+                            }
+                          }}
+                          className={`relative overflow-hidden rounded-[4px] border transition-transform focus:outline-none ${
+                            isPlaced
+                              ? isFocused
+                                ? 'border-white ring-2 ring-white/85'
+                                : 'border-white/10'
+                              : isFocused
+                              ? heldPieceIdx !== null
+                                ? 'z-20 scale-[1.03] border-amber-300 bg-amber-300/20 ring-2 ring-amber-300'
+                                : 'z-20 border-sky-300 bg-sky-300/15 ring-2 ring-sky-300/90'
+                              : isHinting
+                              ? 'z-10 border-emerald-300 bg-emerald-400/25 animate-puzzle-hint'
+                              : 'border-white/15 bg-black/20 hover:bg-white/10'
+                          } ${isSnapping ? 'animate-puzzle-snap' : ''} ${
+                            isWobbling ? 'animate-puzzle-wobble' : ''
+                          }`}
+                        >
+                          {isPlaced ? (
+                            <PuzzleSliceSvg pieceIndex={slotIdx} size={size} />
+                          ) : isFocused && heldPieceIdx !== null ? (
+                            <div className="h-full w-full opacity-80">
+                              <PuzzleSliceSvg pieceIndex={heldPieceIdx} size={size} />
+                            </div>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Quiet Transient Feedback Line */}
+              <div className="mt-1 flex h-5 shrink-0 items-center justify-center text-xs font-medium text-amber-200 sm:text-sm">
+                {feedbackMsg ||
+                  (heldPieceIdx !== null
+                    ? 'Pick a slot on the board · Back returns piece'
+                    : wrongStreak >= HINT_WRONG_THRESHOLD
+                    ? 'Tip: watch for the glowing slot!'
+                    : activeTemplateName)}
               </div>
             </div>
 
-            {/* Quiet Transient Feedback Line */}
-            <div className="mt-1.5 flex h-5 items-center justify-center text-xs font-medium text-amber-200 sm:text-sm">
-              {feedbackMsg ||
-                (heldPieceIdx !== null
-                  ? 'Pick a slot on the board · Back returns piece'
-                  : wrongStreak >= HINT_WRONG_THRESHOLD
-                  ? 'Tip: watch for the glowing slot!'
-                  : activeTemplateName)}
-            </div>
-          </div>
-
-          {/* Paged Compact Piece Tray */}
-          <div className="shrink-0 rounded-2xl border border-white/12 bg-[#121826]/90 px-3 py-2.5">
-            <div className="mb-2 flex items-center justify-between gap-2 text-xs text-white/70">
-              <span>
-                Piece Tray · <strong className="text-white tabular-nums">{trayOrder.length}</strong> left
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  disabled={safeTrayPage <= 0}
-                  onClick={() => changeTrayPage(-1)}
-                  className="min-h-[28px] rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-xs font-medium text-white/85 disabled:opacity-35"
-                >
-                  Prev
-                </button>
-                <span className="min-w-[74px] text-center tabular-nums">
-                  Page {safeTrayPage + 1} / {totalPages}
+            {/* Right: Vertical Piece Tray (2 cols; Preview ON = top picture + 4 pieces, OFF = 8 pieces) */}
+            <div className="flex w-[212px] shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border border-white/12 bg-[#121826]/90 p-2 lg:w-[252px] lg:p-2.5">
+              {/* Tray Header */}
+              <div className="flex shrink-0 items-center justify-between gap-1 text-xs text-white/70">
+                <span className="truncate">
+                  Tray ·{' '}
+                  <strong className="text-white tabular-nums">
+                    {trayOrder.length}
+                  </strong>{' '}
+                  left
                 </span>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  disabled={safeTrayPage >= totalPages - 1}
-                  onClick={() => changeTrayPage(1)}
-                  className="min-h-[28px] rounded-lg border border-white/15 bg-white/[0.06] px-2.5 text-xs font-medium text-white/85 disabled:opacity-35"
-                >
-                  Next
-                </button>
+                <span className="shrink-0 text-[11px] tabular-nums text-white/60">
+                  {safeTrayPage + 1}/{totalPages}
+                </span>
               </div>
-            </div>
 
-            <div className={`grid grid-rows-2 gap-2 ${TRAY_GRID_CLASS[trayCols]}`}>
+              {/* Optional Full-Picture Reference Preview (non-focusable, skipped by D-pad) */}
               {showTrayPreview && (
                 <div
                   aria-label={`Complete ${activeTemplateName} reference preview`}
-                  className="col-span-2 row-span-2 overflow-hidden rounded-xl border border-white/25 bg-[#0A0D13]"
+                  className="shrink-0 overflow-hidden rounded-xl border border-white/25 bg-[#0A0D13]"
                 >
                   <svg
                     viewBox={`0 0 ${PUZZLE_SCENE_W} ${PUZZLE_SCENE_H}`}
-                    className="block h-full w-full"
+                    className="block aspect-[4/3] w-full"
                     preserveAspectRatio="xMidYMid meet"
                     aria-hidden="true"
                   >
@@ -1702,35 +1687,63 @@ export const PuzzlePalsOverlay = forwardRef<
                   </svg>
                 </div>
               )}
-              {pageItems.map((pieceIdx, localIdx) => {
-                const isFocused =
-                  focusRegion === 'tray' && trayCursor === localIdx;
-                const isHeld = heldPieceIdx === pieceIdx;
-                return (
-                  <button
-                    key={pieceIdx}
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={`Puzzle piece ${pieceIdx + 1}`}
-                    onClick={() => {
-                      trayCursorRef.current = localIdx;
-                      focusRegionRef.current = 'tray';
-                      setTrayCursor(localIdx);
-                      setFocusRegion('tray');
-                      pickUpOrSwapTrayPiece(pieceIdx);
-                    }}
-                    className={`aspect-[4/3] overflow-hidden rounded-lg border transition-transform focus:outline-none ${
-                      isHeld
-                        ? 'scale-[0.94] border-amber-300 opacity-50 ring-2 ring-amber-300/70'
-                        : isFocused
-                        ? 'z-10 scale-[1.06] border-white ring-2 ring-sky-300'
-                        : 'border-white/25 hover:border-white/60'
-                    }`}
-                  >
-                    <PuzzleSliceSvg pieceIndex={pieceIdx} size={size} />
-                  </button>
-                );
-              })}
+
+              {/* Vertical 2-Column Piece Grid */}
+              <div className="flex min-h-0 flex-1 flex-col justify-center">
+                <div className="grid grid-cols-2 gap-1.5 lg:gap-2">
+                  {pageItems.map((pieceIdx, localIdx) => {
+                    const isFocused =
+                      focusRegion === 'tray' && trayCursor === localIdx;
+                    const isHeld = heldPieceIdx === pieceIdx;
+                    return (
+                      <button
+                        key={pieceIdx}
+                        type="button"
+                        tabIndex={-1}
+                        aria-label={`Puzzle piece ${pieceIdx + 1}`}
+                        onClick={() => {
+                          trayCursorRef.current = localIdx;
+                          focusRegionRef.current = 'tray';
+                          setTrayCursor(localIdx);
+                          setFocusRegion('tray');
+                          pickUpOrSwapTrayPiece(pieceIdx);
+                        }}
+                        className={`aspect-[4/3] w-full overflow-hidden rounded-lg border transition-transform focus:outline-none ${
+                          isHeld
+                            ? 'scale-[0.94] border-amber-300 opacity-50 ring-2 ring-amber-300/70'
+                            : isFocused
+                            ? 'z-10 scale-[1.06] border-white ring-2 ring-sky-300'
+                            : 'border-white/25 hover:border-white/60'
+                        }`}
+                      >
+                        <PuzzleSliceSvg pieceIndex={pieceIdx} size={size} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Compact Bottom Page Controls */}
+              <div className="grid shrink-0 grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={safeTrayPage <= 0}
+                  onClick={() => changeTrayPage(-1)}
+                  className="min-h-[28px] rounded-lg border border-white/15 bg-white/[0.06] px-2 text-xs font-medium text-white/85 disabled:opacity-35"
+                >
+                  Up / Prev
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={safeTrayPage >= totalPages - 1}
+                  onClick={() => changeTrayPage(1)}
+                  className="min-h-[28px] rounded-lg border border-white/15 bg-white/[0.06] px-2 text-xs font-medium text-white/85 disabled:opacity-35"
+                >
+                  Down / Next
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1738,7 +1751,7 @@ export const PuzzlePalsOverlay = forwardRef<
 
       {/* COMPLETE CELEBRATION */}
       {phase === 'COMPLETE' && (
-        <div className="relative flex flex-col items-center gap-4 py-2 text-center sm:py-3">
+        <div className="relative flex flex-col items-center gap-3 py-1 text-center sm:gap-3.5 sm:py-2">
           {/* Brief compositor-only CSS star burst */}
           {showCelebrationBurst && (
             <div
@@ -1768,11 +1781,12 @@ export const PuzzlePalsOverlay = forwardRef<
             {mode === 'coop' && <BunnyMarkerSvg className="h-9 w-9" />}
           </div>
 
-          {/* Completed Crisp Artwork */}
-          <div className="aspect-[4/3] w-full max-w-[420px] overflow-hidden rounded-2xl border border-amber-300/60 bg-[#121826]">
+          {/* Completed Crisp Artwork — bounded height so action buttons never clip */}
+          <div className="aspect-[4/3] max-h-[240px] w-auto max-w-full overflow-hidden rounded-2xl border border-amber-300/60 bg-[#121826] sm:max-h-[300px]">
             <svg
               viewBox={`0 0 ${PUZZLE_SCENE_W} ${PUZZLE_SCENE_H}`}
               className="block h-full w-full"
+              preserveAspectRatio="xMidYMid meet"
               aria-label={`Completed ${activeTemplateName} puzzle`}
             >
               <use href="#puzzle-scene" />
@@ -1845,7 +1859,7 @@ export const PuzzlePalsOverlay = forwardRef<
             e.stopPropagation();
           }}
         >
-          <div className="flex w-full max-w-[360px] flex-col items-center gap-3 rounded-3xl border border-white/20 bg-[#0A0D13]/98 px-6 py-5 text-center text-white shadow-2xl">
+          <div className="flex max-h-full w-full max-w-[360px] flex-col items-center gap-2.5 overflow-y-auto rounded-3xl border border-white/20 bg-[#0A0D13]/98 px-5 py-4 text-center text-white shadow-2xl">
             <div>
               <h3 className="font-display text-2xl font-semibold tracking-tight text-white sm:text-3xl">
                 Paused

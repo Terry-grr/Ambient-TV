@@ -42,6 +42,25 @@ export interface BonusCoin {
   collected: boolean;
 }
 
+export type BreakableWallHits = 0 | 1 | 2;
+
+export interface BreakableWall {
+  x: number;
+  y: number;
+  hits: BreakableWallHits;
+}
+
+export interface BrokenWallRecord {
+  x: number;
+  y: number;
+  wasBreakable?: boolean;
+}
+
+export interface MazePickaxe {
+  pos: GridPoint;
+  collected: boolean;
+}
+
 export type AvatarCharacter = 'knight' | 'princess' | 'wizard';
 export type AvatarColor = 'red' | 'pink' | 'blue' | 'purple' | 'green';
 
@@ -95,6 +114,11 @@ export interface TreasureHuntSaveState {
   doors?: LockedDoor[];
   keys?: MazeKey[];
   heldKeys?: KeyColor[];
+  breakableWalls?: BreakableWall[];
+  brokenWalls?: BrokenWallRecord[];
+  vaultWalls?: GridPoint[];
+  pickaxe?: MazePickaxe | null;
+  hasPickaxe?: boolean;
   updatedAt: number;
 }
 
@@ -176,6 +200,10 @@ function pickSideDoor(side: MazeSide, size: number): { door: GridPoint; inner: G
 
 function inBounds(x: number, y: number, size: number): boolean {
   return x >= 0 && y >= 0 && x < size && y < size;
+}
+
+export function isOuterMazeWall(x: number, y: number, size: number): boolean {
+  return x <= 0 || y <= 0 || x >= size - 1 || y >= size - 1;
 }
 
 function countOpenNeighbors(grid: number[][], x: number, y: number): number {
@@ -902,6 +930,80 @@ function attemptGenerateLevel(
     }
   }
 
+  // Collect protected interior walls bordering the locked vault so Pickaxe cannot bypass doors
+  const vaultWalls: GridPoint[] = [];
+  const vaultWallKeys = new Set<string>();
+  if (vaultReserved.length > 0) {
+    for (const vp of vaultReserved) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const wx = vp.x + dx;
+          const wy = vp.y + dy;
+          if (isOuterMazeWall(wx, wy, size)) continue;
+          if (grid[wy][wx] !== 0) continue;
+          const wk = pointKey(wx, wy);
+          if (!vaultWallKeys.has(wk)) {
+            vaultWallKeys.add(wk);
+            vaultWalls.push({ x: wx, y: wy });
+          }
+        }
+      }
+    }
+  }
+
+  // Place Pickaxe pickup (Level 10+) strictly on a reachable main-maze tile outside the vault
+  let pickaxe: MazePickaxe | null = null;
+  if (safeLevel >= 10) {
+    const pickaxeCandidates: { pt: GridPoint; dist: number }[] = [];
+    for (const [k, d] of reachableMainDist.entries()) {
+      if (occupied.has(k) || d < 3) continue;
+      const [px, py] = k.split(',').map(Number);
+      if (isOuterMazeWall(px, py, size)) continue;
+      pickaxeCandidates.push({ pt: { x: px, y: py }, dist: d });
+    }
+    if (pickaxeCandidates.length > 0) {
+      const midSorted = pickaxeCandidates.sort(
+        (a, b) => Math.abs(a.dist - size * 0.45) - Math.abs(b.dist - size * 0.45)
+      );
+      const pickPool = midSorted.slice(0, Math.min(midSorted.length, 8));
+      const picked = pickPool[Math.floor(Math.random() * pickPool.length)].pt;
+      pickaxe = { pos: picked, collected: false };
+      occupied.add(pointKey(picked.x, picked.y));
+    }
+  }
+
+  // Place scattered grey breakable walls (Level 7+) as 1-tile interior shortcut bridges
+  const breakableWalls: BreakableWall[] = [];
+  if (safeLevel >= 7) {
+    const targetBreakable =
+      safeLevel >= 21 ? 10 : safeLevel >= 11 ? 8 : 5;
+    const bridgeCandidates: GridPoint[] = [];
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        if (grid[y][x] !== 0) continue;
+        const k = pointKey(x, y);
+        if (vaultWallKeys.has(k) || occupied.has(k)) continue;
+        const horizontalBridge =
+          grid[y][x - 1] === 1 &&
+          grid[y][x + 1] === 1 &&
+          grid[y - 1][x] === 0 &&
+          grid[y + 1][x] === 0;
+        const verticalBridge =
+          grid[y - 1][x] === 1 &&
+          grid[y + 1][x] === 1 &&
+          grid[y][x - 1] === 0 &&
+          grid[y][x + 1] === 0;
+        if (horizontalBridge || verticalBridge) {
+          bridgeCandidates.push({ x, y });
+        }
+      }
+    }
+    for (const pt of shuffle(bridgeCandidates).slice(0, targetBreakable)) {
+      breakableWalls.push({ x: pt.x, y: pt.y, hits: 0 });
+    }
+  }
+
   // Place Bonus Coins tucked inside remaining dead ends (Levels 3+)
   const bonusCoins: BonusCoin[] = [];
   if (needBonusCoins) {
@@ -947,6 +1049,11 @@ function attemptGenerateLevel(
     doors,
     keys,
     heldKeys: [],
+    breakableWalls,
+    brokenWalls: [],
+    vaultWalls,
+    pickaxe,
+    hasPickaxe: false,
     updatedAt: Date.now(),
   };
 
@@ -1016,6 +1123,33 @@ function buildGuaranteedFallbackLevel(
     }
   }
 
+  const vaultWalls: GridPoint[] = [];
+  if (safeLevel >= 11) {
+    vaultWalls.push({ x: vx, y: vy - 1 }, { x: vx - 1, y: vy - 1 });
+    if (safeLevel >= 21) {
+      vaultWalls.push({ x: vx - 2, y: vy - 1 });
+    }
+  }
+
+  const breakableWalls: BreakableWall[] = [];
+  if (safeLevel >= 7) {
+    for (let y = 2; y < size - 2; y += 2) {
+      const bx = 3;
+      if (
+        !isOuterMazeWall(bx, y, size) &&
+        grid[y][bx] === 0 &&
+        !vaultWalls.some((vw) => vw.x === bx && vw.y === y)
+      ) {
+        breakableWalls.push({ x: bx, y, hits: 0 });
+      }
+    }
+  }
+
+  const pickaxe: MazePickaxe | null =
+    safeLevel >= 10 && grid[1][2] === 1
+      ? { pos: { x: 2, y: 1 }, collected: false }
+      : null;
+
   const playerPos = { x: entrance.door.x, y: entrance.door.y };
   return {
     level: safeLevel,
@@ -1037,6 +1171,11 @@ function buildGuaranteedFallbackLevel(
     doors,
     keys,
     heldKeys: [],
+    breakableWalls,
+    brokenWalls: [],
+    vaultWalls,
+    pickaxe,
+    hasPickaxe: false,
     updatedAt: Date.now(),
   };
 }
@@ -1244,6 +1383,60 @@ function parseTreasureHuntSaveObject(parsed: unknown): TreasureHuntSaveState | n
       }
     }
 
+    const breakableWalls: BreakableWall[] = [];
+    if (Array.isArray(obj.breakableWalls)) {
+      for (const bw of obj.breakableWalls) {
+        if (!bw || typeof bw !== 'object') continue;
+        const rec = bw as Record<string, unknown>;
+        if (
+          isValidPoint(rec, size) &&
+          !isOuterMazeWall(rec.x, rec.y, size)
+        ) {
+          const rawHits = typeof rec.hits === 'number' ? Math.floor(rec.hits) : 0;
+          const hits: BreakableWallHits = rawHits >= 2 ? 2 : rawHits === 1 ? 1 : 0;
+          breakableWalls.push({ x: rec.x, y: rec.y, hits });
+        }
+      }
+    }
+
+    const brokenWalls: BrokenWallRecord[] = [];
+    if (Array.isArray(obj.brokenWalls)) {
+      for (const bw of obj.brokenWalls) {
+        if (!bw || typeof bw !== 'object') continue;
+        const rec = bw as Record<string, unknown>;
+        if (
+          isValidPoint(rec, size) &&
+          !isOuterMazeWall(rec.x, rec.y, size)
+        ) {
+          brokenWalls.push({
+            x: rec.x,
+            y: rec.y,
+            ...(rec.wasBreakable ? { wasBreakable: true } : {}),
+          });
+        }
+      }
+    }
+
+    const vaultWalls: GridPoint[] = [];
+    if (Array.isArray(obj.vaultWalls)) {
+      for (const vw of obj.vaultWalls) {
+        if (isValidPoint(vw, size) && !isOuterMazeWall(vw.x, vw.y, size)) {
+          vaultWalls.push({ x: vw.x, y: vw.y });
+        }
+      }
+    }
+
+    let pickaxe: MazePickaxe | null = null;
+    if (obj.pickaxe && typeof obj.pickaxe === 'object' && !Array.isArray(obj.pickaxe)) {
+      const rec = obj.pickaxe as Record<string, unknown>;
+      if (isValidPoint(rec.pos, size)) {
+        pickaxe = {
+          pos: { x: rec.pos.x, y: rec.pos.y },
+          collected: Boolean(rec.collected),
+        };
+      }
+    }
+
     const rawCam = obj.camera as Record<string, unknown> | undefined;
     const camera =
       rawCam && typeof rawCam.x === 'number' && typeof rawCam.y === 'number'
@@ -1278,6 +1471,11 @@ function parseTreasureHuntSaveObject(parsed: unknown): TreasureHuntSaveState | n
       doors,
       keys,
       heldKeys,
+      breakableWalls,
+      brokenWalls,
+      vaultWalls,
+      pickaxe,
+      hasPickaxe: Boolean(obj.hasPickaxe),
       ...(typeof obj.playerName === 'string' && obj.playerName.trim().length > 0
         ? { playerName: obj.playerName.trim().slice(0, 16) }
         : {}),

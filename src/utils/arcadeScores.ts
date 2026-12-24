@@ -199,8 +199,9 @@ export const NUMBER_HOP_DEFAULT_PLAYER = 'Pond';
 function normalizeNumberHopSavedRun(raw: unknown): NumberHopSavedRun | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
-  const level = Math.max(1, Math.min(6, sanitizeScoreInt(obj.level) || 1));
-  const correctInLevel = Math.max(0, Math.min(4, sanitizeScoreInt(obj.correctInLevel)));
+  const level = Math.max(1, sanitizeScoreInt(obj.level) || 1);
+  const maxInLevel = level <= 6 ? 4 : 6;
+  const correctInLevel = Math.max(0, Math.min(maxInLevel, sanitizeScoreInt(obj.correctInLevel)));
   const runStars = sanitizeScoreInt(obj.runStars);
   const streak = sanitizeScoreInt(obj.streak);
   return { level, correctInLevel, runStars, streak };
@@ -211,7 +212,7 @@ function normalizeNumberHopProfile(raw: unknown): NumberHopProfile {
     return { bestLevel: 1, totalStars: 0, unlockedStickers: [] };
   }
   const obj = raw as Record<string, unknown>;
-  const bestLevel = Math.max(1, Math.min(6, sanitizeScoreInt(obj.bestLevel) || 1));
+  const bestLevel = Math.max(1, sanitizeScoreInt(obj.bestLevel) || 1);
   const totalStars = sanitizeScoreInt(obj.totalStars);
   const rawStickers = Array.isArray(obj.unlockedStickers) ? obj.unlockedStickers : [];
   const seen = new Set<string>();

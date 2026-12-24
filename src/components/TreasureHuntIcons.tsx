@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AvatarColor,
+  BreakableWallHits,
   DEFAULT_PLAYER_AVATAR,
   KeyColor,
   PlayerAvatar,
@@ -817,3 +818,91 @@ export const TreasureSvgIcon: React.FC<IconProps & { kind: TreasureKind }> = ({
       );
   }
 };
+
+export const BreakableWallIcon: React.FC<IconProps & { hits: BreakableWallHits }> = ({
+  className = 'h-full w-full',
+  hits,
+}) => (
+  <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
+    {/* Neutral grey stone block base */}
+    <rect x="1" y="1" width="30" height="30" rx="4" fill="#64748B" stroke="#94A3B8" strokeWidth="1.4" />
+    {/* Subtle bevel shading */}
+    <path d="M3 28V3h25" fill="none" stroke="#CBD5E1" strokeOpacity="0.4" strokeWidth="1.6" />
+    <path d="M29 4v25H4" fill="none" stroke="#334155" strokeOpacity="0.7" strokeWidth="1.8" />
+    {/* Subtle masonry mortar lines */}
+    <line x1="2" y1="16" x2="30" y2="16" stroke="#475569" strokeWidth="1.2" />
+    <line x1="16" y1="2" x2="16" y2="16" stroke="#475569" strokeWidth="1.2" />
+    <line x1="10" y1="16" x2="10" y2="30" stroke="#475569" strokeWidth="1.2" />
+    <line x1="23" y1="16" x2="23" y2="30" stroke="#475569" strokeWidth="1.2" />
+
+    {/* Hit 1: first fracture lines radiating from center */}
+    {hits >= 1 && (
+      <g stroke="#0F172A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none">
+        <polyline points="16,15 13,10 15,5" />
+        <polyline points="16,15 21,13 25,16" />
+        <polyline points="16,15 14,21 11,26" />
+      </g>
+    )}
+
+    {/* Hit 2: heavy branching cracks, center cavity, and chipped corners */}
+    {hits >= 2 && (
+      <g strokeLinecap="round" strokeLinejoin="round">
+        <g stroke="#0F172A" strokeWidth="2.4" fill="none">
+          <polyline points="13,10 8,7 4,9" />
+          <polyline points="21,13 23,7 27,5" />
+          <polyline points="16,16 21,21 26,25" />
+          <polyline points="14,21 8,21 4,19" />
+        </g>
+        <polygon points="13,13 18,12 20,16 17,19 13,18" fill="#1E293B" />
+        {/* Light rim highlighting deep cracks */}
+        <path d="M13,13 L18,12 L20,16" fill="none" stroke="#CBD5E1" strokeOpacity="0.45" strokeWidth="0.9" />
+        {/* Chipped corner notches */}
+        <polygon points="1,1 7,1 1,7" fill="#0E131D" />
+        <polygon points="31,31 25,31 31,25" fill="#0E131D" />
+      </g>
+    )}
+  </svg>
+);
+
+export const PickaxeIcon: React.FC<IconProps> = ({ className = 'h-7 w-7' }) => (
+  <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
+    {/* Wooden handle */}
+    <path
+      d="M8.5 25.5 L20.5 11.5"
+      stroke="#0F172A"
+      strokeWidth="6.2"
+      strokeLinecap="round"
+    />
+    <path
+      d="M8.5 25.5 L20.5 11.5"
+      stroke="#B45309"
+      strokeWidth="3.4"
+      strokeLinecap="round"
+    />
+    <path
+      d="M9 24.8 L19.5 12.6"
+      stroke="#D97706"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+    />
+    {/* Forged steel pick head */}
+    <path
+      d="M11 8.5 Q20 4.5 27.5 14 L24.5 15.8 Q19.5 9.8 13.5 11.5 Z"
+      fill="#CBD5E1"
+      stroke="#0F172A"
+      strokeWidth="2"
+      strokeLinejoin="round"
+    />
+    {/* Steel edge highlight */}
+    <path
+      d="M13.5 9.2 Q20 6.5 25.5 12.8"
+      fill="none"
+      stroke="#F8FAFC"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+    />
+    {/* Collar mount */}
+    <circle cx="19.6" cy="12" r="2.7" fill="#FBBF24" stroke="#0F172A" strokeWidth="1.6" />
+  </svg>
+);
+

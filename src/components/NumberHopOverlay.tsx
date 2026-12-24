@@ -24,8 +24,20 @@ const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
 
 export type NumberHopDirection = 'up' | 'down' | 'left' | 'right';
 type GamePhase = 'READY' | 'PLAYING';
-type Operator = '+' | '−';
-type StickerId = 'frog' | 'star' | 'rainbow' | 'turtle' | 'butterfly' | 'trophy';
+type Operator = '+' | '−' | '×' | '÷';
+type StickerId =
+  | 'frog'
+  | 'star'
+  | 'rainbow'
+  | 'turtle'
+  | 'butterfly'
+  | 'trophy'
+  | 'compass'
+  | 'rocket'
+  | 'spark'
+  | 'owl'
+  | 'gem'
+  | 'crown';
 type FeedbackKind = 'idle' | 'correct' | 'wrong' | 'levelup';
 
 export interface NumberHopHandle {
@@ -54,8 +66,9 @@ interface StickerDef {
   unlockLevel: number;
 }
 
-const MAX_LEVEL = 6;
-const CORRECT_PER_LEVEL = 5;
+function getRequiredCorrectForLevel(level: number): number {
+  return level <= 6 ? 5 : 7;
+}
 
 const STICKERS: readonly StickerDef[] = [
   { id: 'frog', label: 'Frog', unlockLevel: 1 },
@@ -64,7 +77,47 @@ const STICKERS: readonly StickerDef[] = [
   { id: 'turtle', label: 'Turtle', unlockLevel: 4 },
   { id: 'butterfly', label: 'Butterfly', unlockLevel: 5 },
   { id: 'trophy', label: 'Trophy', unlockLevel: 6 },
+  { id: 'compass', label: 'Compass', unlockLevel: 7 },
+  { id: 'rocket', label: 'Rocket', unlockLevel: 9 },
+  { id: 'spark', label: 'Times', unlockLevel: 10 },
+  { id: 'owl', label: 'Owl', unlockLevel: 12 },
+  { id: 'gem', label: 'Divide', unlockLevel: 14 },
+  { id: 'crown', label: 'Crown', unlockLevel: 18 },
 ];
+
+function getLevelPresets(bestLevel: number): { level: number; label: string }[] {
+  const presets: { level: number; label: string }[] = [
+    { level: 1, label: 'Lv 1' },
+    { level: 5, label: 'Lv 5' },
+    { level: 10, label: 'Lv 10 ×' },
+    { level: 14, label: 'Lv 14 ÷' },
+  ];
+  if (bestLevel > 1 && !presets.some((p) => p.level === bestLevel)) {
+    presets.push({ level: bestLevel, label: `Best Lv ${bestLevel}` });
+  }
+  return presets;
+}
+
+function getLevelModeLabel(level: number): string {
+  if (level <= 1) return '+ to 5';
+  if (level === 2) return '+ to 10';
+  if (level === 3) return '− to 10';
+  if (level === 4) return '± to 10';
+  if (level === 5) return '+ to 20';
+  if (level === 6) return '± to 20';
+  if (level === 7) return '+ to 40';
+  if (level === 8) return '− to 50';
+  if (level === 9) return '± to 60';
+  if (level === 10) return '× Small';
+  if (level === 11) return '× Tables';
+  if (level === 12) return '+ − × Mix';
+  if (level === 13) return '× Bigger';
+  if (level === 14) return '÷ Basic';
+  if (level === 15) return '÷ Tables';
+  if (level === 16) return '× ÷ Mix';
+  if (level === 17) return 'All 4 Ops';
+  return 'Endless Mix';
+}
 
 // Calm 60-30-10 pond surface shifts per level (compositor-friendly flat solid colors, zero blur/gradients)
 const LEVEL_THEMES: readonly {
@@ -398,6 +451,73 @@ const NumberHopStickerSvg: React.FC<{
           <rect x="13" y="31" width="14" height="3.5" rx="1.5" fill="#F6C851" />
         </svg>
       );
+    case 'compass':
+      return (
+        <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+          <circle cx="20" cy="20" r="14" fill="#1E3A5F" stroke="#7DD3FC" strokeWidth="2.4" />
+          <polygon points="20,9 24,20 20,18 16,20" fill="#F87171" />
+          <polygon points="20,31 24,20 20,22 16,20" fill="#F8FAFC" />
+          <circle cx="20" cy="20" r="2.2" fill="#F6C851" />
+        </svg>
+      );
+    case 'rocket':
+      return (
+        <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+          <polygon points="16,27 20,35 24,27" fill="#FB923C" />
+          <polygon points="13,20 7,28 13,26" fill="#F87171" />
+          <polygon points="27,20 33,28 27,26" fill="#F87171" />
+          <path d="M20,5 C26,12 26,21 25,27 L15,27 C14,21 14,12 20,5 Z" fill="#F8FAFC" />
+          <path d="M20,5 C23,9 24.5,12 25,14 L15,14 C15.5,12 17,9 20,5 Z" fill="#F87171" />
+          <circle cx="20" cy="19.5" r="3.4" fill="#38BDF8" />
+        </svg>
+      );
+    case 'spark':
+      return (
+        <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+          <circle cx="20" cy="20" r="14" fill="#312E81" stroke="#A5B4FC" strokeWidth="2.2" />
+          <path
+            d="M13 13 L27 27 M27 13 L13 27"
+            stroke="#F6C851"
+            strokeWidth="4.2"
+            strokeLinecap="round"
+          />
+          <circle cx="20" cy="20" r="2.2" fill="#FFFDF7" />
+        </svg>
+      );
+    case 'owl':
+      return (
+        <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+          <polygon points="11,13 13,6 18,12" fill="#8B5E3C" />
+          <polygon points="29,13 27,6 22,12" fill="#8B5E3C" />
+          <ellipse cx="20" cy="22" rx="12" ry="13" fill="#A47148" />
+          <ellipse cx="20" cy="26" rx="7" ry="6.5" fill="#E6CCB2" />
+          <circle cx="15" cy="17.5" r="4.2" fill="#F8FAFC" />
+          <circle cx="25" cy="17.5" r="4.2" fill="#F8FAFC" />
+          <circle cx="15" cy="17.5" r="2" fill="#0F172A" />
+          <circle cx="25" cy="17.5" r="2" fill="#0F172A" />
+          <polygon points="18,21 22,21 20,25" fill="#F6C851" />
+        </svg>
+      );
+    case 'gem':
+      return (
+        <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+          <polygon points="11,9 29,9 35,17 20,34 5,17" fill="#38BDF8" stroke="#BAE6FD" strokeWidth="1.8" strokeLinejoin="round" />
+          <polygon points="11,9 20,17 29,9" fill="#7DD3FC" />
+          <polygon points="20,17 35,17 20,34" fill="#0284C7" />
+          <circle cx="20" cy="21" r="1.8" fill="#F8FAFC" />
+          <line x1="14" y1="21" x2="26" y2="21" stroke="#F8FAFC" strokeWidth="2.4" strokeLinecap="round" />
+        </svg>
+      );
+    case 'crown':
+      return (
+        <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+          <polygon points="6,29 8,11 15,19 20,8 25,19 32,11 34,29" fill="#F6C851" stroke="#FFF0B8" strokeWidth="1.6" strokeLinejoin="round" />
+          <rect x="6" y="27" width="28" height="5" rx="2" fill="#E3AE34" />
+          <circle cx="20" cy="22.5" r="2.4" fill="#FB7185" />
+          <circle cx="12.5" cy="23.5" r="1.8" fill="#38BDF8" />
+          <circle cx="27.5" cy="23.5" r="1.8" fill="#4ADE80" />
+        </svg>
+      );
   }
 };
 
@@ -406,77 +526,253 @@ function randInt(min: number, max: number): number {
 }
 
 function generateEquation(level: number, prevKey: string): Equation {
-  for (let attempt = 0; attempt < 20; attempt++) {
+  const safeLv = Math.max(1, Math.floor(level));
+
+  for (let attempt = 0; attempt < 25; attempt++) {
     let a = 1;
     let b = 1;
     let op: Operator = '+';
+    let answer = 2;
+    let maxRange = 5;
 
-    if (level <= 1) {
+    if (safeLv === 1) {
       // Addition within 5
       op = '+';
       a = randInt(1, 4);
       b = randInt(1, 5 - a);
-    } else if (level === 2) {
+      answer = a + b;
+      maxRange = 5;
+    } else if (safeLv === 2) {
       // Addition within 10
       op = '+';
       a = randInt(1, 8);
       b = randInt(1, Math.min(9, 10 - a));
-    } else if (level === 3) {
+      answer = a + b;
+      maxRange = 10;
+    } else if (safeLv === 3) {
       // Subtraction within 10
       op = '−';
       a = randInt(2, 10);
       b = randInt(1, a - 1);
-    } else if (level === 4) {
+      answer = a - b;
+      maxRange = 10;
+    } else if (safeLv === 4) {
       // Mixed +/- within 10
       if (Math.random() < 0.5) {
         op = '+';
         a = randInt(1, 8);
         b = randInt(1, 10 - a);
+        answer = a + b;
       } else {
         op = '−';
         a = randInt(2, 10);
         b = randInt(1, a - 1);
+        answer = a - b;
       }
-    } else if (level === 5) {
+      maxRange = 10;
+    } else if (safeLv === 5) {
       // Addition within 20
       op = '+';
       a = randInt(2, 14);
       b = randInt(2, Math.min(12, 20 - a));
-    } else {
-      // Level 6 (and endless): Mixed +/- within 20
+      answer = a + b;
+      maxRange = 20;
+    } else if (safeLv === 6) {
+      // Mixed +/- within 20
       if (Math.random() < 0.5) {
         op = '+';
         a = randInt(3, 15);
         b = randInt(2, 20 - a);
+        answer = a + b;
       } else {
         op = '−';
         a = randInt(5, 20);
         b = randInt(1, Math.min(12, a - 1));
+        answer = a - b;
+      }
+      maxRange = 20;
+    } else if (safeLv === 7) {
+      // Addition up to 40
+      op = '+';
+      a = randInt(6, 26);
+      b = randInt(5, Math.min(20, 40 - a));
+      answer = a + b;
+      maxRange = 40;
+    } else if (safeLv === 8) {
+      // Subtraction up to 50
+      op = '−';
+      a = randInt(16, 50);
+      b = randInt(4, Math.min(26, a - 2));
+      answer = a - b;
+      maxRange = 50;
+    } else if (safeLv === 9) {
+      // Mixed +/- up to 60
+      if (Math.random() < 0.5) {
+        op = '+';
+        a = randInt(8, 38);
+        b = randInt(6, Math.min(28, 60 - a));
+        answer = a + b;
+      } else {
+        op = '−';
+        a = randInt(20, 60);
+        b = randInt(6, Math.min(30, a - 3));
+        answer = a - b;
+      }
+      maxRange = 60;
+    } else if (safeLv === 10) {
+      // Basic Multiplication (small tables 2-5, factors 1-6)
+      op = '×';
+      a = randInt(2, 5);
+      b = randInt(1, 6);
+      if (Math.random() < 0.5) [a, b] = [b, a];
+      answer = a * b;
+      maxRange = 30;
+    } else if (safeLv === 11) {
+      // Multiplication (tables 2-6, factors 2-9)
+      op = '×';
+      a = randInt(2, 6);
+      b = randInt(2, 9);
+      if (Math.random() < 0.5) [a, b] = [b, a];
+      answer = a * b;
+      maxRange = 54;
+    } else if (safeLv === 12) {
+      // Mixed +, -, × (add/sub up to 75, × tables 2-6)
+      const roll = Math.random();
+      if (roll < 0.34) {
+        op = '+';
+        a = randInt(12, 46);
+        b = randInt(8, 75 - a);
+        answer = a + b;
+        maxRange = 75;
+      } else if (roll < 0.67) {
+        op = '−';
+        a = randInt(24, 75);
+        b = randInt(8, Math.min(36, a - 4));
+        answer = a - b;
+        maxRange = 75;
+      } else {
+        op = '×';
+        a = randInt(2, 6);
+        b = randInt(2, 9);
+        if (Math.random() < 0.5) [a, b] = [b, a];
+        answer = a * b;
+        maxRange = 54;
+      }
+    } else if (safeLv === 13) {
+      // Bigger Multiplication (tables 2-9, factors 2-10)
+      op = '×';
+      a = randInt(2, 9);
+      b = randInt(2, 10);
+      if (Math.random() < 0.5) [a, b] = [b, a];
+      answer = a * b;
+      maxRange = 90;
+    } else if (safeLv === 14) {
+      // Clean Division (divisor 2-5, quotient 1-8)
+      op = '÷';
+      b = randInt(2, 5);
+      answer = randInt(1, 8);
+      a = b * answer;
+      maxRange = 10;
+    } else if (safeLv === 15) {
+      // Clean Division (divisor 2-9, quotient 2-10)
+      op = '÷';
+      b = randInt(2, 9);
+      answer = randInt(2, 10);
+      a = b * answer;
+      maxRange = 12;
+    } else if (safeLv === 16) {
+      // Mixed × and ÷ (tables 2-10)
+      if (Math.random() < 0.5) {
+        op = '×';
+        a = randInt(2, 10);
+        b = randInt(2, 10);
+        answer = a * b;
+        maxRange = 100;
+      } else {
+        op = '÷';
+        b = randInt(2, 10);
+        answer = randInt(2, 10);
+        a = b * answer;
+        maxRange = 12;
+      }
+    } else {
+      // Level 17+ Endless four-operation climb
+      const tier = Math.max(0, safeLv - 17);
+      const addSubMax = 100 + tier * 25;
+      const mulMaxFactor = Math.min(20, 10 + Math.floor(tier / 2));
+      const divMaxDivisor = Math.min(12, 10 + Math.floor(tier / 3));
+      const divMaxQuotient = Math.min(20, 10 + Math.floor(tier / 2));
+      const roll = Math.random();
+
+      if (roll < 0.25) {
+        op = '+';
+        const minA = Math.max(12, Math.floor(addSubMax * 0.2));
+        a = randInt(minA, addSubMax - 12);
+        b = randInt(Math.max(8, Math.floor(addSubMax * 0.12)), addSubMax - a);
+        answer = a + b;
+        maxRange = addSubMax;
+      } else if (roll < 0.5) {
+        op = '−';
+        a = randInt(Math.max(25, Math.floor(addSubMax * 0.35)), addSubMax);
+        b = randInt(Math.max(8, Math.floor(addSubMax * 0.12)), Math.max(12, a - 5));
+        answer = a - b;
+        maxRange = addSubMax;
+      } else if (roll < 0.75) {
+        op = '×';
+        const minF = tier >= 4 ? 3 : 2;
+        a = randInt(minF, Math.min(12, mulMaxFactor));
+        b = randInt(minF, mulMaxFactor);
+        if (Math.random() < 0.5) [a, b] = [b, a];
+        answer = a * b;
+        maxRange = a * b + Math.max(a, b) * 2;
+      } else {
+        op = '÷';
+        b = randInt(2, divMaxDivisor);
+        answer = randInt(2, divMaxQuotient);
+        a = b * answer;
+        maxRange = divMaxQuotient + 3;
       }
     }
 
-    const answer = op === '+' ? a + b : a - b;
     const key = `${a}${op}${b}`;
-    if (key === prevKey && attempt < 15) continue;
+    if (key === prevKey && attempt < 20) continue;
 
-    const maxPossible = level <= 1 ? 5 : level <= 4 ? 10 : 20;
+    // Smart, plausible distractors tailored to each operation & magnitude
     const pool = new Set<number>([answer]);
-    const offsets = [-3, -2, -1, 1, 2, 3, -4, 4];
+    let offsets: number[];
+    if (op === '×') {
+      offsets = [a, -a, b, -b, 2, -2, 1, -1, 10, -10];
+    } else if (op === '÷') {
+      offsets = [-2, -1, 1, 2, -3, 3, 4];
+    } else if (answer >= 80) {
+      offsets = [-10, 10, -5, 5, -2, 2, -1, 1, -12, 12];
+    } else if (answer >= 30) {
+      offsets = [-10, 10, -4, 4, -2, 2, -1, 1, -3, 3];
+    } else {
+      offsets = [-3, -2, -1, 1, 2, 3, -4, 4];
+    }
+
     for (let i = offsets.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       const tmp = offsets[i];
       offsets[i] = offsets[j];
       offsets[j] = tmp;
     }
+
+    const minAllowed = op === '÷' ? 1 : 0;
     for (const off of offsets) {
       if (pool.size >= 3) break;
       const cand = answer + off;
-      if (cand >= 0 && cand <= maxPossible + 2) {
+      if (cand >= minAllowed && cand <= maxRange + 10) {
         pool.add(cand);
       }
     }
     while (pool.size < 3) {
-      pool.add(randInt(0, maxPossible));
+      const delta = randInt(1, op === '÷' ? 4 : Math.max(5, Math.ceil(answer * 0.25)));
+      const cand = Math.random() < 0.5 ? answer + delta : answer - delta;
+      if (cand >= minAllowed) {
+        pool.add(cand);
+      }
     }
 
     const arr = Array.from(pool);
@@ -590,14 +886,16 @@ export const NumberHopOverlay = forwardRef<
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [pauseFocus, setPauseFocus] = useState<number>(0);
 
-  // Ready screen focus: row 'players' (index 0..players.length-1) or row 'actions' (continue?, start, back)
-  const [readyZone, setReadyZone] = useState<'players' | 'actions'>('actions');
+  // Ready screen focus: 'players' -> 'level' (presets + Best Lv) -> 'actions' (continue?, start, back)
+  const [readyZone, setReadyZone] = useState<'players' | 'level' | 'actions'>('actions');
   const [readyPlayerIdx, setReadyPlayerIdx] = useState<number>(() => {
     const idx = playerOptions.findIndex(
       (n) => n.toLowerCase() === initialActivePlayer.toLowerCase()
     );
     return idx >= 0 ? idx : 0;
   });
+  const [selectedStartLevel, setSelectedStartLevel] = useState<number>(1);
+  const [readyLevelIdx, setReadyLevelIdx] = useState<number>(0);
   const [readyActionIdx, setReadyActionIdx] = useState<number>(0);
 
   // Active gameplay HUD state (synced only when equation / answer / HUD changes)
@@ -628,10 +926,14 @@ export const NumberHopOverlay = forwardRef<
   isPausedRef.current = isPaused;
   const pauseFocusRef = useRef(0);
   pauseFocusRef.current = pauseFocus;
-  const readyZoneRef = useRef<'players' | 'actions'>(readyZone);
+  const readyZoneRef = useRef<'players' | 'level' | 'actions'>(readyZone);
   readyZoneRef.current = readyZone;
   const readyPlayerIdxRef = useRef(readyPlayerIdx);
   readyPlayerIdxRef.current = readyPlayerIdx;
+  const selectedStartLevelRef = useRef(selectedStartLevel);
+  selectedStartLevelRef.current = selectedStartLevel;
+  const readyLevelIdxRef = useRef(readyLevelIdx);
+  readyLevelIdxRef.current = readyLevelIdx;
   const readyActionIdxRef = useRef(readyActionIdx);
   readyActionIdxRef.current = readyActionIdx;
 
@@ -683,6 +985,10 @@ export const NumberHopOverlay = forwardRef<
     setProfile(nextProfile);
     readyActionIdxRef.current = 0;
     setReadyActionIdx(0);
+    selectedStartLevelRef.current = 1;
+    setSelectedStartLevel(1);
+    readyLevelIdxRef.current = 0;
+    setReadyLevelIdx(0);
   }, []);
 
   const advanceToNextEquation = useCallback((targetLevel: number) => {
@@ -701,11 +1007,13 @@ export const NumberHopOverlay = forwardRef<
   }, []);
 
   const startSession = useCallback(
-    (resumeSaved: boolean) => {
+    (resumeSaved: boolean, overrideStartLevel?: number) => {
       clearAllTimers();
       const currentProfile = profileRef.current;
       const saved = resumeSaved ? currentProfile.savedRun : undefined;
-      const startLv = saved ? saved.level : 1;
+      const startLv = saved
+        ? saved.level
+        : Math.max(1, overrideStartLevel ?? selectedStartLevelRef.current);
       const startInLv = saved ? saved.correctInLevel : 0;
       const startRunStars = saved ? saved.runStars : 0;
       const startStreak = saved ? saved.streak : 0;
@@ -764,12 +1072,11 @@ export const NumberHopOverlay = forwardRef<
         const nextRunStars = runStarsRef.current + 1;
         const nextStreak = streakRef.current + 1;
         const rawInLevel = correctInLevelRef.current + 1;
-        const didCompleteSet = rawInLevel >= CORRECT_PER_LEVEL;
-
         const currentLevel = levelRef.current;
-        const nextLevel = didCompleteSet
-          ? Math.min(MAX_LEVEL, currentLevel + 1)
-          : currentLevel;
+        const required = getRequiredCorrectForLevel(currentLevel);
+        const didCompleteSet = rawInLevel >= required;
+
+        const nextLevel = didCompleteSet ? currentLevel + 1 : currentLevel;
         const nextInLevel = didCompleteSet ? 0 : rawInLevel;
 
         runStarsRef.current = nextRunStars;
@@ -786,10 +1093,16 @@ export const NumberHopOverlay = forwardRef<
         const nextStickers = [...prevProf.unlockedStickers];
         let unlockedNow: StickerId | null = null;
         if (didCompleteSet) {
-          const def = STICKERS.find((s) => s.unlockLevel === currentLevel);
-          if (def && !nextStickers.includes(def.id)) {
-            nextStickers.push(def.id);
-            unlockedNow = def.id;
+          // Unlock any milestone sticker whose unlockLevel has been reached (supports starting at higher presets too)
+          const reached = STICKERS.filter(
+            (s) => nextLevel >= s.unlockLevel && !nextStickers.includes(s.id)
+          );
+          if (reached.length > 0) {
+            const newlyEarned = reached[reached.length - 1];
+            for (const s of reached) {
+              nextStickers.push(s.id);
+            }
+            unlockedNow = newlyEarned.id;
           }
         }
 
@@ -905,7 +1218,9 @@ export const NumberHopOverlay = forwardRef<
 
       if (phaseRef.current === 'READY') {
         const hasMultiplePlayers = playersRef.current.length > 1;
+        const presets = getLevelPresets(profileRef.current.bestLevel);
         const actions = getReadyActions();
+
         if (readyZoneRef.current === 'players') {
           if (dir === 'left') {
             selectPlayerByIndex(
@@ -916,6 +1231,31 @@ export const NumberHopOverlay = forwardRef<
             selectPlayerByIndex(
               (readyPlayerIdxRef.current + 1) % playersRef.current.length
             );
+          } else if (dir === 'down') {
+            readyZoneRef.current = 'level';
+            setReadyZone('level');
+          }
+          return;
+        }
+
+        if (readyZoneRef.current === 'level') {
+          if (dir === 'left') {
+            const nextIdx = (readyLevelIdxRef.current - 1 + presets.length) % presets.length;
+            readyLevelIdxRef.current = nextIdx;
+            setReadyLevelIdx(nextIdx);
+            const nextLv = presets[nextIdx].level;
+            selectedStartLevelRef.current = nextLv;
+            setSelectedStartLevel(nextLv);
+          } else if (dir === 'right') {
+            const nextIdx = (readyLevelIdxRef.current + 1) % presets.length;
+            readyLevelIdxRef.current = nextIdx;
+            setReadyLevelIdx(nextIdx);
+            const nextLv = presets[nextIdx].level;
+            selectedStartLevelRef.current = nextLv;
+            setSelectedStartLevel(nextLv);
+          } else if (dir === 'up' && hasMultiplePlayers) {
+            readyZoneRef.current = 'players';
+            setReadyZone('players');
           } else if (dir === 'down') {
             readyZoneRef.current = 'actions';
             setReadyZone('actions');
@@ -932,9 +1272,9 @@ export const NumberHopOverlay = forwardRef<
           const next = (readyActionIdxRef.current + 1) % actions.length;
           readyActionIdxRef.current = next;
           setReadyActionIdx(next);
-        } else if (dir === 'up' && hasMultiplePlayers) {
-          readyZoneRef.current = 'players';
-          setReadyZone('players');
+        } else if (dir === 'up') {
+          readyZoneRef.current = 'level';
+          setReadyZone('level');
         }
         return;
       }
@@ -963,6 +1303,17 @@ export const NumberHopOverlay = forwardRef<
 
     if (phaseRef.current === 'READY') {
       if (readyZoneRef.current === 'players') {
+        readyZoneRef.current = 'level';
+        setReadyZone('level');
+        return;
+      }
+      if (readyZoneRef.current === 'level') {
+        const presets = getLevelPresets(profileRef.current.bestLevel);
+        const chosenPreset = presets[readyLevelIdxRef.current];
+        if (chosenPreset) {
+          selectedStartLevelRef.current = chosenPreset.level;
+          setSelectedStartLevel(chosenPreset.level);
+        }
         readyZoneRef.current = 'actions';
         setReadyZone('actions');
         return;
@@ -970,7 +1321,7 @@ export const NumberHopOverlay = forwardRef<
       const actions = getReadyActions();
       const chosen = actions[readyActionIdxRef.current] ?? 'new';
       if (chosen === 'continue') startSession(true);
-      else if (chosen === 'new') startSession(false);
+      else if (chosen === 'new') startSession(false, selectedStartLevelRef.current);
       else exitToArcade();
       return;
     }
@@ -1059,7 +1410,9 @@ export const NumberHopOverlay = forwardRef<
     };
   }, [clearAllTimers, openPause]);
 
-  const theme = LEVEL_THEMES[Math.min(LEVEL_THEMES.length - 1, Math.max(0, level - 1))];
+  const theme = LEVEL_THEMES[(Math.max(1, level) - 1) % LEVEL_THEMES.length];
+  const requiredForLevel = getRequiredCorrectForLevel(level);
+  const levelPresets = getLevelPresets(profile.bestLevel);
   const showCountingHints = level <= 3;
   const readyActions = profile.savedRun
     ? (['continue', 'new', 'back'] as const)
@@ -1068,25 +1421,32 @@ export const NumberHopOverlay = forwardRef<
     wrongAttempts >= 2 && feedback !== 'correct' && feedback !== 'levelup'
       ? equation.choices.findIndex((c) => c === equation.answer)
       : -1;
+  const equationText = `${equation.a} ${equation.op} ${equation.b} = ?`;
+  const equationSizeClass =
+    equationText.length >= 13
+      ? 'text-3xl sm:text-5xl'
+      : equationText.length >= 11
+      ? 'text-4xl sm:text-5xl'
+      : 'text-5xl sm:text-6xl';
 
   const trophyStrip = (
     <div className="flex flex-col items-center gap-1.5">
       <span className="text-[11px] font-medium tracking-wide text-white/55">
         Trophy Shelf · {profile.unlockedStickers.length}/{STICKERS.length}
       </span>
-      <div className="flex items-center justify-center gap-2.5">
+      <div className="grid grid-cols-6 gap-1.5">
         {STICKERS.map((sticker) => {
           const unlocked = profile.unlockedStickers.includes(sticker.id);
           return (
             <div
               key={sticker.id}
               title={unlocked ? sticker.label : `Level ${sticker.unlockLevel}`}
-              className="flex flex-col items-center gap-0.5"
+              className="flex flex-col items-center"
             >
               <NumberHopStickerSvg
                 id={sticker.id}
                 unlocked={unlocked}
-                className="h-8 w-8 sm:h-9 sm:w-9"
+                className="h-7 w-7"
               />
             </div>
           );
@@ -1107,7 +1467,7 @@ export const NumberHopOverlay = forwardRef<
           </h2>
           {phase === 'PLAYING' && (
             <span className={`text-xs font-medium tabular-nums sm:text-sm ${theme.accentText}`}>
-              Level {level} · {theme.name}
+              Level {level} · {getLevelModeLabel(level)}
             </span>
           )}
         </div>
@@ -1197,8 +1557,51 @@ export const NumberHopOverlay = forwardRef<
             </div>
           )}
 
-          {/* 6-Slot Custom SVG Trophy Shelf */}
-          <div className="w-full max-w-[460px] rounded-2xl border border-white/10 bg-[#07161B]/65 px-4 py-3">
+          {/* Start Level Preset Picker */}
+          <div className="flex max-w-full flex-col items-center gap-1.5">
+            <span className="text-[11px] font-medium text-white/50">
+              Start Level
+            </span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {levelPresets.map((preset, idx) => {
+                const isSelected = selectedStartLevel === preset.level;
+                const isFocused = readyZone === 'level' && readyLevelIdx === idx;
+                return (
+                  <button
+                    key={preset.level}
+                    type="button"
+                    tabIndex={-1}
+                    onFocus={() => {
+                      readyZoneRef.current = 'level';
+                      setReadyZone('level');
+                      readyLevelIdxRef.current = idx;
+                      setReadyLevelIdx(idx);
+                      selectedStartLevelRef.current = preset.level;
+                      setSelectedStartLevel(preset.level);
+                    }}
+                    onClick={() => {
+                      readyLevelIdxRef.current = idx;
+                      setReadyLevelIdx(idx);
+                      selectedStartLevelRef.current = preset.level;
+                      setSelectedStartLevel(preset.level);
+                    }}
+                    className={`min-h-[38px] whitespace-nowrap rounded-xl border px-3.5 text-xs font-semibold tabular-nums transition-colors sm:text-sm ${
+                      isFocused
+                        ? 'border-white bg-white/22 text-white ring-2 ring-[#F6C851]/85'
+                        : isSelected
+                        ? 'border-[#F6C851]/75 bg-[#F6C851]/20 text-[#FFF0B8]'
+                        : 'border-white/15 bg-white/8 text-white/75 hover:bg-white/15'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 12-Slot Custom SVG Trophy Shelf (6×2 grid) */}
+          <div className="w-full max-w-[490px] rounded-2xl border border-white/10 bg-[#07161B]/65 px-4 py-3">
             <div className="mb-2 flex items-baseline justify-between">
               <span className="text-xs font-medium text-white/75">
                 Trophy Shelf
@@ -1213,12 +1616,12 @@ export const NumberHopOverlay = forwardRef<
                 return (
                   <div
                     key={sticker.id}
-                    className="flex flex-col items-center gap-1"
+                    className="flex flex-col items-center gap-0.5"
                   >
                     <NumberHopStickerSvg
                       id={sticker.id}
                       unlocked={unlocked}
-                      className="h-9 w-9 sm:h-10 sm:w-10"
+                      className="h-8 w-8 sm:h-9 sm:w-9"
                     />
                     <span className="text-[10px] text-white/55">
                       {unlocked ? sticker.label : `Lv ${sticker.unlockLevel}`}
@@ -1238,7 +1641,9 @@ export const NumberHopOverlay = forwardRef<
                 act === 'continue'
                   ? `Continue (Lv ${profile.savedRun?.level ?? 1})`
                   : act === 'new'
-                  ? profile.savedRun
+                  ? selectedStartLevel > 1
+                    ? `Start Lv ${selectedStartLevel}`
+                    : profile.savedRun
                     ? 'New Game'
                     : 'Start'
                   : 'Back';
@@ -1255,10 +1660,10 @@ export const NumberHopOverlay = forwardRef<
                   }}
                   onClick={() => {
                     if (act === 'continue') startSession(true);
-                    else if (act === 'new') startSession(false);
+                    else if (act === 'new') startSession(false, selectedStartLevel);
                     else exitToArcade();
                   }}
-                  className={`min-h-[46px] rounded-xl border px-6 text-sm font-semibold transition-transform focus:outline-none sm:text-base ${
+                  className={`min-h-[46px] whitespace-nowrap rounded-xl border px-6 text-sm font-semibold transition-transform focus:outline-none sm:text-base ${
                     isFocused
                       ? act === 'back'
                         ? 'scale-[1.03] border-white bg-white/20 text-white ring-2 ring-white/75'
@@ -1279,9 +1684,9 @@ export const NumberHopOverlay = forwardRef<
       {/* Active Gameplay Pond */}
       {phase === 'PLAYING' && (
         <div className="flex flex-col items-center gap-4">
-          {/* 5-star progress meter toward next Level Up */}
+          {/* Dynamic star progress meter toward next Level Up (5 for Lv 1-6, 7 for Lv 7+) */}
           <div className="flex items-center gap-2">
-            {Array.from({ length: CORRECT_PER_LEVEL }).map((_, i) => (
+            {Array.from({ length: requiredForLevel }).map((_, i) => (
               <StarSvg
                 key={i}
                 filled={i < correctInLevel || feedback === 'levelup'}
@@ -1309,8 +1714,10 @@ export const NumberHopOverlay = forwardRef<
               </div>
             )}
 
-            <p className="font-display text-5xl font-bold tracking-tight tabular-nums text-white sm:text-6xl">
-              {equation.a} {equation.op} {equation.b} = ?
+            <p
+              className={`font-display font-bold tracking-tight tabular-nums text-white ${equationSizeClass}`}
+            >
+              {equationText}
             </p>
 
             {/* Visual Counting Dots (Levels 1–2 addition, Level 3 early subtraction with cross-outs) */}
@@ -1357,7 +1764,7 @@ export const NumberHopOverlay = forwardRef<
                       />
                     </>
                   ) : (
-                    <span>Awesome! +5 Stars!</span>
+                    <span>Level Up! → Lv {level}</span>
                   )}
                 </span>
               ) : feedback === 'correct' ? (
@@ -1439,7 +1846,13 @@ export const NumberHopOverlay = forwardRef<
                     aria-label={`Answer ${value}`}
                   >
                     <LilyPadSvg state={padState} />
-                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center pt-1 font-display text-4xl font-bold tabular-nums text-white sm:text-5xl">
+                    <span
+                      className={`pointer-events-none absolute inset-0 flex items-center justify-center pt-1 font-display font-bold tabular-nums text-white ${
+                        String(value).length >= 3
+                          ? 'text-3xl sm:text-4xl'
+                          : 'text-4xl sm:text-5xl'
+                      }`}
+                    >
                       {value}
                     </span>
                   </button>

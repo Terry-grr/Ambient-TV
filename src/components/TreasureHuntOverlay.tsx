@@ -25,11 +25,13 @@ import {
   AVATAR_CHARACTERS,
   AVATAR_COLORS,
   BonusCoin,
+  BreakableWall,
   centerCameraOn,
   DEFAULT_PLAYER_AVATAR,
   generateTreasureLevel,
   getPlayerAvatar,
   hasSavedPlayerAvatar,
+  isOuterMazeWall,
   KeyColor,
   loadPlayerAvatars,
   loadTreasureHuntSave,
@@ -52,11 +54,13 @@ import {
 import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
 import {
   BonusCoinIcon,
+  BreakableWallIcon,
   DoorMarkerIcon,
   FloorSwitchIcon,
   GateBarrierIcon,
   KeyItemIcon,
   LockedDoorIcon,
+  PickaxeIcon,
   PixelAvatarIcon,
   PortalPadIcon,
   TreasureSvgIcon,
@@ -133,6 +137,7 @@ function decrementInventory(
 function cloneSaveState(src: TreasureHuntSaveState): TreasureHuntSaveState {
   return {
     ...src,
+    grid: src.grid.map((row) => [...row]),
     playerPos: { ...src.playerPos },
     camera: { ...src.camera },
     inventory: { ...src.inventory },
@@ -156,6 +161,13 @@ function cloneSaveState(src: TreasureHuntSaveState): TreasureHuntSaveState {
       pos: { ...k.pos },
     })),
     heldKeys: [...(src.heldKeys ?? [])],
+    breakableWalls: (src.breakableWalls ?? []).map((bw) => ({ ...bw })),
+    brokenWalls: (src.brokenWalls ?? []).map((bw) => ({ ...bw })),
+    vaultWalls: (src.vaultWalls ?? []).map((vw) => ({ ...vw })),
+    pickaxe: src.pickaxe
+      ? { pos: { ...src.pickaxe.pos }, collected: src.pickaxe.collected }
+      : null,
+    hasPickaxe: Boolean(src.hasPickaxe),
   };
 }
 
@@ -431,8 +443,21 @@ export const TreasureHuntOverlay = forwardRef<
       0,
       (cur.bonusCoinsTotal ?? 0) - collectedCoinsCount
     );
+    const restoredGrid = cur.grid.map((row) => [...row]);
+    const restoredBreakableWalls: BreakableWall[] = (cur.breakableWalls ?? []).map(
+      (bw) => ({ x: bw.x, y: bw.y, hits: 0 })
+    );
+    for (const broken of cur.brokenWalls ?? []) {
+      if (!isOuterMazeWall(broken.x, broken.y, cur.size)) {
+        restoredGrid[broken.y][broken.x] = 0;
+        if (broken.wasBreakable) {
+          restoredBreakableWalls.push({ x: broken.x, y: broken.y, hits: 0 });
+        }
+      }
+    }
     const resetState: TreasureHuntSaveState = {
       ...cur,
+      grid: restoredGrid,
       playerPos: { x: cur.entrancePos.x, y: cur.entrancePos.y },
       treasureCollected: false,
       inventory: nextInventory,
@@ -458,6 +483,13 @@ export const TreasureHuntOverlay = forwardRef<
         collected: false,
       })),
       heldKeys: [],
+      breakableWalls: restoredBreakableWalls,
+      brokenWalls: [],
+      vaultWalls: (cur.vaultWalls ?? []).map((vw) => ({ ...vw })),
+      pickaxe: cur.pickaxe
+        ? { pos: { ...cur.pickaxe.pos }, collected: false }
+        : null,
+      hasPickaxe: false,
       camera: centerCameraOn(cur.entrancePos, cur.size),
       updatedAt: Date.now(),
     };
@@ -664,13 +696,7 @@ export const TreasureHuntOverlay = forwardRef<
       const nx = cur.playerPos.x + dx;
       const ny = cur.playerPos.y + dy;
 
-      if (
-        nx < 0 ||
-        ny < 0 ||
-        nx >= cur.size ||
-        ny >= cur.size ||
-        cur.grid[ny][nx] !== 1
-      ) {
+      if (nx < 0 || ny < 0 || nx >= cur.size || ny >= cur.size) {
         setBumpKey((k) => k + 1);
         return;
       }
@@ -680,6 +706,100 @@ export const TreasureHuntOverlay = forwardRef<
       const keys = cur.keys ?? [];
       const bonusCoins = cur.bonusCoins ?? [];
       const portals = cur.portals ?? [];
+      const breakableWalls = cur.breakableWalls ?? [];
+      const brokenWalls = cur.brokenWalls ?? [];
+      const vaultWalls = cur.vaultWalls ?? [];
+      let nextPickaxe = cur.pickaxe ?? null;
+      let nextHasPickaxe = Boolean(cur.hasPickaxe);
+
+      // Wall collision: outer borders never break; Pickaxe breaks non-vault interior walls in 1 hit; grey walls crack over 3 hits
+      if (cur.grid[ny][nx] !== 1) {
+        if (isOuterMazeWall(nx, ny, cur.size)) {
+          setBumpKey((k) => k + 1);
+          showBriefNotice('Outer wall is solid!');
+          return;
+        }
+
+        const bwIdx = breakableWalls.findIndex((bw) => bw.x === nx && bw.y === ny);
+        const isVaultWall = vaultWalls.some((vw) => vw.x === nx && vw.y === ny);
+
+        if (nextHasPickaxe) {
+          if (isVaultWall) {
+            setBumpKey((k) => k + 1);
+            showBriefNotice('Vault wall — find the Key!');
+            return;
+          }
+          const nextGrid = cur.grid.map((row, ry) =>
+            ry === ny ? row.map((cell, rx) => (rx === nx ? 1 : cell)) : row
+          );
+          const nextBreakable =
+            bwIdx >= 0
+              ? breakableWalls.filter((_, idx) => idx !== bwIdx)
+              : breakableWalls;
+          const nextBroken = [
+            ...brokenWalls,
+            { x: nx, y: ny, ...(bwIdx >= 0 ? { wasBreakable: true } : {}) },
+          ];
+          const updatedWall: TreasureHuntSaveState = {
+            ...cur,
+            grid: nextGrid,
+            breakableWalls: nextBreakable,
+            brokenWalls: nextBroken,
+            updatedAt: Date.now(),
+          };
+          gameRef.current = updatedWall;
+          setGame(updatedWall);
+          setBumpKey((k) => k + 1);
+          showBriefNotice('Wall broken!');
+          return;
+        }
+
+        if (bwIdx >= 0) {
+          const targetWall = breakableWalls[bwIdx];
+          if (targetWall.hits >= 2) {
+            const nextGrid = cur.grid.map((row, ry) =>
+              ry === ny ? row.map((cell, rx) => (rx === nx ? 1 : cell)) : row
+            );
+            const nextBreakable = breakableWalls.filter((_, idx) => idx !== bwIdx);
+            const nextBroken = [
+              ...brokenWalls,
+              { x: nx, y: ny, wasBreakable: true },
+            ];
+            const updatedWall: TreasureHuntSaveState = {
+              ...cur,
+              grid: nextGrid,
+              breakableWalls: nextBreakable,
+              brokenWalls: nextBroken,
+              updatedAt: Date.now(),
+            };
+            gameRef.current = updatedWall;
+            setGame(updatedWall);
+            setBumpKey((k) => k + 1);
+            showBriefNotice('Wall broken!');
+            return;
+          }
+          const nextHits: 1 | 2 = targetWall.hits === 0 ? 1 : 2;
+          const nextBreakable = breakableWalls.map((bw, idx) =>
+            idx === bwIdx ? { ...bw, hits: nextHits } : bw
+          );
+          const updatedWall: TreasureHuntSaveState = {
+            ...cur,
+            breakableWalls: nextBreakable,
+            updatedAt: Date.now(),
+          };
+          gameRef.current = updatedWall;
+          setGame(updatedWall);
+          setBumpKey((k) => k + 1);
+          showBriefNotice(
+            nextHits === 1 ? 'Crack! (2 hits left)' : 'Almost broken! (1 hit left)'
+          );
+          return;
+        }
+
+        setBumpKey((k) => k + 1);
+        return;
+      }
+
       let nextHeldKeys = cur.heldKeys ?? [];
       let nextDoors: LockedDoor[] = doors;
       let nextKeys: MazeKey[] = keys;
@@ -774,6 +894,17 @@ export const TreasureHuntOverlay = forwardRef<
         stepNotice = 'Teal Gate opened!';
       }
 
+      // Level-only Pickaxe pickup (Level 10+)
+      if (
+        nextPickaxe &&
+        !nextPickaxe.collected &&
+        samePoint(nextPickaxe.pos, nextPlayer)
+      ) {
+        nextPickaxe = { ...nextPickaxe, collected: true };
+        nextHasPickaxe = true;
+        stepNotice = 'Picked up Pickaxe! (this level)';
+      }
+
       // Main treasure pickup
       if (!cur.treasureCollected && samePoint(nextPlayer, cur.treasurePos)) {
         nextCollected = true;
@@ -814,6 +945,8 @@ export const TreasureHuntOverlay = forwardRef<
         doors: nextDoors,
         keys: nextKeys,
         heldKeys: nextHeldKeys,
+        pickaxe: nextPickaxe,
+        hasPickaxe: nextHasPickaxe,
         updatedAt: Date.now(),
       };
       gameRef.current = updated;
@@ -1437,6 +1570,9 @@ export const TreasureHuntOverlay = forwardRef<
   const activeSwitches = game?.switches ?? [];
   const activeBonusCoins = game?.bonusCoins ?? [];
   const activePortals = game?.portals ?? [];
+  const activeBreakableWalls = game?.breakableWalls ?? [];
+  const activePickaxe = game?.pickaxe ?? null;
+  const activeHasPickaxe = Boolean(game?.hasPickaxe);
   const levelCoinsCollected = activeBonusCoins.filter((c) => c.collected).length;
   const levelCoinsTotal = activeBonusCoins.length;
   const hasClosedGate = activeSwitches.some((s) => !s.activated);
@@ -2084,9 +2220,20 @@ export const TreasureHuntOverlay = forwardRef<
                     const portal = activePortals.find(
                       (p) => samePoint(p.a, cellPos) || samePoint(p.b, cellPos)
                     );
+                    const breakableWall = isWall
+                      ? activeBreakableWalls.find((bw) => bw.x === wx && bw.y === wy)
+                      : undefined;
+                    const uncollectedPickaxe = Boolean(
+                      !isWall &&
+                        activePickaxe &&
+                        !activePickaxe.collected &&
+                        samePoint(activePickaxe.pos, cellPos)
+                    );
 
                     const tileClass = isWall
-                      ? 'border border-sky-400/25 bg-sky-950/80'
+                      ? breakableWall
+                        ? 'overflow-hidden bg-[#0E131D]'
+                        : 'border border-sky-400/25 bg-sky-950/80'
                       : unopenedDoor
                       ? unopenedDoor.color === 'ruby'
                         ? 'border border-rose-400/60 bg-rose-950/55'
@@ -2097,6 +2244,8 @@ export const TreasureHuntOverlay = forwardRef<
                       ? 'border border-emerald-300/60 bg-emerald-500/20'
                       : isTreasure
                       ? 'border border-amber-300/50 bg-amber-400/15'
+                      : uncollectedPickaxe
+                      ? 'border border-amber-300/55 bg-amber-400/12'
                       : portal
                       ? portal.id === 'b'
                         ? 'border border-orange-300/45 bg-orange-500/12'
@@ -2110,7 +2259,14 @@ export const TreasureHuntOverlay = forwardRef<
                         key={`${rx}-${ry}`}
                         className={`flex h-9 w-9 items-center justify-center rounded-md sm:h-10 sm:w-10 ${tileClass}`}
                       >
-                        {isPlayer ? (
+                        {isWall ? (
+                          breakableWall ? (
+                            <BreakableWallIcon
+                              hits={breakableWall.hits}
+                              className="h-full w-full"
+                            />
+                          ) : null
+                        ) : isPlayer ? (
                           <PixelAvatarIcon
                             avatar={activeAvatar}
                             className="h-8 w-8 sm:h-9 sm:w-9"
@@ -2132,6 +2288,8 @@ export const TreasureHuntOverlay = forwardRef<
                             color={uncollectedKey.color}
                             className="h-6 w-6 sm:h-7 sm:w-7"
                           />
+                        ) : uncollectedPickaxe ? (
+                          <PickaxeIcon className="h-6 w-6 sm:h-7 sm:w-7" />
                         ) : uncollectedCoin ? (
                           <BonusCoinIcon className="h-5 w-5 sm:h-6 sm:w-6" />
                         ) : isExit ? (
@@ -2218,6 +2376,35 @@ export const TreasureHuntOverlay = forwardRef<
                     </div>
                   )}
                 </div>
+
+                {activePickaxe !== null && (
+                  <div>
+                    <div className="mb-1.5 flex items-baseline justify-between">
+                      <span className="text-xs font-medium tracking-wide text-white/65 uppercase">
+                        Tool
+                      </span>
+                      <span className="text-[11px] text-white/45">
+                        {activeHasPickaxe ? 'This level' : 'Unheld'}
+                      </span>
+                    </div>
+                    <div
+                      className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 ${
+                        activeHasPickaxe
+                          ? 'border-amber-300/60 bg-amber-400/18 text-amber-100'
+                          : 'border-white/10 bg-white/[0.02] text-white/45'
+                      }`}
+                    >
+                      <PickaxeIcon
+                        className={`h-5 w-5 shrink-0 ${
+                          activeHasPickaxe ? '' : 'opacity-40'
+                        }`}
+                      />
+                      <span className="text-xs font-semibold">
+                        {activeHasPickaxe ? 'Pickaxe ready' : 'Find Pickaxe'}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {activeDoors.length > 0 && (
                   <div>
