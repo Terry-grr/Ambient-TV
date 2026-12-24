@@ -12,7 +12,8 @@ p{margin:0 0 14px;font-size:14px;line-height:1.45;color:rgba(248,250,252,.72);}
 .pick{display:flex;align-items:center;justify-content:center;min-height:56px;border-radius:14px;border:1px dashed rgba(255,255,255,.32);background:rgba(255,255,255,.06);color:#fff;font-size:15px;font-weight:600;cursor:pointer;padding:12px;text-align:center;}
 input[type=file]{display:none;}
 .fields{display:flex;flex-direction:column;gap:8px;margin-top:12px;}
-.field{width:100%;min-height:42px;box-sizing:border-box;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:#07080A;color:#fff;padding:10px 12px;font-size:14px;}
+.field{width:100%;min-height:42px;box-sizing:border-box;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:#07080A;color:#fff;padding:10px 12px;font-size:14px;font-family:inherit;}
+textarea.field{min-height:68px;resize:vertical;line-height:1.4;}
 .meta{margin-top:10px;font-size:13px;color:rgba(248,250,252,.78);}
 .primary{margin-top:14px;width:100%;min-height:48px;border-radius:12px;border:none;background:#fff;color:#07080A;font-size:15px;font-weight:600;cursor:pointer;}
 .primary:disabled{opacity:.5;cursor:default;}
@@ -31,19 +32,39 @@ input[type=file]{display:none;}
     <input id="pt" class="field" type="text" maxlength="80" placeholder="Title (optional)" aria-label="Title">
     <input id="pa" class="field" type="text" maxlength="64" placeholder="Author (optional)" aria-label="Author">
     <input id="pb" class="field" type="text" maxlength="48" placeholder="Album (optional, e.g. Autumn)" aria-label="Album" value="{{SAFE_DEFAULT_ALBUM}}">
+    <textarea id="pd" class="field" maxlength="320" placeholder="Description (optional)" aria-label="Description"></textarea>
+    <input id="pl" class="field" type="text" maxlength="100" placeholder="Location note (optional)" aria-label="Location note">
+    <input id="pg" class="field" type="text" maxlength="64" placeholder="GPS coords (optional, e.g. -44.6414, 167.8974)" aria-label="GPS coordinates">
   </div>
   <button type="button" id="ub" class="primary" disabled>Upload to TV</button>
   <div id="st" class="status"></div>
 </div>
 <script>
-var pf=document.getElementById('pf'),pm=document.getElementById('pm'),pt=document.getElementById('pt'),pa=document.getElementById('pa'),pb=document.getElementById('pb'),ub=document.getElementById('ub'),st=document.getElementById('st'),picked=[];
+var pf=document.getElementById('pf'),pm=document.getElementById('pm'),pt=document.getElementById('pt'),pa=document.getElementById('pa'),pb=document.getElementById('pb'),pd=document.getElementById('pd'),pl=document.getElementById('pl'),pg=document.getElementById('pg'),ub=document.getElementById('ub'),st=document.getElementById('st'),picked=[];
 function msg(t,c){st.className='status '+(c||'');st.textContent=t;}
+function parseCoordPart(s,isLat){
+  var m=String(s||'').trim().match(/^([+-]?\d+(?:\.\d+)?)\s*°?\s*([NSEW])?$/i);
+  if(!m)return null;
+  var n=parseFloat(m[1]),h=(m[2]||'').toUpperCase();
+  if(!isFinite(n))return null;
+  if(isLat){if(h==='E'||h==='W')return null;if(h==='S')n=-Math.abs(n);else if(h==='N')n=Math.abs(n);return(n>=-90&&n<=90)?n:null;}
+  if(h==='N'||h==='S')return null;if(h==='W')n=-Math.abs(n);else if(h==='E')n=Math.abs(n);return(n>=-180&&n<=180)?n:null;
+}
+function parseCoords(raw){
+  var t=String(raw||'').trim();if(!t)return{state:'empty'};
+  var parts=t.indexOf(',')>=0?t.split(','):(t.indexOf(';')>=0?t.split(';'):t.split(/\s+/));
+  parts=parts.map(function(x){return x.trim();}).filter(Boolean);
+  if(parts.length!==2)return{state:'invalid'};
+  var lat=parseCoordPart(parts[0],true),lon=parseCoordPart(parts[1],false);
+  if(lat===null||lon===null)return{state:'invalid'};
+  return{state:'valid',lat:Math.round(lat*1000000)/1000000,lon:Math.round(lon*1000000)/1000000};
+}
 pf.addEventListener('change',function(){
   picked=Array.prototype.slice.call(pf.files||[],0,50);
   if(picked.length===0){pm.textContent='No photos selected yet.';ub.disabled=true;return;}
   pm.textContent=picked.length+(picked.length===1?' photo selected':' photos selected');ub.disabled=false;msg('');
 });
-function uploadOne(file,idx,total,hdrTitle,hdrAuthor,hdrAlbum){
+function uploadOne(file,idx,total,hdrs){
   return new Promise(function(resolve,reject){
     if(!file||file.size<=0){reject({status:400,error:'Selected photo could not be read on phone.'});return;}
     if(file.size>50*1024*1024){reject({status:400,error:'Each photo must be under 50 MB.'});return;}
@@ -52,9 +73,12 @@ function uploadOne(file,idx,total,hdrTitle,hdrAuthor,hdrAlbum){
     xhr.timeout=120000;
     xhr.setRequestHeader('Content-Type',file.type||'application/octet-stream');
     xhr.setRequestHeader('X-File-Name',encodeURIComponent(file.name||'photo.jpg'));
-    xhr.setRequestHeader('X-Photo-Title',hdrTitle);
-    xhr.setRequestHeader('X-Photo-Author',hdrAuthor);
-    xhr.setRequestHeader('X-Photo-Album',hdrAlbum);
+    xhr.setRequestHeader('X-Photo-Title',hdrs.title);
+    xhr.setRequestHeader('X-Photo-Author',hdrs.author);
+    xhr.setRequestHeader('X-Photo-Album',hdrs.album);
+    xhr.setRequestHeader('X-Photo-Description',hdrs.description);
+    xhr.setRequestHeader('X-Photo-Location',hdrs.locationLabel);
+    xhr.setRequestHeader('X-Photo-Coords',hdrs.coords);
     xhr.upload.onprogress=function(ev){if(ev&&ev.lengthComputable&&ev.total>0){var pct=Math.min(99,Math.round((ev.loaded*100)/ev.total));msg('Uploading '+idx+' of '+total+' ('+pct+'%)...');}};
     xhr.onload=function(){
       var d={};try{d=JSON.parse(xhr.responseText||'{}');}catch(e){}
@@ -67,11 +91,18 @@ function uploadOne(file,idx,total,hdrTitle,hdrAuthor,hdrAlbum){
 }
 ub.addEventListener('click',function(){
   if(!picked.length)return;
+  var parsedG=parseCoords(pg.value);
+  if(parsedG.state==='invalid'){msg('Enter GPS coordinates as "lat, lon" (e.g. -44.6414, 167.8974) or leave blank.','err');return;}
   ub.disabled=true;pf.disabled=true;
   var idx=0,okCount=0;
-  var hdrTitle=encodeURIComponent((pt.value||'').trim());
-  var hdrAuthor=encodeURIComponent((pa.value||'').trim());
-  var hdrAlbum=encodeURIComponent((pb.value||'').trim());
+  var hdrs={
+    title:encodeURIComponent((pt.value||'').trim()),
+    author:encodeURIComponent((pa.value||'').trim()),
+    album:encodeURIComponent((pb.value||'').trim()),
+    description:encodeURIComponent((pd.value||'').trim()),
+    locationLabel:encodeURIComponent((pl.value||'').trim()),
+    coords:parsedG.state==='valid'?encodeURIComponent(parsedG.lat+', '+parsedG.lon):''
+  };
   function next(){
     if(idx>=picked.length){
       pf.disabled=false;ub.disabled=true;pf.value='';picked=[];pm.textContent='Select more photos or close on your TV when done.';
@@ -80,7 +111,7 @@ ub.addEventListener('click',function(){
     }
     var file=picked[idx];idx++;
     msg('Uploading '+idx+' of '+picked.length+'...');
-    uploadOne(file,idx,picked.length,hdrTitle,hdrAuthor,hdrAlbum)
+    uploadOne(file,idx,picked.length,hdrs)
     .then(function(){okCount++;next();})
     .catch(function(er){
       pf.disabled=false;ub.disabled=false;

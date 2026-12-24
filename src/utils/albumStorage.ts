@@ -6,11 +6,20 @@ import {
   makePolyHavenCropRef,
   parsePolyHavenCropSlug,
 } from './equirectCrop';
+import {
+  buildLocationDateTitle,
+  computePhotoFingerprint,
+  extractJpegExifMetadata,
+  PhotoMetadata,
+  reverseGeocodeLocationName,
+} from './photoMetadata';
 
 const DB_NAME = 'ambient_tv_launcher_albums';
 const STORE_NAME = 'local_photos';
 const CROPS_STORE_NAME = 'panorama_crops';
-const DB_VERSION = 3;
+const FOLDER_HANDLES_STORE = 'folder_handles';
+const SAVED_FOLDER_KEY = 'primary_sync_folder';
+const DB_VERSION = 4;
 
 const LOCAL_PHOTO_PREFIX = 'local-photo://';
 const THUMB_WIDTH = 360;
@@ -26,6 +35,8 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/bmp',
   'image/heic',
   'image/heif',
+  'image/tiff',
+  'image/x-adobe-dng',
 ]);
 
 let fullResLruLimit = 4;
@@ -319,6 +330,14 @@ interface StoredPhotoRecord {
   blob: Blob;
   thumbBlob?: Blob;
   createdAt: number;
+  description?: string;
+  locationLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  takenAt?: string;
+  metadataDiagnostic?: string;
+  fingerprint?: string;
+  syncRelativePath?: string;
 }
 
 interface StoredCropRecord {
@@ -335,6 +354,45 @@ export interface LocalAlbumUploadMeta {
   title?: string;
   author?: string;
   album?: string;
+  description?: string;
+  locationLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  extractMetadata?: boolean;
+  titleFromLocationDate?: boolean;
+}
+
+export interface LocalPhotoExtraMeta {
+  description?: string;
+  locationLabel?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export interface FolderSyncEntry {
+  file: File;
+  relativePath: string;
+}
+
+export interface FolderSyncProgress {
+  current: number;
+  total: number;
+  added: number;
+  moved: number;
+  skipped: number;
+  errors: number;
+  phase: 'backfill' | 'scan';
+  currentFile?: string;
+}
+
+export interface FolderSyncResult {
+  addedItems: WallpaperItem[];
+  updatedItems: WallpaperItem[];
+  skippedCount: number;
+  errorCount: number;
+  backfilledCount: number;
+  totalScanned: number;
+  folderName: string;
 }
 
 export function sanitizeWallpaperText(raw?: string, maxLen = 80): string {
@@ -362,8 +420,53 @@ export function getAlbumPoolKey(album?: string): string | null {
   return normalized ? normalized.toLowerCase() : null;
 }
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openAlbumDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) {
+    return cachedDbPromise;
+  }
+  const promise = new Promise<IDBDatabase>((resolve, reject) => {
+    let settled = false;
+    const timer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cachedDbPromise = null;
+            reject(new Error('Local photo storage timed out while opening.'));
+          }, 8000)
+        : null;
+
+    const finishOk = (db: IDBDatabase) => {
+      if (settled) {
+        db.close();
+        return;
+      }
+      settled = true;
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
+      }
+      db.onversionchange = () => {
+        cachedDbPromise = null;
+        db.close();
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
+    };
+
+    const finishErr = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
+      }
+      cachedDbPromise = null;
+      reject(err);
+    };
+
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -373,10 +476,205 @@ function openAlbumDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(CROPS_STORE_NAME)) {
         db.createObjectStore(CROPS_STORE_NAME, { keyPath: 'slug' });
       }
+      if (!db.objectStoreNames.contains(FOLDER_HANDLES_STORE)) {
+        db.createObjectStore(FOLDER_HANDLES_STORE, { keyPath: 'key' });
+      }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onblocked = () => {
+      // Another open tab may hold an older DB connection; allow timeout to reject cleanly if stuck
+    };
+    request.onsuccess = () => finishOk(request.result);
+    request.onerror = () => finishErr(request.error);
   });
+
+  cachedDbPromise = promise;
+  return promise;
+}
+
+const ALLOWED_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|dng)$/i;
+
+function isSupportedImageFile(file: File): boolean {
+  const mime = (file.type || '').toLowerCase();
+  if (mime && ALLOWED_IMAGE_MIME_TYPES.has(mime)) return true;
+  if (!mime || mime === 'application/octet-stream') {
+    return ALLOWED_IMAGE_EXT_RE.test(file.name);
+  }
+  return false;
+}
+
+/**
+ * Resolves an album name from a file's relative path:
+ * - Nested files use the deepest subfolder name (e.g. "Trips/2025/Japan/a.jpg" -> "Japan").
+ * - Root-level files use the main folder name (e.g. "Wallpapers/a.jpg" -> "Wallpapers").
+ */
+export function resolveAlbumFromRelativePath(
+  relativePath: string,
+  rootFolderFallback?: string
+): string {
+  const cleaned = relativePath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const parts = cleaned
+    .split('/')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    // Exclude filename at the end; take the deepest containing folder
+    return normalizeAlbumName(parts[parts.length - 2]);
+  }
+  return normalizeAlbumName(rootFolderFallback);
+}
+
+function recordToWallpaperItem(rec: StoredPhotoRecord): WallpaperItem {
+  const album = normalizeAlbumName(rec.album);
+  return {
+    id: rec.id,
+    title: rec.title,
+    creator: rec.creator,
+    ...(album ? { album } : {}),
+    sourceUrl: `local-album://${encodeURIComponent(rec.creator)}/${encodeURIComponent(rec.title)}`,
+    imageUrl: makeLocalPhotoRef(rec.id),
+    sourceType: 'local-album' as const,
+    ...(rec.description ? { description: rec.description } : {}),
+    ...(rec.locationLabel ? { locationLabel: rec.locationLabel } : {}),
+    ...(typeof rec.latitude === 'number' ? { latitude: rec.latitude } : {}),
+    ...(typeof rec.longitude === 'number' ? { longitude: rec.longitude } : {}),
+    ...(rec.takenAt ? { takenAt: rec.takenAt } : {}),
+    ...(rec.metadataDiagnostic ? { metadataDiagnostic: rec.metadataDiagnostic } : {}),
+  };
+}
+
+interface DirectoryPickerHandleLike {
+  name: string;
+  queryPermission?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  requestPermission?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  values: () => AsyncIterable<{
+    kind: 'file' | 'directory';
+    name: string;
+    getFile?: () => Promise<File>;
+  }>;
+}
+
+export function supportsDirectoryPicker(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
+  );
+}
+
+export async function pickLocalDirectoryHandle(): Promise<DirectoryPickerHandleLike | null> {
+  if (!supportsDirectoryPicker()) return null;
+  const picker = (
+    window as unknown as {
+      showDirectoryPicker: (opts?: { mode?: 'read' }) => Promise<DirectoryPickerHandleLike>;
+    }
+  ).showDirectoryPicker;
+  const handle = await picker({ mode: 'read' });
+  await saveDirectoryHandle(handle);
+  return handle;
+}
+
+export async function saveDirectoryHandle(handle: DirectoryPickerHandleLike): Promise<void> {
+  try {
+    const db = await openAlbumDb();
+    const tx = db.transaction(FOLDER_HANDLES_STORE, 'readwrite');
+    tx.objectStore(FOLDER_HANDLES_STORE).put({
+      key: SAVED_FOLDER_KEY,
+      name: handle.name,
+      handle,
+      updatedAt: Date.now(),
+    });
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore WebView IndexedDB handle cloning restrictions
+  }
+}
+
+export async function loadSavedDirectoryHandleInfo(): Promise<{
+  name: string;
+  handle: DirectoryPickerHandleLike;
+} | null> {
+  try {
+    const db = await openAlbumDb();
+    const rec = await new Promise<
+      { key: string; name?: string; handle?: DirectoryPickerHandleLike } | undefined
+    >((resolve) => {
+      const tx = db.transaction(FOLDER_HANDLES_STORE, 'readonly');
+      const req = tx.objectStore(FOLDER_HANDLES_STORE).get(SAVED_FOLDER_KEY);
+      req.onsuccess = () =>
+        resolve(
+          req.result as
+            | { key: string; name?: string; handle?: DirectoryPickerHandleLike }
+            | undefined
+        );
+      req.onerror = () => resolve(undefined);
+    });
+    if (rec?.handle && typeof rec.handle.values === 'function') {
+      return { name: rec.name || rec.handle.name || 'Local Folder', handle: rec.handle };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearSavedDirectoryHandle(): Promise<void> {
+  try {
+    const db = await openAlbumDb();
+    const tx = db.transaction(FOLDER_HANDLES_STORE, 'readwrite');
+    tx.objectStore(FOLDER_HANDLES_STORE).delete(SAVED_FOLDER_KEY);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+export async function ensureDirectoryReadPermission(
+  handle: DirectoryPickerHandleLike
+): Promise<boolean> {
+  if (typeof handle.queryPermission === 'function') {
+    const current = await handle.queryPermission({ mode: 'read' });
+    if (current === 'granted') return true;
+  }
+  if (typeof handle.requestPermission === 'function') {
+    const next = await handle.requestPermission({ mode: 'read' });
+    return next === 'granted';
+  }
+  return true;
+}
+
+export async function collectFolderEntriesFromHandle(
+  handle: DirectoryPickerHandleLike
+): Promise<{ folderName: string; entries: FolderSyncEntry[] }> {
+  const folderName = sanitizeWallpaperText(handle.name, 64) || 'Local Folder';
+  const entries: FolderSyncEntry[] = [];
+
+  async function walk(dir: DirectoryPickerHandleLike, prefix: string): Promise<void> {
+    for await (const entry of dir.values()) {
+      if (entry.kind === 'directory') {
+        await walk(entry as unknown as DirectoryPickerHandleLike, `${prefix}${entry.name}/`);
+      } else if (entry.kind === 'file' && typeof entry.getFile === 'function') {
+        try {
+          const file = await entry.getFile();
+          if (isSupportedImageFile(file)) {
+            entries.push({
+              file,
+              relativePath: `${prefix}${entry.name}`,
+            });
+          }
+        } catch {
+          // Skip unreadable files without aborting folder scan
+        }
+      }
+    }
+  }
+
+  await walk(handle, `${folderName}/`);
+  return { folderName, entries };
 }
 
 function cleanFileName(name: string): string {
@@ -397,13 +695,30 @@ async function createCompactThumbnailBlob(sourceBlob: Blob): Promise<Blob | unde
     let drawable: CanvasImageSource;
 
     if (typeof createImageBitmap === 'function') {
+      const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error('bitmap-timeout')), ms);
+          p.then(
+            (val) => {
+              window.clearTimeout(timer);
+              resolve(val);
+            },
+            (err) => {
+              window.clearTimeout(timer);
+              reject(err);
+            }
+          );
+        });
       try {
-        bitmap = await createImageBitmap(sourceBlob, {
-          resizeWidth: 720,
-          resizeQuality: 'medium',
-        } as ImageBitmapOptions);
+        bitmap = await withTimeout(
+          createImageBitmap(sourceBlob, {
+            resizeWidth: 720,
+            resizeQuality: 'medium',
+          } as ImageBitmapOptions),
+          6000
+        );
       } catch {
-        bitmap = await createImageBitmap(sourceBlob);
+        bitmap = await withTimeout(createImageBitmap(sourceBlob), 6000);
       }
       srcW = bitmap.width;
       srcH = bitmap.height;
@@ -821,52 +1136,93 @@ export async function saveLocalAlbumFiles(
   files: FileList | File[],
   meta?: LocalAlbumUploadMeta
 ): Promise<WallpaperItem[]> {
-  const imageFiles = Array.from(files).filter((file) =>
-    ALLOWED_IMAGE_MIME_TYPES.has(file.type.toLowerCase())
-  );
+  const imageFiles = Array.from(files).filter((file) => isSupportedImageFile(file));
   if (imageFiles.length === 0) return [];
 
   const metaTitle = sanitizeWallpaperText(meta?.title, 80);
   const metaAuthor = sanitizeWallpaperText(meta?.author, 64);
   const metaAlbum = normalizeAlbumName(meta?.album);
+  const metaDescription = sanitizeWallpaperText(meta?.description, 320);
+  const metaLocationLabel = sanitizeWallpaperText(meta?.locationLabel, 100);
+  const metaHasCoords =
+    typeof meta?.latitude === 'number' &&
+    Number.isFinite(meta.latitude) &&
+    typeof meta?.longitude === 'number' &&
+    Number.isFinite(meta.longitude);
+  const storeDescMeta = meta?.extractMetadata !== false;
+  const useLocationDateTitle = Boolean(meta?.titleFromLocationDate);
 
-  // Pre-generate thumbnails before opening readwrite IndexedDB transaction (IDB transactions auto-close across awaits)
+  // Pre-generate thumbnails, fingerprints, and optional EXIF before opening readwrite IDB transaction
   const prepared: Array<{
     id: string;
     title: string;
     creator: string;
     relativeFolder: string;
+    relativePath?: string;
     fileName: string;
     file: File;
     thumbBlob?: Blob;
+    fingerprint?: string;
+    exif: PhotoMetadata;
+    resolvedLocationLabel?: string;
     createdAt: number;
   }> = [];
 
   for (let idx = 0; idx < imageFiles.length; idx += 1) {
     const file = imageFiles[idx];
     const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const relativeFolder =
-      'webkitRelativePath' in file &&
-      typeof file.webkitRelativePath === 'string' &&
-      file.webkitRelativePath.includes('/')
-        ? sanitizeWallpaperText(file.webkitRelativePath.split('/')[0], 64) || 'Device Album'
-        : 'Device Album';
+    const rawRel =
+      'webkitRelativePath' in file && typeof file.webkitRelativePath === 'string'
+        ? file.webkitRelativePath
+        : '';
+    const relativeFolder = rawRel.includes('/')
+      ? resolveAlbumFromRelativePath(rawRel) || 'Device Album'
+      : 'Device Album';
+
+    const creator = metaAuthor || relativeFolder;
+    const [thumbBlob, fingerprint, exif] = await Promise.all([
+      createCompactThumbnailBlob(file),
+      computePhotoFingerprint(file).catch(() => undefined),
+      extractJpegExifMetadata(file),
+    ]);
+
+    const itemLat = metaHasCoords ? meta!.latitude : exif.latitude;
+    const itemLon = metaHasCoords ? meta!.longitude : exif.longitude;
+    let resolvedLocationLabel = metaLocationLabel || exif.locationLabel || undefined;
+    if (useLocationDateTitle && !resolvedLocationLabel && itemLat !== undefined && itemLon !== undefined) {
+      resolvedLocationLabel = await reverseGeocodeLocationName(itemLat, itemLon);
+    }
+
+    const autoLocationDateTitle =
+      useLocationDateTitle && !metaTitle
+        ? buildLocationDateTitle({
+            locationName: resolvedLocationLabel,
+            takenAt: exif.takenAt,
+            latitude: itemLat,
+            longitude: itemLon,
+          })
+        : undefined;
 
     const title = metaTitle
       ? imageFiles.length === 1
         ? metaTitle
         : `${metaTitle} (${idx + 1})`
-      : sanitizeWallpaperText(cleanFileName(file.name), 80) || 'Local Album Photo';
-    const creator = metaAuthor || relativeFolder;
-    const thumbBlob = await createCompactThumbnailBlob(file);
+      : sanitizeWallpaperText(autoLocationDateTitle, 80) ||
+        sanitizeWallpaperText(cleanFileName(file.name), 80) ||
+        'Local Album Photo';
+
     prepared.push({
       id,
       title,
       creator,
       relativeFolder,
+      relativePath: rawRel || undefined,
       fileName: file.name,
       file,
       thumbBlob,
+      fingerprint,
+      exif,
+      resolvedLocationLabel,
       createdAt: Date.now() + idx,
     });
   }
@@ -877,6 +1233,10 @@ export async function saveLocalAlbumFiles(
   const createdItems: WallpaperItem[] = [];
 
   for (const item of prepared) {
+    const finalDescription = metaDescription || (storeDescMeta ? item.exif.description : undefined);
+    const finalLat = metaHasCoords ? meta!.latitude : item.exif.latitude;
+    const finalLon = metaHasCoords ? meta!.longitude : item.exif.longitude;
+    const finalLocationLabel = metaLocationLabel || item.resolvedLocationLabel;
     const record: StoredPhotoRecord = {
       id: item.id,
       title: item.title,
@@ -885,21 +1245,23 @@ export async function saveLocalAlbumFiles(
       blob: item.file,
       ...(item.thumbBlob ? { thumbBlob: item.thumbBlob } : {}),
       createdAt: item.createdAt,
+      ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
+      ...(item.relativePath ? { syncRelativePath: item.relativePath } : {}),
+      ...(finalDescription ? { description: finalDescription } : {}),
+      ...(finalLocationLabel ? { locationLabel: finalLocationLabel } : {}),
+      ...(typeof finalLat === 'number' ? { latitude: finalLat } : {}),
+      ...(typeof finalLon === 'number' ? { longitude: finalLon } : {}),
+      ...(item.exif.takenAt ? { takenAt: item.exif.takenAt } : {}),
+      ...(item.exif.metadataDiagnostic
+        ? { metadataDiagnostic: item.exif.metadataDiagnostic }
+        : {}),
     };
     store.put(record);
     if (item.thumbBlob) {
       registerThumbBlobUrl(item.id, item.thumbBlob);
     }
     touchFullResBlobUrl(item.id, item.file);
-    createdItems.push({
-      id: item.id,
-      title: item.title,
-      creator: item.creator,
-      ...(metaAlbum ? { album: metaAlbum } : {}),
-      sourceUrl: `local-album://${encodeURIComponent(item.relativeFolder)}/${encodeURIComponent(item.fileName)}`,
-      imageUrl: makeLocalPhotoRef(item.id),
-      sourceType: 'local-album',
-    });
+    createdItems.push(recordToWallpaperItem(record));
   }
 
   await new Promise<void>((resolve, reject) => {
@@ -911,11 +1273,314 @@ export async function saveLocalAlbumFiles(
   return createdItems;
 }
 
-export async function loadLocalAlbumWallpapers(): Promise<WallpaperItem[]> {
+/**
+ * Imports a local folder or syncs changes:
+ * - Deepest subfolder name becomes the album (root-level images use the main folder name).
+ * - Merges same-name subfolders case-insensitively reusing the existing album label.
+ * - Backfills content fingerprints on legacy stored photos.
+ * - Skips exact duplicates, moves existing photos whose subfolder changed without duplicating blobs,
+ *   and skips unreadable files without aborting the batch.
+ */
+export async function importOrSyncLocalFolder(
+  source: FileList | File[] | FolderSyncEntry[],
+  options?: {
+    extractMetadata?: boolean;
+    titleFromLocationDate?: boolean;
+    rootFolderName?: string;
+    onProgress?: (progress: FolderSyncProgress) => void;
+  }
+): Promise<FolderSyncResult> {
+  const storeDescMeta = options?.extractMetadata !== false;
+  const useLocationDateTitle = Boolean(options?.titleFromLocationDate);
+  const extractMeta = storeDescMeta || useLocationDateTitle;
+  const onProgress = options?.onProgress;
+
+  const rawEntries: Array<File | FolderSyncEntry> =
+    Array.isArray(source) ? source : Array.from(source as FileList);
+  const normalizedEntries: FolderSyncEntry[] = rawEntries
+    .map((entry): FolderSyncEntry => {
+      if ('relativePath' in entry && 'file' in entry) {
+        return entry;
+      }
+      const rel =
+        'webkitRelativePath' in entry && typeof entry.webkitRelativePath === 'string'
+          ? entry.webkitRelativePath
+          : entry.name;
+      return { file: entry, relativePath: rel };
+    })
+    .filter((entry) => isSupportedImageFile(entry.file));
+
+  // Derive main folder name from the first relative path if not explicitly supplied
+  let rootFolderName = normalizeAlbumName(options?.rootFolderName);
+  if (!rootFolderName) {
+    for (const entry of normalizedEntries) {
+      const cleaned = entry.relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (cleaned.includes('/')) {
+        rootFolderName = normalizeAlbumName(cleaned.split('/')[0]);
+        if (rootFolderName) break;
+      }
+    }
+  }
+  const finalFolderName = rootFolderName || 'Local Folder';
+
+  const db = await openAlbumDb();
+
+  // 1. Read all existing local photo records
+  const existingRecords: StoredPhotoRecord[] = await new Promise((resolve, reject) => {
+    const out: StoredPhotoRecord[] = [];
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve(out);
+        return;
+      }
+      if (cursor.value) out.push(cursor.value as StoredPhotoRecord);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+
+  // Case-insensitive album label registry so same-name subfolders merge cleanly
+  const canonicalAlbumByKey = new Map<string, string>();
+  const existingByFingerprint = new Map<string, StoredPhotoRecord>();
+  const legacyMissingFingerprint: StoredPhotoRecord[] = [];
+
+  for (const rec of existingRecords) {
+    const key = getAlbumPoolKey(rec.album);
+    if (key && rec.album && !canonicalAlbumByKey.has(key)) {
+      canonicalAlbumByKey.set(key, rec.album);
+    }
+    if (rec.fingerprint) {
+      existingByFingerprint.set(rec.fingerprint, rec);
+    } else if (rec.blob) {
+      legacyMissingFingerprint.push(rec);
+    }
+  }
+
+  // 2. Backfill fingerprints for legacy photos stored before this update
+  let backfilledCount = 0;
+  for (let i = 0; i < legacyMissingFingerprint.length; i += 1) {
+    const rec = legacyMissingFingerprint[i];
+    onProgress?.({
+      current: i + 1,
+      total: legacyMissingFingerprint.length,
+      added: 0,
+      moved: 0,
+      skipped: 0,
+      errors: 0,
+      phase: 'backfill',
+      currentFile: rec.title,
+    });
+    try {
+      const fp = await computePhotoFingerprint(rec.blob);
+      rec.fingerprint = fp;
+      existingByFingerprint.set(fp, rec);
+      const txW = db.transaction(STORE_NAME, 'readwrite');
+      txW.objectStore(STORE_NAME).put(rec);
+      await new Promise<void>((resolve, reject) => {
+        txW.oncomplete = () => resolve();
+        txW.onerror = () => reject(txW.error);
+      });
+      backfilledCount += 1;
+    } catch {
+      // Skip legacy record if unreadable
+    }
+  }
+
+  const resolveCanonicalAlbum = (candidate: string): string => {
+    const clean = normalizeAlbumName(candidate) || finalFolderName;
+    const key = clean.toLowerCase();
+    const existing = canonicalAlbumByKey.get(key);
+    if (existing) return existing;
+    canonicalAlbumByKey.set(key, clean);
+    return clean;
+  };
+
+  const addedItems: WallpaperItem[] = [];
+  const updatedItems: WallpaperItem[] = [];
+  let skippedCount = 0;
+  let errorCount = 0;
+  const total = normalizedEntries.length;
+
+  // 3. Scan entries sequentially in bounded batches so TV memory stays healthy
+  for (let idx = 0; idx < total; idx += 1) {
+    const entry = normalizedEntries[idx];
+    const file = entry.file;
+    onProgress?.({
+      current: idx + 1,
+      total,
+      added: addedItems.length,
+      moved: updatedItems.length,
+      skipped: skippedCount,
+      errors: errorCount,
+      phase: 'scan',
+      currentFile: file.name,
+    });
+
+    try {
+      const fp = await computePhotoFingerprint(file);
+      const rawAlbum = resolveAlbumFromRelativePath(entry.relativePath, finalFolderName);
+      const targetAlbum = resolveCanonicalAlbum(rawAlbum);
+      const targetAlbumKey = targetAlbum.toLowerCase();
+
+      const existing = existingByFingerprint.get(fp);
+      if (existing) {
+        const existingAlbumKey = getAlbumPoolKey(existing.album) ?? '';
+        const albumChanged = existingAlbumKey !== targetAlbumKey;
+        const pathChanged = existing.syncRelativePath !== entry.relativePath;
+        const missingLat = typeof existing.latitude !== 'number';
+        const missingLon = typeof existing.longitude !== 'number';
+        const missingLoc = !existing.locationLabel;
+        const missingDesc = !existing.description;
+        const missingDate = !existing.takenAt;
+        const missingDiag = !existing.metadataDiagnostic;
+        const needsMetadata =
+          missingLat || missingLon || missingLoc || (storeDescMeta && missingDesc) || missingDate || missingDiag;
+
+        if (albumChanged || pathChanged || needsMetadata) {
+          const exif = needsMetadata ? await extractJpegExifMetadata(file) : {};
+          const addLat = missingLat && typeof exif.latitude === 'number';
+          const addLon = missingLon && typeof exif.longitude === 'number';
+          const addLoc = missingLoc && Boolean(exif.locationLabel);
+          const addDesc = storeDescMeta && missingDesc && Boolean(exif.description);
+          const addDate = missingDate && Boolean(exif.takenAt);
+          const addDiag = missingDiag && Boolean(exif.metadataDiagnostic);
+          const addedMeta = addLat || addLon || addLoc || addDesc || addDate || addDiag;
+
+          if (albumChanged || pathChanged || addedMeta) {
+            const updatedRec: StoredPhotoRecord = {
+              ...existing,
+              album: targetAlbum,
+              creator: targetAlbum,
+              syncRelativePath: entry.relativePath,
+              ...(addDesc ? { description: exif.description } : {}),
+              ...(addLoc ? { locationLabel: exif.locationLabel } : {}),
+              ...(addLat ? { latitude: exif.latitude } : {}),
+              ...(addLon ? { longitude: exif.longitude } : {}),
+              ...(addDate ? { takenAt: exif.takenAt } : {}),
+              ...(addDiag ? { metadataDiagnostic: exif.metadataDiagnostic } : {}),
+            };
+            const txU = db.transaction(STORE_NAME, 'readwrite');
+            txU.objectStore(STORE_NAME).put(updatedRec);
+            await new Promise<void>((resolve, reject) => {
+              txU.oncomplete = () => resolve();
+              txU.onerror = () => reject(txU.error);
+            });
+            existingByFingerprint.set(fp, updatedRec);
+            if (albumChanged || addedMeta) {
+              updatedItems.push(recordToWallpaperItem(updatedRec));
+            } else {
+              skippedCount += 1;
+            }
+          } else {
+            skippedCount += 1;
+          }
+        } else {
+          skippedCount += 1;
+        }
+        continue;
+      }
+
+      const id = `local-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+      const [thumbBlob, exif] = await Promise.all([
+        createCompactThumbnailBlob(file),
+        extractJpegExifMetadata(file),
+      ]);
+
+      let resolvedLocationLabel: string | undefined = exif.locationLabel || undefined;
+      if (
+        useLocationDateTitle &&
+        !resolvedLocationLabel &&
+        typeof exif.latitude === 'number' &&
+        typeof exif.longitude === 'number'
+      ) {
+        resolvedLocationLabel = await reverseGeocodeLocationName(
+          exif.latitude,
+          exif.longitude
+        );
+      }
+
+      const autoTitle = useLocationDateTitle
+        ? buildLocationDateTitle({
+            locationName: resolvedLocationLabel,
+            takenAt: exif.takenAt,
+            latitude: exif.latitude,
+            longitude: exif.longitude,
+          })
+        : undefined;
+
+      const title =
+        sanitizeWallpaperText(autoTitle, 80) ||
+        sanitizeWallpaperText(cleanFileName(file.name), 80) ||
+        'Local Album Photo';
+
+      const record: StoredPhotoRecord = {
+        id,
+        title,
+        creator: targetAlbum,
+        album: targetAlbum,
+        blob: file,
+        ...(thumbBlob ? { thumbBlob } : {}),
+        createdAt: Date.now() + idx,
+        fingerprint: fp,
+        syncRelativePath: entry.relativePath,
+        ...(storeDescMeta && exif.description ? { description: exif.description } : {}),
+        ...(resolvedLocationLabel ? { locationLabel: resolvedLocationLabel } : {}),
+        ...(typeof exif.latitude === 'number' ? { latitude: exif.latitude } : {}),
+        ...(typeof exif.longitude === 'number' ? { longitude: exif.longitude } : {}),
+        ...(exif.takenAt ? { takenAt: exif.takenAt } : {}),
+        ...(exif.metadataDiagnostic ? { metadataDiagnostic: exif.metadataDiagnostic } : {}),
+      };
+
+      const txW = db.transaction(STORE_NAME, 'readwrite');
+      txW.objectStore(STORE_NAME).put(record);
+      await new Promise<void>((resolve, reject) => {
+        txW.oncomplete = () => resolve();
+        txW.onerror = () => reject(txW.error);
+      });
+
+      if (thumbBlob) {
+        registerThumbBlobUrl(id, thumbBlob);
+      }
+      existingByFingerprint.set(fp, record);
+      addedItems.push(recordToWallpaperItem(record));
+    } catch {
+      errorCount += 1;
+    }
+
+    // Yield briefly every 4 images so progress counter paints smoothly on TV WebViews
+    if (idx % 4 === 3) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  if (addedItems.length > 0 || updatedItems.length > 0) {
+    notifyLocalPhotoListeners();
+  }
+
+  return {
+    addedItems,
+    updatedItems,
+    skippedCount,
+    errorCount,
+    backfilledCount,
+    totalScanned: total,
+    folderName: finalFolderName,
+  };
+}
+
+const metadataBackfillAttemptedIds = new Set<string>();
+
+export async function loadLocalAlbumWallpapers(
+  onMetadataBackfilled?: (updatedItems: WallpaperItem[]) => void
+): Promise<WallpaperItem[]> {
   try {
     const db = await openAlbumDb();
     const itemsWithOrder: Array<{ createdAt: number; item: WallpaperItem }> = [];
     const backfillIds: string[] = [];
+    const metaBackfillIds: string[] = [];
 
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
@@ -934,18 +1599,21 @@ export async function loadLocalAlbumWallpapers(): Promise<WallpaperItem[]> {
             // Defer thumbnail backfill while giving immediate access via LRU on demand
             backfillIds.push(rec.id);
           }
-          const album = normalizeAlbumName(rec.album);
+          if (
+            rec.blob &&
+            !metadataBackfillAttemptedIds.has(rec.id) &&
+            (typeof rec.latitude !== 'number' ||
+              typeof rec.longitude !== 'number' ||
+              !rec.locationLabel ||
+              !rec.takenAt ||
+              !rec.description ||
+              !rec.metadataDiagnostic)
+          ) {
+            metaBackfillIds.push(rec.id);
+          }
           itemsWithOrder.push({
             createdAt: rec.createdAt,
-            item: {
-              id: rec.id,
-              title: rec.title,
-              creator: rec.creator,
-              ...(album ? { album } : {}),
-              sourceUrl: `local-album://${encodeURIComponent(rec.creator)}/${encodeURIComponent(rec.title)}`,
-              imageUrl: makeLocalPhotoRef(rec.id),
-              sourceType: 'local-album' as const,
-            },
+            item: recordToWallpaperItem(rec),
           });
         }
         cursor.continue();
@@ -957,9 +1625,81 @@ export async function loadLocalAlbumWallpapers(): Promise<WallpaperItem[]> {
     if (backfillIds.length > 0) {
       void backfillMissingLocalThumbs(backfillIds);
     }
+    if (metaBackfillIds.length > 0) {
+      void backfillMissingLocalMetadata(metaBackfillIds, onMetadataBackfilled);
+    }
     return itemsWithOrder.map((entry) => entry.item);
   } catch {
     return [];
+  }
+}
+
+async function backfillMissingLocalMetadata(
+  ids: string[],
+  onMetadataBackfilled?: (updatedItems: WallpaperItem[]) => void
+): Promise<void> {
+  const updatedBatch: WallpaperItem[] = [];
+  for (const id of ids) {
+    if (metadataBackfillAttemptedIds.has(id)) continue;
+    metadataBackfillAttemptedIds.add(id);
+    try {
+      const db = await openAlbumDb();
+      const rec = await new Promise<StoredPhotoRecord | undefined>((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(id);
+        req.onsuccess = () => resolve(req.result as StoredPhotoRecord | undefined);
+        req.onerror = () => resolve(undefined);
+      });
+      if (!rec?.blob) continue;
+
+      const missingLat = typeof rec.latitude !== 'number';
+      const missingLon = typeof rec.longitude !== 'number';
+      const missingLoc = !rec.locationLabel;
+      const missingDate = !rec.takenAt;
+      const missingDesc = !rec.description;
+      const missingDiag = !rec.metadataDiagnostic;
+      if (!missingLat && !missingLon && !missingLoc && !missingDate && !missingDesc && !missingDiag) continue;
+
+      const exif = await extractJpegExifMetadata(rec.blob);
+      const addLat = missingLat && typeof exif.latitude === 'number';
+      const addLon = missingLon && typeof exif.longitude === 'number';
+      const addLoc = missingLoc && Boolean(exif.locationLabel);
+      const addDate = missingDate && Boolean(exif.takenAt);
+      const addDesc = missingDesc && Boolean(exif.description);
+      const addDiag = Boolean(exif.metadataDiagnostic) && exif.metadataDiagnostic !== rec.metadataDiagnostic;
+      const refreshAutoDesc =
+        addLat &&
+        addLon &&
+        Boolean(rec.description) &&
+        rec.description!.startsWith('Taken: ') &&
+        !rec.description!.includes('Location: ') &&
+        Boolean(exif.description);
+      if (!addLat && !addLon && !addLoc && !addDate && !addDesc && !addDiag && !refreshAutoDesc) continue;
+
+      const updated: StoredPhotoRecord = {
+        ...rec,
+        ...(addLat ? { latitude: exif.latitude } : {}),
+        ...(addLon ? { longitude: exif.longitude } : {}),
+        ...(addLoc ? { locationLabel: exif.locationLabel } : {}),
+        ...(addDate ? { takenAt: exif.takenAt } : {}),
+        ...(addDesc || refreshAutoDesc ? { description: exif.description } : {}),
+        ...(addDiag ? { metadataDiagnostic: exif.metadataDiagnostic } : {}),
+      };
+
+      const txW = db.transaction(STORE_NAME, 'readwrite');
+      txW.objectStore(STORE_NAME).put(updated);
+      await new Promise<void>((resolve, reject) => {
+        txW.oncomplete = () => resolve();
+        txW.onerror = () => reject(txW.error);
+      });
+      updatedBatch.push(recordToWallpaperItem(updated));
+      await new Promise((r) => setTimeout(r, 40));
+    } catch {
+      // Ignore single metadata backfill failure
+    }
+  }
+  if (updatedBatch.length > 0 && onMetadataBackfilled) {
+    onMetadataBackfilled(updatedBatch);
   }
 }
 
@@ -1013,7 +1753,8 @@ export async function updateLocalAlbumMetadata(
   id: string,
   title: string,
   creator: string,
-  album?: string
+  album?: string,
+  extra?: LocalPhotoExtraMeta
 ): Promise<void> {
   const cleanTitle = sanitizeWallpaperText(title, 80) || 'Local Album Photo';
   const cleanCreator = sanitizeWallpaperText(creator, 64) || 'Device Album';
@@ -1037,6 +1778,32 @@ export async function updateLocalAlbumMetadata(
       updated.album = cleanAlbum;
     } else {
       delete updated.album;
+    }
+    if (extra) {
+      if (extra.description !== undefined) {
+        const cleanDesc = sanitizeWallpaperText(extra.description, 320);
+        if (cleanDesc) updated.description = cleanDesc;
+        else delete updated.description;
+      }
+      if (extra.locationLabel !== undefined) {
+        const cleanLoc = sanitizeWallpaperText(extra.locationLabel, 100);
+        if (cleanLoc) updated.locationLabel = cleanLoc;
+        else delete updated.locationLabel;
+      }
+      if (extra.latitude !== undefined || extra.longitude !== undefined) {
+        if (
+          typeof extra.latitude === 'number' &&
+          Number.isFinite(extra.latitude) &&
+          typeof extra.longitude === 'number' &&
+          Number.isFinite(extra.longitude)
+        ) {
+          updated.latitude = extra.latitude;
+          updated.longitude = extra.longitude;
+        } else {
+          delete updated.latitude;
+          delete updated.longitude;
+        }
+      }
     }
     store.put(updated);
   }

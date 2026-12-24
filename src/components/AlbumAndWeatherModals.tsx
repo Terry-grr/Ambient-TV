@@ -23,6 +23,7 @@ import {
   Search,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Tag,
   Trash2,
   Unlock,
@@ -53,13 +54,31 @@ import {
   searchWidescreenPublicImages,
 } from '../services/imageSearchService';
 import {
+  clearSavedDirectoryHandle,
+  collectFolderEntriesFromHandle,
+  ensureDirectoryReadPermission,
+  FolderSyncEntry,
+  FolderSyncProgress,
+  FolderSyncResult,
   getAlbumPoolKey,
+  importOrSyncLocalFolder,
+  loadSavedDirectoryHandleInfo,
   LocalAlbumUploadMeta,
+  LocalPhotoExtraMeta,
   normalizeAlbumName,
+  pickLocalDirectoryHandle,
   resolveWallpaperThumbnailUrl,
+  sanitizeWallpaperText,
   subscribeLocalPhotos,
   subscribePolyHavenCrops,
+  supportsDirectoryPicker,
 } from '../utils/albumStorage';
+import {
+  formatCoordinatePairInput,
+  parseCoordinatePairInput,
+  suggestPhotoTitleAndLocation,
+  SuggestPhotoNameTone,
+} from '../utils/photoMetadata';
 import {
   armTextInputBorderOnly,
   isActivelyEditingTextElement,
@@ -81,6 +100,7 @@ import {
 } from '../utils/contentSafetyFilter';
 import { QrPasteModal } from './QrPasteModal';
 import { QrPhotoUploadModal } from './QrPhotoUploadModal';
+import { ConfirmPhotoDetailsModal } from './ConfirmPhotoDetailsModal';
 import { QrManageApplyPayload } from '../services/systemSettings';
 
 export { QrDetailModal };
@@ -124,7 +144,8 @@ interface AlbumPickerModalProps {
   onRestoreSelectedWallpapers: (ids: string[]) => void;
   onClearUntickedRestorable: (untickedIds: string[]) => void;
   onSelectWallpaper: (wallpaperId: string) => void;
-  onUploadFiles: (files: FileList | File[], meta?: LocalAlbumUploadMeta) => Promise<void>;
+  onUploadFiles: (files: FileList | File[], meta?: LocalAlbumUploadMeta) => Promise<WallpaperItem[]>;
+  onFolderSyncComplete: (result: FolderSyncResult) => void;
   onDeleteLocalPhoto: (id: string) => Promise<void>;
   onHideCuratedWallpaper: (id: string) => void;
   onClearLocalAlbum: () => Promise<void>;
@@ -136,6 +157,10 @@ interface AlbumPickerModalProps {
       title: string;
       creator: string;
       licenseLabel?: string;
+      description?: string;
+      latitude?: number;
+      longitude?: number;
+      takenAt?: string;
     }>,
     album?: string,
     weatherTags?: WeatherTag[]
@@ -151,7 +176,8 @@ interface AlbumPickerModalProps {
     wallpaperId: string,
     title: string,
     creator: string,
-    album?: string
+    album?: string,
+    extra?: LocalPhotoExtraMeta
   ) => void;
   onApplyPhoneManageBatch: (payload: QrManageApplyPayload) => Promise<void>;
   onClose: () => void;
@@ -520,6 +546,7 @@ export const AlbumPickerModal = forwardRef<
       onClearUntickedRestorable,
       onSelectWallpaper,
       onUploadFiles,
+      onFolderSyncComplete,
       onDeleteLocalPhoto,
       onHideCuratedWallpaper,
       onClearLocalAlbum,
@@ -614,6 +641,26 @@ export const AlbumPickerModal = forwardRef<
     const [editTitle, setEditTitle] = useState('');
     const [editCreator, setEditCreator] = useState('');
     const [editAlbum, setEditAlbum] = useState('');
+    const [editDescription, setEditDescription] = useState('');
+    const [editLocationLabel, setEditLocationLabel] = useState('');
+    const [editCoords, setEditCoords] = useState('');
+    const [editCoordsError, setEditCoordsError] = useState<string | null>(null);
+    const [suggestingEditName, setSuggestingEditName] = useState(false);
+    const [editSuggestHint, setEditSuggestHint] = useState<{
+      text: string;
+      tone: SuggestPhotoNameTone;
+    } | null>(null);
+    const editLocationLabelRef = useRef('');
+    const editingTagsIdRef = useRef<string | null>(null);
+    const editSuggestAbortRef = useRef<AbortController | null>(null);
+    editLocationLabelRef.current = editLocationLabel;
+    editingTagsIdRef.current = editingTagsId;
+    useEffect(() => {
+      return () => {
+        editSuggestAbortRef.current?.abort();
+      };
+    }, []);
+    const [confirmQueue, setConfirmQueue] = useState<WallpaperItem[]>([]);
     const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
     const [gridCols, setGridCols] = useState<number>(() =>
       typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2
@@ -739,12 +786,193 @@ export const AlbumPickerModal = forwardRef<
       [setFocus]
     );
 
-  const handleFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const IMPORT_META_PREF_KEY = 'ambient_tv_import_photo_metadata_v1';
+  const [importMetadataEnabled, setImportMetadataEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(IMPORT_META_PREF_KEY);
+      if (saved === 'false') return false;
+      return true;
+    } catch {
+      return true;
+    }
+  });
+  const [savedSyncFolderName, setSavedSyncFolderName] = useState<string | null>(null);
+  const [folderSyncProgress, setFolderSyncProgress] = useState<FolderSyncProgress | null>(null);
+  const [folderSyncNotice, setFolderSyncNotice] = useState<string | null>(null);
+  const [folderSyncError, setFolderSyncError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadSavedDirectoryHandleInfo().then((info) => {
+      if (active && info?.name) {
+        setSavedSyncFolderName(info.name);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const TITLE_FROM_LOC_DATE_PREF_KEY = 'ambient_tv_title_from_location_date_v1';
+  const [titleFromLocationDateEnabled, setTitleFromLocationDateEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(TITLE_FROM_LOC_DATE_PREF_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleImportMetadata = () => {
+    setImportMetadataEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(IMPORT_META_PREF_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const toggleTitleFromLocationDate = () => {
+    setTitleFromLocationDateEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(TITLE_FROM_LOC_DATE_PREF_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const formatSyncSummary = (res: FolderSyncResult): string => {
+    const parts: string[] = [];
+    if (res.addedItems.length > 0) parts.push(`${res.addedItems.length} added`);
+    if (res.updatedItems.length > 0) parts.push(`${res.updatedItems.length} moved/updated`);
+    if (res.skippedCount > 0) parts.push(`${res.skippedCount} skipped`);
+    if (res.backfilledCount > 0) parts.push(`${res.backfilledCount} indexed`);
+    if (res.errorCount > 0) parts.push(`${res.errorCount} failed`);
+    return `${res.folderName}: ${parts.length > 0 ? parts.join(' · ') : 'Up to date'}.`;
+  };
+
+  const runFolderSyncFromEntries = async (
+    source: FileList | File[] | FolderSyncEntry[],
+    rootFolderName?: string
+  ) => {
     setUploading(true);
+    setFolderSyncError(null);
+    setFolderSyncNotice(null);
+    setFolderSyncProgress({
+      current: 0,
+      total: Array.isArray(source) ? source.length : source.length,
+      added: 0,
+      moved: 0,
+      skipped: 0,
+      errors: 0,
+      phase: 'scan',
+    });
+    try {
+      const res = await importOrSyncLocalFolder(source, {
+        extractMetadata: importMetadataEnabled,
+        titleFromLocationDate: titleFromLocationDateEnabled,
+        rootFolderName,
+        onProgress: (p) => setFolderSyncProgress(p),
+      });
+      onFolderSyncComplete(res);
+      setFolderSyncNotice(formatSyncSummary(res));
+      if (res.addedItems.length > 0) {
+        setConfirmQueue(res.addedItems);
+      }
+    } catch {
+      setFolderSyncError('Could not read all files from that folder. Please try again.');
+    } finally {
+      setFolderSyncProgress(null);
+      setUploading(false);
+    }
+  };
+
+  const handleSelectFolderClick = async () => {
+    if (supportsDirectoryPicker()) {
+      try {
+        const handle = await pickLocalDirectoryHandle();
+        if (!handle) return;
+        setSavedSyncFolderName(handle.name);
+        setUploading(true);
+        setFolderSyncError(null);
+        const collected = await collectFolderEntriesFromHandle(handle);
+        if (collected.entries.length === 0) {
+          setUploading(false);
+          setFolderSyncNotice(`No supported images found in "${collected.folderName}".`);
+          return;
+        }
+        await runFolderSyncFromEntries(collected.entries, collected.folderName);
+        return;
+      } catch (err) {
+        setUploading(false);
+        const name = (err as { name?: string })?.name;
+        if (name === 'AbortError') return;
+        // Fall through to webkitdirectory input on WebView restrictions
+      }
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleSyncLocalFolderClick = async () => {
+    if (supportsDirectoryPicker()) {
+      try {
+        const saved = await loadSavedDirectoryHandleInfo();
+        if (saved?.handle) {
+          const granted = await ensureDirectoryReadPermission(saved.handle);
+          if (!granted) {
+            setFolderSyncError('Folder read permission was denied.');
+            return;
+          }
+          setSavedSyncFolderName(saved.name);
+          setUploading(true);
+          setFolderSyncError(null);
+          const collected = await collectFolderEntriesFromHandle(saved.handle);
+          if (collected.entries.length === 0) {
+            setUploading(false);
+            setFolderSyncNotice(`No supported images found in "${collected.folderName}".`);
+            return;
+          }
+          await runFolderSyncFromEntries(collected.entries, collected.folderName);
+          return;
+        }
+      } catch (err) {
+        setUploading(false);
+        const name = (err as { name?: string })?.name;
+        if (name === 'AbortError') return;
+      }
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleFiles = async (files: File[] | FileList | null) => {
+    const picked = files ? (Array.isArray(files) ? files : Array.from(files)) : [];
+    if (picked.length === 0) return;
+    setUploading(true);
+    setFolderSyncError(null);
+    setFolderSyncNotice(null);
     try {
       const cleanAlbum = normalizeAlbumName(localAlbumInput);
-      await onUploadFiles(files, cleanAlbum ? { album: cleanAlbum } : undefined);
+      const added = await onUploadFiles(picked, {
+        ...(cleanAlbum ? { album: cleanAlbum } : {}),
+        extractMetadata: importMetadataEnabled,
+        titleFromLocationDate: titleFromLocationDateEnabled,
+      });
+      if (added.length > 0) {
+        setConfirmQueue(added);
+      } else {
+        setFolderSyncNotice('No supported image files were selected.');
+      }
+    } catch (err) {
+      setFolderSyncError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save the selected photo(s). Please try again.'
+      );
     } finally {
       setUploading(false);
     }
@@ -776,10 +1004,60 @@ export const AlbumPickerModal = forwardRef<
   );
 
   const openTagEditor = (item: WallpaperItem) => {
+    editSuggestAbortRef.current?.abort();
+    editSuggestAbortRef.current = null;
+    setSuggestingEditName(false);
+    setEditSuggestHint(null);
     setEditingTagsId(item.id);
     setEditTitle(item.title);
     setEditCreator(item.creator);
     setEditAlbum(item.album || '');
+    setEditDescription(item.description || '');
+    setEditLocationLabel(item.locationLabel || '');
+    setEditCoords(formatCoordinatePairInput(item.latitude, item.longitude));
+    setEditCoordsError(null);
+  };
+
+  const handleSuggestEditName = async () => {
+    if (!editingWallpaper || editingWallpaper.sourceType !== 'local-album' || suggestingEditName) {
+      return;
+    }
+    editSuggestAbortRef.current?.abort();
+    const controller = new AbortController();
+    editSuggestAbortRef.current = controller;
+    const reqItemId = editingWallpaper.id;
+
+    setSuggestingEditName(true);
+    setEditSuggestHint(null);
+    setEditCoordsError(null);
+
+    try {
+      const result = await suggestPhotoTitleAndLocation({
+        locationLabel: editLocationLabel,
+        coordsInput: editCoords,
+        takenAt: editingWallpaper.takenAt,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || editingTagsIdRef.current !== reqItemId) {
+        return;
+      }
+      if (result.coordsInvalid) {
+        setEditCoordsError(result.hint);
+      } else if (result.title) {
+        setEditTitle(result.title);
+        if (result.locationLabel && !editLocationLabelRef.current.trim()) {
+          setEditLocationLabel(result.locationLabel);
+        }
+      }
+      if (result.hint) {
+        setEditSuggestHint({ text: result.hint, tone: result.tone });
+      }
+    } finally {
+      if (editSuggestAbortRef.current === controller) {
+        editSuggestAbortRef.current = null;
+        setSuggestingEditName(false);
+      }
+    }
   };
 
   const closeTagEditor = () => {
@@ -800,19 +1078,65 @@ export const AlbumPickerModal = forwardRef<
           : 'Web Image');
       const nextAlbum = normalizeAlbumName(editAlbum);
       const prevAlbum = normalizeAlbumName(editingWallpaper.album);
+      const isLocal = editingWallpaper.sourceType === 'local-album';
+
+      let extraMeta: LocalPhotoExtraMeta | undefined;
+      let extraChanged = false;
+
+      if (isLocal) {
+        const nextDesc = sanitizeWallpaperText(editDescription, 320);
+        const prevDesc = sanitizeWallpaperText(editingWallpaper.description, 320);
+        const nextLoc = sanitizeWallpaperText(editLocationLabel, 100);
+        const prevLoc = sanitizeWallpaperText(editingWallpaper.locationLabel, 100);
+        const parsedCoords = parseCoordinatePairInput(editCoords);
+
+        if (parsedCoords.state === 'invalid') {
+          setEditCoordsError(
+            'Enter coordinates as "lat, lon" (for example, -41.2865, 174.7762) or leave blank.'
+          );
+          return;
+        }
+
+        const prevCoords = formatCoordinatePairInput(
+          editingWallpaper.latitude,
+          editingWallpaper.longitude
+        );
+        const nextCoordsStr =
+          parsedCoords.state === 'valid'
+            ? formatCoordinatePairInput(parsedCoords.latitude, parsedCoords.longitude)
+            : '';
+
+        if (nextDesc !== prevDesc || nextLoc !== prevLoc || nextCoordsStr !== prevCoords) {
+          extraChanged = true;
+          extraMeta = {
+            description: nextDesc,
+            locationLabel: nextLoc,
+            latitude: parsedCoords.state === 'valid' ? parsedCoords.latitude : null,
+            longitude: parsedCoords.state === 'valid' ? parsedCoords.longitude : null,
+          };
+        }
+      }
+
       if (
         nextTitle !== editingWallpaper.title ||
         nextCreator !== editingWallpaper.creator ||
-        nextAlbum !== prevAlbum
+        nextAlbum !== prevAlbum ||
+        extraChanged
       ) {
         onUpdateWallpaperMeta(
           editingWallpaper.id,
           nextTitle,
           nextCreator,
-          nextAlbum || undefined
+          nextAlbum || undefined,
+          extraMeta
         );
       }
     }
+    editSuggestAbortRef.current?.abort();
+    editSuggestAbortRef.current = null;
+    setSuggestingEditName(false);
+    setEditSuggestHint(null);
+    setEditCoordsError(null);
     setEditingTagsId(null);
   };
 
@@ -1026,7 +1350,14 @@ export const AlbumPickerModal = forwardRef<
 
   useEffect(() => {
     const onSubBack = (e: Event) => {
-      if (showUrlQrModal || showPhotoQrModal || showSearchQrModal || showManageQrModal) return;
+      if (
+        showUrlQrModal ||
+        showPhotoQrModal ||
+        showSearchQrModal ||
+        showManageQrModal ||
+        confirmQueue.length > 0
+      )
+        return;
       if (showStockAmbientInfoModal) {
         e.preventDefault();
         setShowStockAmbientInfoModal(false);
@@ -1087,6 +1418,7 @@ export const AlbumPickerModal = forwardRef<
     showPhotoQrModal,
     showSearchQrModal,
     showManageQrModal,
+    confirmQueue.length,
     showStockAmbientInfoModal,
     showRestoreModal,
     restorableWallpapers.length,
@@ -1539,12 +1871,14 @@ export const AlbumPickerModal = forwardRef<
       const localBtns: string[] = [
         'ap-local-select-photos',
         'ap-local-select-folder',
+        'ap-local-sync-folder',
         'ap-local-phone-qr',
       ];
       if (localWallpapers.length > 0) {
         localBtns.push('ap-local-clear');
       }
       rows.push(localBtns);
+      rows.push(['ap-local-metadata-toggle', 'ap-local-title-from-location-toggle']);
       rows.push(['ap-local-album-input']);
       if (namedAlbums.length > 0) {
         for (let i = 0; i < namedAlbums.length; i += cols) {
@@ -3127,7 +3461,7 @@ export const AlbumPickerModal = forwardRef<
                       Local Device Photos ({localWallpapers.length})
                     </h3>
                     <p className="mt-0.5 text-xs text-white/60">
-                      Add photos or an album folder from this device (defaults to weather tag None).
+                      Select photos into an optional album, or import a folder to auto-create albums from subfolder names.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -3155,12 +3489,32 @@ export const AlbumPickerModal = forwardRef<
                       onFocus={() => setFocus('ap-local-select-folder')}
                       onClick={() => {
                         setFocus('ap-local-select-folder');
-                        folderInputRef.current?.click();
+                        void handleSelectFolderClick();
                       }}
                       className="inline-flex min-h-[36px] items-center gap-2 rounded-xl border border-white/20 bg-white/8 px-3.5 text-xs font-medium text-white hover:bg-white/15 disabled:opacity-50"
                     >
                       <FolderOpen size={15} />
                       <span>Select Folder</span>
+                    </button>
+
+                    <button
+                      ref={setControlRef('ap-local-sync-folder')}
+                      type="button"
+                      disabled={uploading}
+                      data-tv-focus={focusedId === 'ap-local-sync-folder' ? 'true' : undefined}
+                      onFocus={() => setFocus('ap-local-sync-folder')}
+                      onClick={() => {
+                        setFocus('ap-local-sync-folder');
+                        void handleSyncLocalFolderClick();
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-2 rounded-xl border border-white/20 bg-white/8 px-3.5 text-xs font-medium text-white hover:bg-white/15 disabled:opacity-50"
+                    >
+                      <RefreshCw size={14} />
+                      <span>
+                        {savedSyncFolderName
+                          ? `Sync Folder (${savedSyncFolderName})`
+                          : 'Sync Local Folder'}
+                      </span>
                     </button>
 
                     <button
@@ -3191,6 +3545,9 @@ export const AlbumPickerModal = forwardRef<
                         onFocus={() => setFocus('ap-local-clear')}
                         onClick={() => {
                           setFocus('ap-local-select-photos');
+                          setSavedSyncFolderName(null);
+                          setFolderSyncNotice(null);
+                          void clearSavedDirectoryHandle();
                           void onClearLocalAlbum();
                         }}
                         className="inline-flex min-h-[36px] items-center gap-2 rounded-xl border border-red-400/25 bg-red-500/10 px-3 text-xs font-medium text-red-200 hover:bg-red-500/20"
@@ -3201,6 +3558,76 @@ export const AlbumPickerModal = forwardRef<
                     )}
                   </div>
                 </div>
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    ref={setControlRef('ap-local-metadata-toggle')}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={importMetadataEnabled}
+                    data-tv-focus={focusedId === 'ap-local-metadata-toggle' ? 'true' : undefined}
+                    onFocus={() => setFocus('ap-local-metadata-toggle')}
+                    onClick={() => {
+                      setFocus('ap-local-metadata-toggle');
+                      toggleImportMetadata();
+                    }}
+                    className={`inline-flex min-h-[34px] items-center gap-2 rounded-xl border px-3 py-1.5 text-left text-xs transition-colors ${
+                      importMetadataEnabled
+                        ? 'border-white/30 bg-white/10 text-white'
+                        : 'border-white/12 bg-black/25 text-white/60 hover:bg-white/5'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        importMetadataEnabled
+                          ? 'border-white bg-white text-[#07080A]'
+                          : 'border-white/35 bg-transparent'
+                      }`}
+                    >
+                      {importMetadataEnabled && <Check size={12} strokeWidth={3} />}
+                    </span>
+                    <span>Import date &amp; GPS metadata into description (offline)</span>
+                  </button>
+                  <button
+                    ref={setControlRef('ap-local-title-from-location-toggle')}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={titleFromLocationDateEnabled}
+                    data-tv-focus={
+                      focusedId === 'ap-local-title-from-location-toggle' ? 'true' : undefined
+                    }
+                    onFocus={() => setFocus('ap-local-title-from-location-toggle')}
+                    onClick={() => {
+                      setFocus('ap-local-title-from-location-toggle');
+                      toggleTitleFromLocationDate();
+                    }}
+                    title="Builds imported photo titles from the location name (looked up via OpenStreetMap when GPS is present) and capture date"
+                    className={`inline-flex min-h-[34px] items-center gap-2 rounded-xl border px-3 py-1.5 text-left text-xs transition-colors ${
+                      titleFromLocationDateEnabled
+                        ? 'border-white/30 bg-white/10 text-white'
+                        : 'border-white/12 bg-black/25 text-white/60 hover:bg-white/5'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        titleFromLocationDateEnabled
+                          ? 'border-white bg-white text-[#07080A]'
+                          : 'border-white/35 bg-transparent'
+                      }`}
+                    >
+                      {titleFromLocationDateEnabled && <Check size={12} strokeWidth={3} />}
+                    </span>
+                    <span>Use location &amp; date for photo title</span>
+                  </button>
+                  <span className="text-[11px] text-white/45">
+                    Deepest subfolder name becomes the album · duplicates skipped · moved photos update automatically.
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-amber-200/75">
+                  Android tip: picking photos through Files / Documents keeps original GPS metadata (the Gallery / Photo Picker often strips location).
+                </p>
 
                 <div className="mt-2 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2.5">
                   <input
@@ -3272,6 +3699,45 @@ export const AlbumPickerModal = forwardRef<
                   </div>
                 )}
 
+                {folderSyncProgress && (
+                  <div className="mt-2 rounded-xl border border-white/12 bg-black/30 px-3 py-2 text-xs text-white/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {folderSyncProgress.phase === 'backfill'
+                          ? `Indexing existing photos (${folderSyncProgress.current}/${folderSyncProgress.total})`
+                          : `Scanning ${folderSyncProgress.current}/${folderSyncProgress.total}`}
+                      </span>
+                      {folderSyncProgress.phase === 'scan' && (
+                        <span className="tabular-nums text-[11px] text-white/55">
+                          +{folderSyncProgress.added} added · {folderSyncProgress.moved} moved · {folderSyncProgress.skipped} skipped
+                          {folderSyncProgress.errors > 0 ? ` · ${folderSyncProgress.errors} failed` : ''}
+                        </span>
+                      )}
+                    </div>
+                    {folderSyncProgress.total > 0 && (
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-white transition-all duration-150"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (folderSyncProgress.current / folderSyncProgress.total) * 100
+                              )
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {folderSyncNotice && (
+                  <p className="mt-2 text-xs text-emerald-300">{folderSyncNotice}</p>
+                )}
+                {folderSyncError && (
+                  <p className="mt-2 text-xs text-red-300">{folderSyncError}</p>
+                )}
                 {photoQrNotice && (
                   <p className="mt-2 text-xs text-emerald-300">{photoQrNotice}</p>
                 )}
@@ -3283,8 +3749,11 @@ export const AlbumPickerModal = forwardRef<
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    void handleFiles(e.target.files);
+                    const picked = e.target.files ? Array.from(e.target.files) : [];
                     e.target.value = '';
+                    if (picked.length > 0) {
+                      void handleFiles(picked);
+                    }
                   }}
                 />
                 <input
@@ -3295,8 +3764,11 @@ export const AlbumPickerModal = forwardRef<
                   {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
                   className="hidden"
                   onChange={(e) => {
-                    void handleFiles(e.target.files);
+                    const picked = e.target.files ? Array.from(e.target.files) : [];
                     e.target.value = '';
+                    if (picked.length > 0) {
+                      void runFolderSyncFromEntries(picked);
+                    }
                   }}
                 />
               </div>
@@ -3526,6 +3998,10 @@ export const AlbumPickerModal = forwardRef<
                   title: item.title,
                   creator: item.creator,
                   licenseLabel: item.licenseLabel,
+                  ...(item.description ? { description: item.description } : {}),
+                  ...(typeof item.latitude === 'number' ? { latitude: item.latitude } : {}),
+                  ...(typeof item.longitude === 'number' ? { longitude: item.longitude } : {}),
+                  ...(item.takenAt ? { takenAt: item.takenAt } : {}),
                 })),
                 cleanAlbum || undefined,
                 searchWeatherTags
@@ -4350,12 +4826,25 @@ export const AlbumPickerModal = forwardRef<
                   editingWallpaper.sourceType === 'custom-urls') && (
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <div>
-                      <label
-                        htmlFor="edit-bg-title"
-                        className="mb-1 block text-[11px] font-medium text-white/65"
-                      >
-                        Title
-                      </label>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="edit-bg-title"
+                          className="block text-[11px] font-medium text-white/65"
+                        >
+                          Title
+                        </label>
+                        {editingWallpaper.sourceType === 'local-album' && (
+                          <button
+                            type="button"
+                            onClick={handleSuggestEditName}
+                            disabled={suggestingEditName}
+                            className="inline-flex min-h-[26px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2 text-[10px] font-medium text-white/85 transition-colors hover:bg-white/15 disabled:opacity-55"
+                          >
+                            <Sparkles size={11} />
+                            <span>{suggestingEditName ? 'Looking up…' : 'Suggest Name'}</span>
+                          </button>
+                        )}
+                      </div>
                       <input
                         id="edit-bg-title"
                         type="text"
@@ -4378,7 +4867,7 @@ export const AlbumPickerModal = forwardRef<
                     <div>
                       <label
                         htmlFor="edit-bg-creator"
-                        className="mb-1 block text-[11px] font-medium text-white/65"
+                        className="mb-1 block text-[11px] font-medium text-white/65 sm:mt-[6px]"
                       >
                         Author
                       </label>
@@ -4401,6 +4890,19 @@ export const AlbumPickerModal = forwardRef<
                         className="min-h-[38px] w-full rounded-xl border border-white/15 bg-black/45 px-3 text-xs text-white placeholder:text-white/40 focus:border-white/40 focus:outline-none"
                       />
                     </div>
+                    {editingWallpaper.sourceType === 'local-album' && editSuggestHint && (
+                      <p
+                        className={`text-[11px] sm:col-span-2 ${
+                          editSuggestHint.tone === 'ok'
+                            ? 'text-emerald-300/90'
+                            : editSuggestHint.tone === 'warn'
+                            ? 'text-amber-300'
+                            : 'text-white/60'
+                        }`}
+                      >
+                        {editSuggestHint.text}
+                      </p>
+                    )}
                     <div className="sm:col-span-2">
                       <label
                         htmlFor="edit-bg-album"
@@ -4459,6 +4961,111 @@ export const AlbumPickerModal = forwardRef<
                         </div>
                       )}
                     </div>
+
+                    {editingWallpaper.sourceType === 'local-album' && (
+                      <>
+                        <div className="sm:col-span-2">
+                          <label
+                            htmlFor="edit-bg-description"
+                            className="mb-1 block text-[11px] font-medium text-white/65"
+                          >
+                            Description (optional)
+                          </label>
+                          <textarea
+                            id="edit-bg-description"
+                            value={editDescription}
+                            onChange={(e) => setEditDescription(e.target.value)}
+                            maxLength={320}
+                            rows={2}
+                            placeholder="Notes about this photo (shown in Artwork Details QR dialog)"
+                            className="w-full resize-none rounded-xl border border-white/15 bg-black/45 px-3 py-2 text-xs text-white placeholder:text-white/40 focus:border-white/40 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="edit-bg-location"
+                            className="mb-1 block text-[11px] font-medium text-white/65"
+                          >
+                            Location note (optional)
+                          </label>
+                          <input
+                            id="edit-bg-location"
+                            type="text"
+                            value={editLocationLabel}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === 'Enter' &&
+                                isActivelyEditingTextElement(e.currentTarget)
+                              ) {
+                                e.preventDefault();
+                                armTextInputBorderOnly(e.currentTarget);
+                              }
+                            }}
+                            onChange={(e) => setEditLocationLabel(e.target.value)}
+                            maxLength={100}
+                            placeholder="e.g. Milford Sound, New Zealand"
+                            className="min-h-[38px] w-full rounded-xl border border-white/15 bg-black/45 px-3 text-xs text-white placeholder:text-white/40 focus:border-white/40 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="edit-bg-coords"
+                            className="mb-1 block text-[11px] font-medium text-white/65"
+                          >
+                            GPS coordinates (optional)
+                          </label>
+                          <input
+                            id="edit-bg-coords"
+                            type="text"
+                            value={editCoords}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === 'Enter' &&
+                                isActivelyEditingTextElement(e.currentTarget)
+                              ) {
+                                e.preventDefault();
+                                armTextInputBorderOnly(e.currentTarget);
+                              }
+                            }}
+                            onChange={(e) => {
+                              setEditCoords(e.target.value);
+                              if (editCoordsError) setEditCoordsError(null);
+                            }}
+                            maxLength={64}
+                            placeholder="-44.6414, 167.8974"
+                            className={`min-h-[38px] w-full rounded-xl border bg-black/45 px-3 text-xs text-white placeholder:text-white/40 focus:outline-none ${
+                              editCoordsError
+                                ? 'border-amber-400/70 focus:border-amber-300'
+                                : 'border-white/15 focus:border-white/40'
+                            }`}
+                          />
+                        </div>
+                        {editCoordsError ? (
+                          <p className="text-[11px] text-amber-300 sm:col-span-2">
+                            {editCoordsError}
+                          </p>
+                        ) : typeof editingWallpaper.latitude === 'number' &&
+                          typeof editingWallpaper.longitude === 'number' ? (
+                          <p className="text-[11px] text-emerald-300/85 sm:col-span-2">
+                            {editingWallpaper.metadataDiagnostic ||
+                              'GPS location detected from photo metadata.'}
+                          </p>
+                        ) : editingWallpaper.metadataDiagnostic ? (
+                          <p
+                            className={`text-[11px] sm:col-span-2 ${
+                              editingWallpaper.metadataDiagnostic.startsWith('Place name detected')
+                                ? 'text-emerald-300/85'
+                                : editingWallpaper.metadataDiagnostic.includes('strips location') ||
+                                  editingWallpaper.metadataDiagnostic.includes('zeroed out')
+                                ? 'text-amber-300/90'
+                                : 'text-white/55'
+                            }`}
+                          >
+                            {editingWallpaper.metadataDiagnostic}
+                          </p>
+                        ) : null}
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -4548,13 +5155,18 @@ export const AlbumPickerModal = forwardRef<
       {showPhotoQrModal && (
         <QrPhotoUploadModal
           defaultAlbum={localAlbumInput}
+          extractMetadata={importMetadataEnabled}
+          titleFromLocationDate={titleFromLocationDateEnabled}
           onUploadFiles={onUploadFiles}
-          onClose={(count) => {
+          onClose={(count, uploadedItems) => {
             setShowPhotoQrModal(false);
             if (count > 0) {
               setPhotoQrNotice(
                 `Added ${count} ${count === 1 ? 'photo' : 'photos'} from phone.`
               );
+              if (uploadedItems && uploadedItems.length > 0) {
+                setConfirmQueue(uploadedItems);
+              }
             }
             setFocus('ap-local-phone-qr');
             requestAnimationFrame(() => {
@@ -4565,6 +5177,32 @@ export const AlbumPickerModal = forwardRef<
                 localPhotoQrBtnRef.current?.focus({ preventScroll: true });
               }
             });
+          }}
+        />
+      )}
+
+      {confirmQueue.length > 0 && (
+        <ConfirmPhotoDetailsModal
+          items={confirmQueue}
+          namedAlbums={namedAlbums}
+          onSaveItem={(id, nextTitle, nextCreator, nextAlbum, extra) => {
+            onUpdateWallpaperMeta(id, nextTitle, nextCreator, nextAlbum, extra);
+          }}
+          onFinish={(confirmedCount, skippedCount) => {
+            setConfirmQueue([]);
+            if (confirmedCount > 0 && skippedCount > 0) {
+              setFolderSyncNotice(
+                `Confirmed ${confirmedCount} ${confirmedCount === 1 ? 'photo' : 'photos'} · skipped ${skippedCount}.`
+              );
+            } else if (confirmedCount > 0) {
+              setFolderSyncNotice(
+                `Confirmed details for ${confirmedCount} ${confirmedCount === 1 ? 'photo' : 'photos'}.`
+              );
+            } else if (skippedCount > 0) {
+              setFolderSyncNotice(
+                `Skipped info confirmation (${skippedCount} ${skippedCount === 1 ? 'photo' : 'photos'} saved).`
+              );
+            }
           }}
         />
       )}

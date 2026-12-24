@@ -35,10 +35,12 @@ import {
   clearLocalAlbumPhotos,
   deletePolyHavenCrop,
   ensurePolyHavenCropResolved,
+  FolderSyncResult,
   getAlbumPoolKey,
   hydratePolyHavenCrops,
   loadLocalAlbumWallpapers,
   LocalAlbumUploadMeta,
+  LocalPhotoExtraMeta,
   normalizeAlbumName,
   releaseBackgroundThumbCaches,
   releaseUnusedFullResUrls,
@@ -725,7 +727,11 @@ export default function App() {
     let active = true;
     const cropAbortController = new AbortController();
     let backfillTimer: number | null = null;
-    void loadLocalAlbumWallpapers().then((loaded) => {
+    void loadLocalAlbumWallpapers((backfilledItems) => {
+      if (!active || backfilledItems.length === 0) return;
+      const byId = new Map(backfilledItems.map((item) => [item.id, item]));
+      setLocalWallpapers((prev) => prev.map((item) => byId.get(item.id) ?? item));
+    }).then((loaded) => {
       if (active) setLocalWallpapers(loaded);
     });
     void Promise.all([ensureSeedCatalogLoaded(), hydratePolyHavenCrops()]).then(
@@ -940,8 +946,35 @@ export default function App() {
             ? sanitizeWallpaperText(ed.creator, 64) || 'Device Album'
             : w.creator;
           const nextAlbum = ed.hasAlbum ? normalizeAlbumName(ed.album) : w.album;
-          if (ed.hasTitle || ed.hasCreator || ed.hasAlbum) {
-            void updateLocalAlbumMetadata(w.id, nextTitle, nextCreator, nextAlbum);
+          const extraMeta: LocalPhotoExtraMeta = {};
+          let hasExtra = false;
+          if (ed.hasDescription) {
+            extraMeta.description = ed.description ?? '';
+            hasExtra = true;
+          }
+          if (ed.hasLocationLabel) {
+            extraMeta.locationLabel = ed.locationLabel ?? '';
+            hasExtra = true;
+          }
+          if (ed.hasCoords) {
+            extraMeta.latitude =
+              typeof ed.latitude === 'number' && Number.isFinite(ed.latitude)
+                ? ed.latitude
+                : null;
+            extraMeta.longitude =
+              typeof ed.longitude === 'number' && Number.isFinite(ed.longitude)
+                ? ed.longitude
+                : null;
+            hasExtra = true;
+          }
+          if (ed.hasTitle || ed.hasCreator || ed.hasAlbum || hasExtra) {
+            void updateLocalAlbumMetadata(
+              w.id,
+              nextTitle,
+              nextCreator,
+              nextAlbum,
+              hasExtra ? extraMeta : undefined
+            );
           }
           const updated: WallpaperItem = {
             ...w,
@@ -952,6 +985,28 @@ export default function App() {
             updated.album = nextAlbum;
           } else {
             delete updated.album;
+          }
+          if (ed.hasDescription) {
+            const cleanDesc = sanitizeWallpaperText(ed.description, 320);
+            if (cleanDesc) updated.description = cleanDesc;
+            else delete updated.description;
+          }
+          if (ed.hasLocationLabel) {
+            const cleanLoc = sanitizeWallpaperText(ed.locationLabel, 100);
+            if (cleanLoc) updated.locationLabel = cleanLoc;
+            else delete updated.locationLabel;
+          }
+          if (ed.hasCoords) {
+            if (
+              typeof extraMeta.latitude === 'number' &&
+              typeof extraMeta.longitude === 'number'
+            ) {
+              updated.latitude = extraMeta.latitude;
+              updated.longitude = extraMeta.longitude;
+            } else {
+              delete updated.latitude;
+              delete updated.longitude;
+            }
           }
           return updated;
         });
@@ -4334,7 +4389,7 @@ export default function App() {
             }
           }}
           onSelectWallpaper={selectMainWallpaper}
-          onUploadFiles={async (files, meta?: LocalAlbumUploadMeta) => {
+          onUploadFiles={async (files, meta?: LocalAlbumUploadMeta): Promise<WallpaperItem[]> => {
             const added = await saveLocalAlbumFiles(files, meta);
             if (added.length > 0) {
               setLocalWallpapers((prev) => [...prev, ...added]);
@@ -4358,6 +4413,46 @@ export default function App() {
                 };
               });
               selectMainWallpaper(added[0].id);
+            }
+            return added;
+          }}
+          onFolderSyncComplete={(result: FolderSyncResult) => {
+            if (result.addedItems.length === 0 && result.updatedItems.length === 0) {
+              return;
+            }
+            const updatedById = new Map(result.updatedItems.map((item) => [item.id, item]));
+            setLocalWallpapers((prev) => {
+              const next = prev.map((item) => updatedById.get(item.id) ?? item);
+              const existingIds = new Set(next.map((item) => item.id));
+              for (const added of result.addedItems) {
+                if (!existingIds.has(added.id)) {
+                  next.push(added);
+                  existingIds.add(added.id);
+                }
+              }
+              return next;
+            });
+            setSettings((s) => {
+              const nextCustom = { ...s.customAlbumPools };
+              let hasUntagged = false;
+              for (const item of [...result.addedItems, ...result.updatedItems]) {
+                const key = getAlbumPoolKey(item.album);
+                if (key) {
+                  nextCustom[key] = nextCustom[key] ?? true;
+                } else {
+                  hasUntagged = true;
+                }
+              }
+              return {
+                ...s,
+                customAlbumPools: nextCustom,
+                slideshowPools: hasUntagged
+                  ? { ...s.slideshowPools, 'local-album': true }
+                  : s.slideshowPools,
+              };
+            });
+            if (result.addedItems.length > 0) {
+              selectMainWallpaper(result.addedItems[0].id);
             }
           }}
           onDeleteLocalPhoto={async (id) => {
@@ -4450,6 +4545,10 @@ export default function App() {
               sourceUrl: string;
               title: string;
               creator: string;
+              description?: string;
+              latitude?: number;
+              longitude?: number;
+              takenAt?: string;
               idx: number;
             }> = [];
 
@@ -4469,6 +4568,13 @@ export default function App() {
                   : isSafeHttpUrl(rawUrl)
                   ? rawUrl
                   : '';
+              const cleanDesc = sanitizeWallpaperText(entry.description, 320);
+              const cleanTakenAt = sanitizeWallpaperText(entry.takenAt, 40);
+              const hasCoords =
+                typeof entry.latitude === 'number' &&
+                Number.isFinite(entry.latitude) &&
+                typeof entry.longitude === 'number' &&
+                Number.isFinite(entry.longitude);
 
               if (isPolyHavenTonemappedUrl(rawUrl)) {
                 const slug = extractPolyHavenSlug(rawUrl, safeSource);
@@ -4482,6 +4588,9 @@ export default function App() {
                   sourceUrl: safeSource || `https://polyhaven.com/a/${encodeURIComponent(slug)}`,
                   title: cleanTitle,
                   creator: creatorWithLic,
+                  ...(cleanDesc ? { description: cleanDesc } : {}),
+                  ...(hasCoords ? { latitude: entry.latitude, longitude: entry.longitude } : {}),
+                  ...(cleanTakenAt ? { takenAt: cleanTakenAt } : {}),
                   idx,
                 });
                 return;
@@ -4500,6 +4609,9 @@ export default function App() {
                 imageUrl: rawUrl,
                 sourceType: 'custom-urls',
                 weatherTags: finalTags,
+                ...(cleanDesc ? { description: cleanDesc } : {}),
+                ...(hasCoords ? { latitude: entry.latitude, longitude: entry.longitude } : {}),
+                ...(cleanTakenAt ? { takenAt: cleanTakenAt } : {}),
               });
             });
 
@@ -4547,6 +4659,11 @@ export default function App() {
                         imageUrl: cropRef,
                         sourceType: 'custom-urls',
                         weatherTags: finalTags,
+                        ...(p.description ? { description: p.description } : {}),
+                        ...(typeof p.latitude === 'number' && typeof p.longitude === 'number'
+                          ? { latitude: p.latitude, longitude: p.longitude }
+                          : {}),
+                        ...(p.takenAt ? { takenAt: p.takenAt } : {}),
                       };
                       return item;
                     })
@@ -4648,7 +4765,7 @@ export default function App() {
               ambientUiHideSec: Math.min(3600, Math.max(1, Math.round(sec))),
             }))
           }
-          onUpdateWallpaperMeta={(id, title, creator, album) => {
+          onUpdateWallpaperMeta={(id, title, creator, album, extra?: LocalPhotoExtraMeta) => {
             const cleanTitle = sanitizeWallpaperText(title, 80);
             const cleanCreator = sanitizeWallpaperText(creator, 64);
             const cleanAlbum = normalizeAlbumName(album);
@@ -4658,7 +4775,7 @@ export default function App() {
               if (!prev.some((w) => w.id === id)) return prev;
               const nextTitle = cleanTitle || 'Local Album Photo';
               const nextCreator = cleanCreator || 'Device Album';
-              void updateLocalAlbumMetadata(id, nextTitle, nextCreator, cleanAlbum);
+              void updateLocalAlbumMetadata(id, nextTitle, nextCreator, cleanAlbum, extra);
               return prev.map((w) => {
                 if (w.id !== id) return w;
                 const updated: WallpaperItem = { ...w, title: nextTitle, creator: nextCreator };
@@ -4666,6 +4783,32 @@ export default function App() {
                   updated.album = cleanAlbum;
                 } else {
                   delete updated.album;
+                }
+                if (extra) {
+                  if (extra.description !== undefined) {
+                    const cleanDesc = sanitizeWallpaperText(extra.description, 320);
+                    if (cleanDesc) updated.description = cleanDesc;
+                    else delete updated.description;
+                  }
+                  if (extra.locationLabel !== undefined) {
+                    const cleanLoc = sanitizeWallpaperText(extra.locationLabel, 100);
+                    if (cleanLoc) updated.locationLabel = cleanLoc;
+                    else delete updated.locationLabel;
+                  }
+                  if (extra.latitude !== undefined || extra.longitude !== undefined) {
+                    if (
+                      typeof extra.latitude === 'number' &&
+                      Number.isFinite(extra.latitude) &&
+                      typeof extra.longitude === 'number' &&
+                      Number.isFinite(extra.longitude)
+                    ) {
+                      updated.latitude = extra.latitude;
+                      updated.longitude = extra.longitude;
+                    } else {
+                      delete updated.latitude;
+                      delete updated.longitude;
+                    }
+                  }
                 }
                 return updated;
               });

@@ -15,6 +15,11 @@ import {
   isExplicitOrUnsafeCandidate,
   isSearchQueryBlocked,
 } from '../utils/contentSafetyFilter';
+import {
+  formatCaptureDate,
+  isValidCoordinates,
+  parseGpsCoordinate,
+} from '../utils/photoMetadata';
 
 export const WIDESCREEN_MIN_WIDTH = 1280;
 export const WIDESCREEN_MIN_HEIGHT = 720;
@@ -52,6 +57,10 @@ export interface SearchImageResult {
   width: number;
   height: number;
   sourceName: SearchArchiveName;
+  description?: string;
+  latitude?: number;
+  longitude?: number;
+  takenAt?: string;
 }
 
 export interface SearchImagesResponse {
@@ -283,6 +292,9 @@ async function queryWikimediaArchive(
               Categories?: { value?: string };
               ImageDescription?: { value?: string };
               ObjectName?: { value?: string };
+              GPSLatitude?: { value?: string | number };
+              GPSLongitude?: { value?: string | number };
+              DateTimeOriginal?: { value?: string };
             };
           }>;
         }
@@ -369,6 +381,17 @@ async function queryWikimediaArchive(
       ? info.thumbheight
       : Math.round((displayW * origH) / origW);
 
+    const rawDescription = sanitizeWallpaperText(
+      stripHtml(info.extmetadata?.ImageDescription?.value ?? ''),
+      320
+    );
+    const wmLat = parseGpsCoordinate(info.extmetadata?.GPSLatitude?.value);
+    const wmLon = parseGpsCoordinate(info.extmetadata?.GPSLongitude?.value);
+    const hasWmCoords = isValidCoordinates(wmLat, wmLon);
+    const wmTakenAt = formatCaptureDate(
+      stripHtml(info.extmetadata?.DateTimeOriginal?.value ?? '')
+    );
+
     out.push({
       id: `${idPrefix}-${page.pageid}`,
       title: cleanTitle,
@@ -380,6 +403,11 @@ async function queryWikimediaArchive(
       width: displayW,
       height: displayH,
       sourceName: sourceLabel,
+      ...(rawDescription ? { description: rawDescription } : {}),
+      ...(hasWmCoords
+        ? { latitude: Number(wmLat!.toFixed(6)), longitude: Number(wmLon!.toFixed(6)) }
+        : {}),
+      ...(wmTakenAt ? { takenAt: wmTakenAt } : {}),
     });
   }
 
@@ -486,6 +514,16 @@ async function searchOpenverse(
       continue;
     }
 
+    const openverseTagSummary =
+      openverseTags.length > 0
+        ? sanitizeWallpaperText(
+            `Tags: ${Array.from(new Set(openverseTags.map((t) => stripHtml(t).trim()).filter(Boolean)))
+              .slice(0, 8)
+              .join(', ')}`,
+            200
+          )
+        : '';
+
     out.push({
       id: `ov-${entry.id}`,
       title,
@@ -497,6 +535,7 @@ async function searchOpenverse(
       width,
       height,
       sourceName: 'Openverse',
+      ...(openverseTagSummary ? { description: openverseTagSummary } : {}),
     });
   }
 
@@ -526,6 +565,10 @@ async function searchClevelandMuseum(
       type?: string;
       technique?: string;
       department?: string;
+      creation_date?: string;
+      description?: string;
+      did_you_know?: string;
+      wall_description?: string;
       creators?: Array<{ description?: string }>;
       images?: {
         web?: { url?: string; width?: number | string; height?: number | string };
@@ -587,6 +630,21 @@ async function searchClevelandMuseum(
       continue;
     }
 
+    const cmaProse = sanitizeWallpaperText(
+      stripHtml(String(art.description || art.wall_description || art.did_you_know || '')),
+      320
+    );
+    const cmaFallbackMeta = sanitizeWallpaperText(
+      stripHtml(
+        [art.creation_date, art.culture?.[0], art.technique, art.department]
+          .filter(Boolean)
+          .join(' · ')
+      ),
+      220
+    );
+    const cmaDescription = cmaProse || cmaFallbackMeta;
+    const cmaTakenAt = formatCaptureDate(stripHtml(String(art.creation_date || '')));
+
     out.push({
       id: `cma-${art.id}`,
       title,
@@ -598,6 +656,8 @@ async function searchClevelandMuseum(
       width: usePrint ? printW : webW,
       height: usePrint ? printH : webH,
       sourceName: 'Cleveland Museum',
+      ...(cmaDescription ? { description: cmaDescription } : {}),
+      ...(cmaTakenAt ? { takenAt: cmaTakenAt } : {}),
     });
   }
 
@@ -634,7 +694,8 @@ async function searchArtInstituteChicago(
     q: query,
     page: String(Math.max(1, page)),
     limit: '28',
-    fields: 'id,title,artist_display,image_id,thumbnail,artwork_type_title,medium_display',
+    fields:
+      'id,title,artist_display,image_id,thumbnail,artwork_type_title,medium_display,description,date_display,place_of_origin',
   });
   params.set('query[term][is_public_domain]', 'true');
 
@@ -652,7 +713,10 @@ async function searchArtInstituteChicago(
         image_id?: string;
         artwork_type_title?: string;
         medium_display?: string;
-        thumbnail?: { width?: number; height?: number };
+        description?: string;
+        date_display?: string;
+        place_of_origin?: string;
+        thumbnail?: { width?: number; height?: number; alt_text?: string };
       }>;
     };
 
@@ -696,6 +760,17 @@ async function searchArtInstituteChicago(
         continue;
       }
 
+      const articProse = sanitizeWallpaperText(
+        stripHtml(String(art.description || art.thumbnail?.alt_text || '')),
+        320
+      );
+      const articFallbackMeta = sanitizeWallpaperText(
+        stripHtml([art.date_display, art.place_of_origin, art.medium_display].filter(Boolean).join(' · ')),
+        220
+      );
+      const articDescription = articProse || articFallbackMeta;
+      const articTakenAt = formatCaptureDate(stripHtml(String(art.date_display || '')));
+
       out.push({
         id: `artic-${art.id}`,
         title,
@@ -707,6 +782,8 @@ async function searchArtInstituteChicago(
         width: targetW,
         height: targetH,
         sourceName: 'Art Institute of Chicago',
+        ...(articDescription ? { description: articDescription } : {}),
+        ...(articTakenAt ? { takenAt: articTakenAt } : {}),
       });
     }
 
@@ -741,7 +818,14 @@ async function searchNasaImages(
   )) as {
     collection?: {
       items?: Array<{
-        data?: Array<{ nasa_id?: string; title?: string; center?: string; description?: string; keywords?: string[] }>;
+        data?: Array<{
+          nasa_id?: string;
+          title?: string;
+          center?: string;
+          description?: string;
+          date_created?: string;
+          keywords?: string[];
+        }>;
         links?: Array<{ href?: string; render?: string }>;
       }>;
     };
@@ -806,6 +890,9 @@ async function searchNasaImages(
         return null;
       }
 
+      const nasaDesc = sanitizeWallpaperText(stripHtml(String(meta.description || '')), 320);
+      const nasaTakenAt = formatCaptureDate(meta.date_created);
+
       return {
         id: `nasa-${meta.nasa_id}`,
         title: sanitizeWallpaperText(stripHtml(String(meta.title)), 80) || 'NASA Archive Image',
@@ -821,6 +908,8 @@ async function searchNasaImages(
         width: dims.width,
         height: dims.height,
         sourceName: 'NASA Archive',
+        ...(nasaDesc ? { description: nasaDesc } : {}),
+        ...(nasaTakenAt ? { takenAt: nasaTakenAt } : {}),
       };
     },
     signal
@@ -927,6 +1016,16 @@ async function resolvePolyHavenVisuals(
   const creator = formatPolyHavenAuthors(meta.authors);
   const sourceUrl = `https://polyhaven.com/a/${encodeURIComponent(slug)}`;
 
+  const polyHavenSummary = sanitizeWallpaperText(
+    Array.from(
+      new Set([...(meta.categories ?? []), ...(meta.tags ?? [])].map((v) => v.trim()).filter(Boolean))
+    )
+      .slice(0, 8)
+      .join(', '),
+    200
+  );
+  const polyHavenDesc = polyHavenSummary ? `Tags: ${polyHavenSummary}` : '';
+
   const out: SearchImageResult[] = [];
   try {
     const files = (await fetchJsonWithTimeout(
@@ -963,6 +1062,7 @@ async function resolvePolyHavenVisuals(
             width: dims.width,
             height: dims.height,
             sourceName: 'Poly Haven' as const,
+            ...(polyHavenDesc ? { description: polyHavenDesc } : {}),
           };
         },
         signal
@@ -1008,6 +1108,7 @@ async function resolvePolyHavenVisuals(
               width: 1920,
               height: 1080,
               sourceName: 'Poly Haven',
+              ...(polyHavenDesc ? { description: polyHavenDesc } : {}),
             });
           }
         }
@@ -1187,6 +1288,7 @@ export async function fetchPolyHavenCatalogItems(
         sourceType: 'curated',
         category,
         weatherTags: meta ? inferPolyHavenWeatherTags(meta) : ['none'],
+        ...(item.description ? { description: item.description } : {}),
       };
     });
   } catch {

@@ -14,16 +14,25 @@ import {
   normalizeAlbumName,
   sanitizeWallpaperText,
 } from '../utils/albumStorage';
+import { WallpaperItem } from '../types/launcher';
+import { parseCoordinatePairInput } from '../utils/photoMetadata';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface QrPhotoUploadModalProps {
   defaultAlbum?: string;
-  onUploadFiles: (files: FileList | File[], meta?: LocalAlbumUploadMeta) => Promise<void>;
-  onClose: (receivedCount: number) => void;
+  extractMetadata?: boolean;
+  titleFromLocationDate?: boolean;
+  onUploadFiles: (
+    files: FileList | File[],
+    meta?: LocalAlbumUploadMeta
+  ) => Promise<WallpaperItem[]>;
+  onClose: (receivedCount: number, uploadedItems: WallpaperItem[]) => void;
 }
 
 export const QrPhotoUploadModal: React.FC<QrPhotoUploadModalProps> = ({
   defaultAlbum = '',
+  extractMetadata = true,
+  titleFromLocationDate = false,
   onUploadFiles,
   onClose,
 }) => {
@@ -40,14 +49,24 @@ export const QrPhotoUploadModal: React.FC<QrPhotoUploadModalProps> = ({
   const latestDefaultAlbumRef = useRef(normalizedDefaultAlbum);
   latestDefaultAlbumRef.current = normalizedDefaultAlbum;
   const receivedCountRef = useRef<number>(0);
+  const uploadedItemsRef = useRef<WallpaperItem[]>([]);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const onUploadRef = useRef(onUploadFiles);
   onUploadRef.current = onUploadFiles;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const extractMetaRef = useRef(extractMetadata);
+  extractMetaRef.current = extractMetadata;
+  const titleFromLocDateRef = useRef(titleFromLocationDate);
+  titleFromLocDateRef.current = titleFromLocationDate;
+  const closingRef = useRef(false);
 
   const handleClose = useCallback(() => {
-    onCloseRef.current(receivedCountRef.current);
+    if (closingRef.current) return;
+    closingRef.current = true;
+    void queueRef.current.finally(() => {
+      onCloseRef.current(receivedCountRef.current, uploadedItemsRef.current);
+    });
   }, []);
 
   const startSession = useCallback(async () => {
@@ -108,12 +127,28 @@ export const QrPhotoUploadModal: React.FC<QrPhotoUploadModalProps> = ({
             typeof payload.album === 'string'
               ? normalizeAlbumName(payload.album)
               : latestDefaultAlbumRef.current;
+          const description = sanitizeWallpaperText(payload.description, 320);
+          const locationLabel = sanitizeWallpaperText(payload.locationLabel, 100);
+          const parsedCoords = parseCoordinatePairInput(payload.coords);
 
-          await onUploadRef.current([file], {
+          const added = await onUploadRef.current([file], {
             title: title || undefined,
             author: author || undefined,
             album: album || undefined,
+            description: description || undefined,
+            locationLabel: locationLabel || undefined,
+            extractMetadata: extractMetaRef.current,
+            titleFromLocationDate: titleFromLocDateRef.current,
+            ...(parsedCoords.state === 'valid'
+              ? {
+                  latitude: parsedCoords.latitude,
+                  longitude: parsedCoords.longitude,
+                }
+              : {}),
           });
+          if (Array.isArray(added) && added.length > 0) {
+            uploadedItemsRef.current.push(...added);
+          }
           receivedCountRef.current += 1;
           if (!disposed) {
             setError(null);
@@ -189,9 +224,9 @@ export const QrPhotoUploadModal: React.FC<QrPhotoUploadModalProps> = ({
             </div>
             <p className="text-xs leading-relaxed text-white/70">
               When running on your TV, scanning this QR code opens a local upload page on your
-              phone over home Wi-Fi where you can pick photos and enter optional Title, Author, and
-              Album details before sending them to your TV. The link stays active until you close
-              the dialog.
+              phone over home Wi-Fi where you can pick photos and enter optional Title, Author,
+              Album, Description, and Location details before sending them to your TV. The link
+              stays active until you close the dialog.
             </p>
             <p className="text-xs text-white/55">
               In this browser preview, use Select Photos or Select Folder directly.
@@ -219,8 +254,9 @@ export const QrPhotoUploadModal: React.FC<QrPhotoUploadModalProps> = ({
             <QrCodeSvg value={session.url} size={184} />
             <p className="mt-3 text-xs leading-relaxed text-white/80">
               Scan with your phone&apos;s camera on the same Wi-Fi, choose photos, optionally add
-              Title, Author &amp; Album, and tap <span className="font-semibold text-white">Upload to TV</span>.
-              Connection stays open until you close this dialog.
+              Title, Author, Album, Description &amp; Location, and tap{' '}
+              <span className="font-semibold text-white">Upload to TV</span>. Connection stays open
+              until you close this dialog.
             </p>
             {normalizedDefaultAlbum && (
               <p className="mt-1.5 text-[11px] text-white/65">

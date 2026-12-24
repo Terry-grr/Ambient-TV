@@ -194,6 +194,13 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
         isPolyHavenCropRef(item.imageUrl) ||
         !isSafeHttpUrl(resolvedUrl);
 
+      const isLocalPhoto = item.sourceType === 'local-album';
+      const hasCoords =
+        typeof item.latitude === 'number' &&
+        Number.isFinite(item.latitude) &&
+        typeof item.longitude === 'number' &&
+        Number.isFinite(item.longitude);
+
       return {
         id: item.id,
         title: item.title,
@@ -202,6 +209,12 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
         ...(item.category ? { category: item.category } : {}),
         categoryLabel,
         ...(item.album ? { album: item.album } : {}),
+        ...(isLocalPhoto && item.description ? { description: item.description } : {}),
+        ...(isLocalPhoto && item.locationLabel ? { locationLabel: item.locationLabel } : {}),
+        ...(isLocalPhoto && hasCoords
+          ? { latitude: item.latitude, longitude: item.longitude }
+          : {}),
+        ...(isLocalPhoto && item.takenAt ? { takenAt: item.takenAt } : {}),
         weatherTags: getEffectiveWeatherTags(item, weatherTagsMap),
         locked: lockedSet.has(item.id),
         isActive: item.id === activeWallpaperId,
@@ -424,7 +437,8 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
             <p className="text-xs leading-relaxed text-white/70">
               When running on your TV, scanning this QR code opens a mobile library manager on your
               phone over home Wi-Fi where you can filter all loaded images, tick Keep or Delete, edit
-              albums and weather tags, and apply batches directly to the TV while staying connected.
+              albums, descriptions, locations, and weather tags, and apply batches directly to the
+              TV while staying connected.
             </p>
             <p className="text-xs text-white/55">
               In this browser preview, use the Images grid controls directly.

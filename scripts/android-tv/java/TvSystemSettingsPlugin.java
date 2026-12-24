@@ -2021,6 +2021,9 @@ public class TvSystemSettingsPlugin extends Plugin {
             String photoAuthorHeader = head.headers.getOrDefault("x-photo-author", "");
             boolean hasAlbumHeader = head.headers.containsKey("x-photo-album");
             String photoAlbumHeader = head.headers.getOrDefault("x-photo-album", "");
+            String photoDescriptionHeader = head.headers.getOrDefault("x-photo-description", "");
+            String photoLocationHeader = head.headers.getOrDefault("x-photo-location", "");
+            String photoCoordsHeader = head.headers.getOrDefault("x-photo-coords", "");
 
             send100ContinueIfRequested(head.headers, out);
 
@@ -2162,6 +2165,9 @@ public class TvSystemSettingsPlugin extends Plugin {
             String cleanTitle = decodeHeaderMeta(photoTitleHeader, 80);
             String cleanAuthor = decodeHeaderMeta(photoAuthorHeader, 64);
             String cleanAlbum = hasAlbumHeader ? decodeHeaderMeta(photoAlbumHeader, 48) : defaultAlbum;
+            String cleanDescription = decodeHeaderMeta(photoDescriptionHeader, 320);
+            String cleanLocation = decodeHeaderMeta(photoLocationHeader, 100);
+            String cleanCoords = decodeHeaderMeta(photoCoordsHeader, 64);
             finalOutFile = new File(dir, "qr_" + System.currentTimeMillis() + "_" + seq + "." + ext);
             if (!finalOutFile.getCanonicalPath().startsWith(dirCanonical + File.separator)) {
                 tempPartFile.delete();
@@ -2198,6 +2204,9 @@ public class TvSystemSettingsPlugin extends Plugin {
             eventData.put("title", cleanTitle);
             eventData.put("author", cleanAuthor);
             eventData.put("album", cleanAlbum);
+            eventData.put("description", cleanDescription);
+            eventData.put("locationLabel", cleanLocation);
+            eventData.put("coords", cleanCoords);
             notifyListeners("qrPhotoUploaded", eventData);
         } catch (Throwable ignored) {
             if (tempPartFile != null && tempPartFile.exists()) {
@@ -2855,6 +2864,29 @@ public class TvSystemSettingsPlugin extends Plugin {
                     if (ed.optBoolean("hasAlbum", false)) {
                         cleanEd.put("hasAlbum", true);
                         cleanEd.put("album", sanitizeUploadMetaText(ed.optString("album", ""), 48));
+                        hasAny = true;
+                    }
+                    if (ed.optBoolean("hasDescription", false)) {
+                        cleanEd.put("hasDescription", true);
+                        cleanEd.put("description", sanitizeUploadMetaText(ed.optString("description", ""), 320));
+                        hasAny = true;
+                    }
+                    if (ed.optBoolean("hasLocationLabel", false)) {
+                        cleanEd.put("hasLocationLabel", true);
+                        cleanEd.put("locationLabel", sanitizeUploadMetaText(ed.optString("locationLabel", ""), 100));
+                        hasAny = true;
+                    }
+                    if (ed.optBoolean("hasCoords", false)) {
+                        cleanEd.put("hasCoords", true);
+                        if (ed.has("latitude") && !ed.isNull("latitude") && ed.has("longitude") && !ed.isNull("longitude")) {
+                            double lat = ed.optDouble("latitude", Double.NaN);
+                            double lon = ed.optDouble("longitude", Double.NaN);
+                            if (Double.isFinite(lat) && Double.isFinite(lon)
+                                && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
+                                cleanEd.put("latitude", Math.round(lat * 1000000.0) / 1000000.0);
+                                cleanEd.put("longitude", Math.round(lon * 1000000.0) / 1000000.0);
+                            }
+                        }
                         hasAny = true;
                     }
                     if (ed.optBoolean("hasWeatherTags", false)) {

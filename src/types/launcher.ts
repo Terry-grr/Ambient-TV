@@ -60,6 +60,12 @@ export interface WallpaperItem {
   album?: string;
   weatherTags?: WeatherTag[];
   cropScale?: number;
+  description?: string;
+  locationLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  takenAt?: string;
+  metadataDiagnostic?: string;
 }
 
 export interface WeatherHourSlice {

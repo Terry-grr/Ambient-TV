@@ -15,6 +15,11 @@ import {
   isPolyHavenCropRef,
   isPolyHavenSphereRenderUrl,
 } from '../utils/equirectCrop';
+import {
+  formatCaptureDate,
+  isValidCoordinates,
+  parseGpsCoordinate,
+} from '../utils/photoMetadata';
 
 const REMOTE_CACHE_KEY = 'ambient_tv_remote_catalog_v2';
 const PURGED_LINKS_KEY = 'ambient_tv_purged_links_v1';
@@ -162,6 +167,10 @@ function readPurgedLinks(): WallpaperItem[] {
           entry.weatherTags && entry.weatherTags.length > 0
             ? entry.weatherTags
             : ['none'],
+        ...(entry.description ? { description: entry.description } : {}),
+        ...(typeof entry.latitude === 'number' ? { latitude: entry.latitude } : {}),
+        ...(typeof entry.longitude === 'number' ? { longitude: entry.longitude } : {}),
+        ...(entry.takenAt ? { takenAt: entry.takenAt } : {}),
       });
     }
     return valid;
@@ -212,6 +221,10 @@ export function purgeRemoteCatalogItems(purgedItems: WallpaperItem[]): Wallpaper
       sourceType: 'curated',
       ...(item.category ? { category: item.category } : {}),
       weatherTags: item.weatherTags && item.weatherTags.length > 0 ? item.weatherTags : ['none'],
+      ...(item.description ? { description: item.description } : {}),
+      ...(typeof item.latitude === 'number' ? { latitude: item.latitude } : {}),
+      ...(typeof item.longitude === 'number' ? { longitude: item.longitude } : {}),
+      ...(item.takenAt ? { takenAt: item.takenAt } : {}),
     });
   }
   writePurgedLinks(Array.from(mergedPurgedMap.values()));
@@ -428,6 +441,13 @@ async function fetchNasaCategory(
       ) {
         continue;
       }
+      const nasaDesc =
+        typeof meta.description === 'string'
+          ? stripHtml(meta.description).slice(0, 320).trim()
+          : '';
+      const nasaTakenAt = formatCaptureDate(
+        typeof meta.date_created === 'string' ? meta.date_created : undefined
+      );
       out.push({
         id: `nasa-${category}-${meta.nasa_id}`,
         title,
@@ -437,6 +457,8 @@ async function fetchNasaCategory(
         sourceType: 'curated',
         category,
         weatherTags: ['none'],
+        ...(nasaDesc ? { description: nasaDesc } : {}),
+        ...(nasaTakenAt ? { takenAt: nasaTakenAt } : {}),
       });
     }
     return out;
@@ -494,6 +516,22 @@ async function fetchCmaCategory(
       ) {
         continue;
       }
+      const cmaProse = stripHtml(
+        String(art.description || art.wall_description || art.did_you_know || '')
+      )
+        .slice(0, 320)
+        .trim();
+      const cmaFallbackMeta = stripHtml(
+        [art.creation_date, art.culture?.[0], art.technique, art.department]
+          .filter(Boolean)
+          .join(' · ')
+      )
+        .slice(0, 220)
+        .trim();
+      const cmaDescription = cmaProse || cmaFallbackMeta;
+      const cmaTakenAt = formatCaptureDate(
+        stripHtml(String(art.creation_date || ''))
+      );
       out.push({
         id: `cma-${category}-${art.id}`,
         title,
@@ -503,6 +541,8 @@ async function fetchCmaCategory(
         sourceType: 'curated',
         category,
         weatherTags: inferWeatherTags(title),
+        ...(cmaDescription ? { description: cmaDescription } : {}),
+        ...(cmaTakenAt ? { takenAt: cmaTakenAt } : {}),
       });
     }
     return out;
@@ -549,6 +589,9 @@ async function fetchWmSearch(
           Categories?: { value?: string };
           ImageDescription?: { value?: string };
           ObjectName?: { value?: string };
+          GPSLatitude?: { value?: string | number };
+          GPSLongitude?: { value?: string | number };
+          DateTimeOriginal?: { value?: string };
         };
       }>;
     }>) {
@@ -599,6 +642,16 @@ async function fetchWmSearch(
         continue;
       }
 
+      const wmDesc = stripHtml(meta.extmetadata?.ImageDescription?.value ?? '')
+        .slice(0, 320)
+        .trim();
+      const wmLat = parseGpsCoordinate(meta.extmetadata?.GPSLatitude?.value);
+      const wmLon = parseGpsCoordinate(meta.extmetadata?.GPSLongitude?.value);
+      const hasWmCoords = isValidCoordinates(wmLat, wmLon);
+      const wmTakenAt = formatCaptureDate(
+        stripHtml(meta.extmetadata?.DateTimeOriginal?.value ?? '')
+      );
+
       out.push({
         id: `wm-${category}-${page.pageid}`,
         title: cleanTitle,
@@ -608,6 +661,11 @@ async function fetchWmSearch(
         sourceType: 'curated',
         category,
         weatherTags: inferWeatherTags(cleanTitle),
+        ...(wmDesc ? { description: wmDesc } : {}),
+        ...(hasWmCoords
+          ? { latitude: Number(wmLat!.toFixed(6)), longitude: Number(wmLon!.toFixed(6)) }
+          : {}),
+        ...(wmTakenAt ? { takenAt: wmTakenAt } : {}),
       });
     }
     return out;
@@ -704,7 +762,26 @@ export async function refreshOpenArchiveCatalog(
       const freshIds = new Set<string>();
       for (const item of [...existing, ...fresh]) {
         if (!item?.id || BUILTIN_CURATED_IDS.has(item.id)) continue;
-        if (!map.has(item.id)) map.set(item.id, item);
+        const prev = map.get(item.id);
+        if (!prev) {
+          map.set(item.id, item);
+        } else {
+          map.set(item.id, {
+            ...prev,
+            ...(prev.description ? {} : item.description ? { description: item.description } : {}),
+            ...(typeof prev.latitude === 'number'
+              ? {}
+              : typeof item.latitude === 'number'
+              ? { latitude: item.latitude }
+              : {}),
+            ...(typeof prev.longitude === 'number'
+              ? {}
+              : typeof item.longitude === 'number'
+              ? { longitude: item.longitude }
+              : {}),
+            ...(prev.takenAt ? {} : item.takenAt ? { takenAt: item.takenAt } : {}),
+          });
+        }
       }
       for (const item of fresh) {
         if (item?.id) freshIds.add(item.id);

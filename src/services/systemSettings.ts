@@ -207,6 +207,11 @@ export interface QrManageLibrarySnapshotItem {
   category?: CuratedCategory;
   categoryLabel: string;
   album?: string;
+  description?: string;
+  locationLabel?: string;
+  latitude?: number;
+  longitude?: number;
+  takenAt?: string;
   weatherTags: WeatherTag[];
   locked: boolean;
   isActive: boolean;
@@ -234,6 +239,13 @@ export interface QrManageEditEntry {
   creator?: string;
   hasAlbum?: boolean;
   album?: string;
+  hasDescription?: boolean;
+  description?: string;
+  hasLocationLabel?: boolean;
+  locationLabel?: string;
+  hasCoords?: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
   hasWeatherTags?: boolean;
   weatherTags?: WeatherTag[];
 }
@@ -863,6 +875,9 @@ export interface QrUploadedPhotoPayload {
   title?: string;
   author?: string;
   album?: string;
+  description?: string;
+  locationLabel?: string;
+  coords?: string;
 }
 
 export async function startAndroidQrPhotoUploadSession(
