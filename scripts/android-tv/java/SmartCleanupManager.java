@@ -363,14 +363,16 @@ public final class SmartCleanupManager {
                 }
 
                 try {
+                    JSONArray cleanedJson = result.optJSONArray("cleanedPackages");
                     AmbientDiagnosticsLog.logNative(
                         appCtx,
                         "info",
                         "smart_cleanup",
                         result.optString("status", "completed"),
                         "trigger=" + safeTrigger
-                            + " cleaned=" + result.optJSONArray("cleanedPackages").length()
-                            + " trim=" + result.optBoolean("trimmedCaches")
+                            + " cleaned=" + (cleanedJson != null ? cleanedJson.length() : 0)
+                            + " trim=" + result.optBoolean("trimmedCaches"),
+                        false
                     );
                 } catch (Throwable ignored) {
                     // Diagnostics log optional

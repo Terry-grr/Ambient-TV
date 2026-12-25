@@ -624,6 +624,11 @@ export const TreasureHuntOverlay = forwardRef<
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', suspendForBackground);
       window.removeEventListener('tv-app-background', suspendForBackground);
+      clearNoticeTimer();
+      nameInputRef.current = null;
+      gameRef.current = null;
+      pendingNextLevelRef.current = null;
+      allSavesRef.current = [];
     };
   }, [clearNoticeTimer, openPause]);
 

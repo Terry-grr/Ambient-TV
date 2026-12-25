@@ -22,6 +22,7 @@ import {
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
 import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+import { releaseCanvasRef } from '../utils/arcadeCleanup';
 
 const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
   { id: 'continue', label: 'Continue' },
@@ -1030,6 +1031,12 @@ export const SnakeArcadeOverlay = forwardRef<
       window.removeEventListener('tv-app-background', suspendForBackground);
       window.removeEventListener('tv-app-foreground', resumeFromForeground);
       stopLoop();
+      releaseCanvasRef(canvasRef);
+      nameInputRef.current = null;
+      snakeRef.current = [];
+      dirQueueRef.current = [];
+      powerUpRef.current = null;
+      hudEffectsCacheRef.current = { slowSec: 0, doubleSec: 0, trimNote: null };
     };
   }, [resetBoard, renderFrame, enterNameEntry, syncEffectsHud, openPause]);
 

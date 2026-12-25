@@ -392,6 +392,20 @@ export const MemoryMatchOverlay = forwardRef<
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', suspendForBackground);
       window.removeEventListener('tv-app-background', suspendForBackground);
+      if (mismatchTimerRef.current !== null) {
+        window.clearTimeout(mismatchTimerRef.current);
+        mismatchTimerRef.current = null;
+      }
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      p1InputRef.current = null;
+      p2InputRef.current = null;
+      cardsRef.current = [];
+      flippedRef.current = [];
+      matchedRef.current.clear();
+      pendingMismatchFlipRef.current = false;
     };
   }, [openPause]);
 

@@ -595,6 +595,11 @@ export const MakeTenOverlay = forwardRef<MakeTenHandle, MakeTenOverlayProps>(
         document.removeEventListener('visibilitychange', onVisibilityChange);
         window.removeEventListener('pagehide', suspendForBackground);
         window.removeEventListener('tv-app-background', suspendForBackground);
+        clearPendingTimer();
+        clearNoticeTimer();
+        nameInputRef.current = null;
+        tilesRef.current = [];
+        pickedIdsRef.current.clear();
       };
     }, [clearPendingTimer, clearNoticeTimer, openPause]);
 

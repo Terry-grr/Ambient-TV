@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+import { clearSvgSubtree } from '../utils/arcadeCleanup';
 
 export const PUZZLE_SCENE_W = 120;
 export const PUZZLE_SCENE_H = 90;
@@ -946,6 +947,28 @@ export const PuzzleSceneDefs: React.FC<{
   templateId: number;
   seed: number;
 }> = React.memo(({ templateId, seed }) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const defsRef = useRef<SVGDefsElement | null>(null);
+  const sceneGroupRef = useRef<SVGGElement | null>(null);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    const defs = defsRef.current;
+    const group = sceneGroupRef.current;
+    return () => {
+      sceneGroupRef.current = null;
+      defsRef.current = null;
+      svgRef.current = null;
+      queueMicrotask(() => {
+        if (svg && !svg.isConnected) {
+          clearSvgSubtree(group);
+          clearSvgSubtree(defs);
+          clearSvgSubtree(svg);
+        }
+      });
+    };
+  }, []);
+
   const rng = mulberry32(seed);
   const mood = MOOD_LIST[Math.floor(rng() * MOOD_LIST.length)];
   const p = MOOD_PALETTES[mood];
@@ -989,13 +1012,15 @@ export const PuzzleSceneDefs: React.FC<{
 
   return (
     <svg
+      ref={svgRef}
       width="0"
       height="0"
       aria-hidden="true"
       className="pointer-events-none fixed h-0 w-0 overflow-hidden"
     >
-      <defs>
+      <defs ref={defsRef}>
         <g
+          ref={sceneGroupRef}
           id="puzzle-scene"
           transform={mirror ? `translate(${PUZZLE_SCENE_W}, 0) scale(-1, 1)` : undefined}
         >

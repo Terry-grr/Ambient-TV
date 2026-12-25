@@ -22,6 +22,7 @@ import {
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
 import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+import { releaseCanvasRef } from '../utils/arcadeCleanup';
 
 const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
   { id: 'continue', label: 'Continue' },
@@ -1407,6 +1408,11 @@ export const SoarArcadeOverlay = forwardRef<
       window.removeEventListener('tv-app-background', suspendForBackground);
       window.removeEventListener('tv-app-foreground', resumeFromForeground);
       stopLoop();
+      clearHoldFlags();
+      releaseCanvasRef(canvasRef);
+      nameInputRef.current = null;
+      obstaclesRef.current = [];
+      pickupsRef.current = [];
     };
   }, [
     resetRunState,

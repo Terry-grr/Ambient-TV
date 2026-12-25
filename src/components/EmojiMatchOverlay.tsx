@@ -22,6 +22,10 @@ import {
   unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
 import { ArcadePauseOverlay, PauseMenuOption } from './ArcadePauseOverlay';
+import {
+  releaseCanvasArrayRef,
+  releaseCanvasRef,
+} from '../utils/arcadeCleanup';
 
 const PAUSE_OPTIONS: readonly PauseMenuOption[] = [
   { id: 'continue', label: 'Continue' },
@@ -1577,7 +1581,19 @@ export const EmojiMatchOverlay = forwardRef<
       window.removeEventListener('tv-app-background', suspendForBackground);
       window.removeEventListener('tv-app-foreground', resumeFromForeground);
       stopLoop();
-      spriteCacheRef.current = null;
+      releaseCanvasArrayRef(spriteCacheRef);
+      releaseCanvasRef(canvasRef);
+      nameInputRef.current = null;
+      gridRef.current = [];
+      explodingCellsRef.current = [];
+      explodingSetRef.current.clear();
+      fallingAnimsRef.current = [];
+      fallingMapRef.current.clear();
+      particlesRef.current = [];
+      swapPairRef.current = null;
+      hintPairRef.current = null;
+      noticeTextRef.current = null;
+      statusNoteCacheRef.current = null;
     };
   }, [
     resetGame,

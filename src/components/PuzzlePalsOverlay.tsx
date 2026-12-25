@@ -1220,12 +1220,19 @@ export const PuzzlePalsOverlay = forwardRef<
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('tv-app-background', onPageHide);
+    window.addEventListener('tv-app-foreground', onPageShow);
     return () => {
       suspendedRef.current = true;
       clearAllTimers();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('tv-app-background', onPageHide);
+      window.removeEventListener('tv-app-foreground', onPageShow);
+      placedSetRef.current.clear();
+      trayOrderRef.current = [];
+      heldPieceRef.current = null;
     };
   }, [clearAllTimers]);
 

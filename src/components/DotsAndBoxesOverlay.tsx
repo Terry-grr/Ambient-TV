@@ -390,6 +390,10 @@ export const DotsAndBoxesOverlay = forwardRef<
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', suspendForBackground);
       window.removeEventListener('tv-app-background', suspendForBackground);
+      p1InputRef.current = null;
+      p2InputRef.current = null;
+      initialNamesRef.current = null;
+      recentNamesRef.current = [];
     };
   }, [openPause]);
 
