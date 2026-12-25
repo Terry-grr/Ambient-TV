@@ -10,6 +10,7 @@ import {
   WifiSecurityType,
   WifiStatusSnapshot,
 } from '../types/launcher';
+import { normalizeSmartCleanupResult, SmartCleanupConfig, SmartCleanupResult } from './smartCleanup';
 
 interface NativeBluetoothDevicePayload {
   id: string;
@@ -106,6 +107,10 @@ interface TvSystemSettingsPlugin {
   }>;
   stopQrPhotoUploadSession(): Promise<void>;
   consumeQrUploadedFile(options: { filePath: string }): Promise<void>;
+  getSavedLocalFolderInfo(): Promise<{ folderName?: string }>;
+  clearSavedLocalFolder(): Promise<void>;
+  pickLocalFolder(): Promise<NativeLocalFolderResult>;
+  syncLocalFolder(): Promise<NativeLocalFolderResult>;
   startQrImageSearchSession(options?: {
     defaultAlbum?: string;
     defaultQuery?: string;
@@ -135,6 +140,16 @@ interface TvSystemSettingsPlugin {
   }): Promise<void>;
   stopQrManageLibrarySession(): Promise<void>;
   clearImageCache(): Promise<void>;
+  syncSmartCleanupConfig(options: {
+    nightlyEnabled: boolean;
+    nightlyTime: string;
+    screenOffEnabled: boolean;
+    trimLauncherCaches: boolean;
+    enabledPackages: string[];
+  }): Promise<{ ok?: boolean; lastResult?: Partial<SmartCleanupResult> }>;
+  getSmartCleanupStatus(): Promise<{ lastResult?: Partial<SmartCleanupResult> }>;
+  setCleanupRuntimeState(options: { arcadeActive: boolean }): Promise<void>;
+  runSmartCleanupNow(): Promise<Partial<SmartCleanupResult>>;
   getDiagnosticsStatus(): Promise<NativeDiagnosticsStatusPayload>;
   setDiagnosticsEnabled(options: { enabled: boolean }): Promise<NativeDiagnosticsStatusPayload>;
   appendDiagnosticsEvents(options: {
@@ -161,6 +176,10 @@ interface TvSystemSettingsPlugin {
   addListener(
     eventName: 'qrLibraryManageApplied',
     listenerFunc: (event: QrManageApplyPayload) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'smartCleanupCompleted',
+    listenerFunc: (event: Partial<SmartCleanupResult>) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -909,6 +928,104 @@ export async function consumeAndroidQrUploadedFile(filePath: string): Promise<vo
   }
 }
 
+export interface QrLocalFolderEntry {
+  filePath: string;
+  fileName: string;
+  mimeType: string;
+  relativePath: string;
+}
+
+export interface NativeLocalFolderResult {
+  supported: boolean;
+  cancelled: boolean;
+  needsPick?: boolean;
+  folderName?: string;
+  error?: string;
+  errorCount?: number;
+  entries: QrLocalFolderEntry[];
+}
+
+export async function getAndroidSavedLocalFolderInfo(): Promise<{ folderName?: string } | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await TvSystemSettings.getSavedLocalFolderInfo();
+    if (res && typeof res.folderName === 'string' && res.folderName.trim().length > 0) {
+      return { folderName: res.folderName.trim() };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearAndroidSavedLocalFolder(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await TvSystemSettings.clearSavedLocalFolder();
+  } catch {
+    // Ignore clear errors
+  }
+}
+
+export async function pickAndroidLocalFolder(): Promise<NativeLocalFolderResult> {
+  if (!Capacitor.isNativePlatform()) {
+    return {
+      supported: false,
+      cancelled: false,
+      error: 'Native folder picker runs in the Android TV app.',
+      entries: [],
+    };
+  }
+  try {
+    const res = await TvSystemSettings.pickLocalFolder();
+    return {
+      supported: res?.supported !== false,
+      cancelled: Boolean(res?.cancelled),
+      needsPick: Boolean(res?.needsPick),
+      folderName: typeof res?.folderName === 'string' ? res.folderName : undefined,
+      error: typeof res?.error === 'string' ? res.error : undefined,
+      errorCount: typeof res?.errorCount === 'number' ? res.errorCount : undefined,
+      entries: Array.isArray(res?.entries) ? res.entries : [],
+    };
+  } catch {
+    return {
+      supported: false,
+      cancelled: false,
+      error: 'Could not open folder picker on this TV. Use Select Photos or Phone QR instead.',
+      entries: [],
+    };
+  }
+}
+
+export async function syncAndroidLocalFolder(): Promise<NativeLocalFolderResult> {
+  if (!Capacitor.isNativePlatform()) {
+    return {
+      supported: false,
+      cancelled: false,
+      entries: [],
+    };
+  }
+  try {
+    const res = await TvSystemSettings.syncLocalFolder();
+    return {
+      supported: res?.supported !== false,
+      cancelled: Boolean(res?.cancelled),
+      needsPick: Boolean(res?.needsPick),
+      folderName: typeof res?.folderName === 'string' ? res.folderName : undefined,
+      error: typeof res?.error === 'string' ? res.error : undefined,
+      errorCount: typeof res?.errorCount === 'number' ? res.errorCount : undefined,
+      entries: Array.isArray(res?.entries) ? res.entries : [],
+    };
+  } catch {
+    return {
+      supported: true,
+      cancelled: false,
+      needsPick: true,
+      entries: [],
+    };
+  }
+}
+
 export async function addAndroidQrPhotoUploadListener(
   onReceive: (payload: QrUploadedPhotoPayload) => void
 ): Promise<() => void> {
@@ -1082,5 +1199,81 @@ export async function clearNativeDiagnosticsLog(): Promise<NativeDiagnosticsStat
     return await TvSystemSettings.clearDiagnosticsLog();
   } catch {
     return null;
+  }
+}
+
+export async function syncNativeSmartCleanupConfig(
+  config: SmartCleanupConfig
+): Promise<SmartCleanupResult | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await TvSystemSettings.syncSmartCleanupConfig({
+      nightlyEnabled: config.nightlyEnabled,
+      nightlyTime: config.nightlyTime,
+      screenOffEnabled: config.screenOffEnabled,
+      trimLauncherCaches: config.trimLauncherCaches,
+      enabledPackages: config.enabledPackages,
+    });
+    return normalizeSmartCleanupResult(res?.lastResult);
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeSmartCleanupStatus(): Promise<SmartCleanupResult | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await TvSystemSettings.getSmartCleanupStatus();
+    return normalizeSmartCleanupResult(res?.lastResult);
+  } catch {
+    return null;
+  }
+}
+
+export async function setNativeCleanupRuntimeState(arcadeActive: boolean): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await TvSystemSettings.setCleanupRuntimeState({ arcadeActive });
+  } catch {
+    // Ignore runtime guard sync failures
+  }
+}
+
+export async function runNativeSmartCleanupNow(): Promise<SmartCleanupResult | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await TvSystemSettings.runSmartCleanupNow();
+    return normalizeSmartCleanupResult(res);
+  } catch {
+    return null;
+  }
+}
+
+export async function addAndroidSmartCleanupListener(
+  onCompleted: (result: SmartCleanupResult) => void
+): Promise<() => void> {
+  if (!Capacitor.isNativePlatform()) {
+    return () => {};
+  }
+  const onWindowFallback = (ev: Event) => {
+    const parsed = normalizeSmartCleanupResult(
+      (ev as CustomEvent<Partial<SmartCleanupResult>>).detail
+    );
+    if (parsed) onCompleted(parsed);
+  };
+  window.addEventListener('smart-cleanup-completed', onWindowFallback);
+  try {
+    const handle = await TvSystemSettings.addListener('smartCleanupCompleted', (raw) => {
+      const parsed = normalizeSmartCleanupResult(raw);
+      if (parsed) onCompleted(parsed);
+    });
+    return () => {
+      window.removeEventListener('smart-cleanup-completed', onWindowFallback);
+      void handle.remove();
+    };
+  } catch {
+    return () => {
+      window.removeEventListener('smart-cleanup-completed', onWindowFallback);
+    };
   }
 }

@@ -22,5 +22,6 @@ public class BootLauncherReceiver extends BroadcastReceiver {
         }
         Log.i(LOG_TAG, "Received system broadcast: " + action);
         HomeButtonAccessibilityService.handleSystemBootBroadcast(context.getApplicationContext(), action);
+        SmartCleanupManager.rescheduleIfEnabled(context.getApplicationContext());
     }
 }

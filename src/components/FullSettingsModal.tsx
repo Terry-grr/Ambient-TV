@@ -21,6 +21,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Trash2,
   Tv,
   X,
@@ -81,8 +82,22 @@ import {
 } from '../services/diagnosticsLog';
 import { QrPasteModal } from './QrPasteModal';
 import { TroubleshootingLogModal } from './TroubleshootingLogModal';
+import {
+  getCleanupTabNavigationRows,
+  SmartCleanupTab,
+} from './SmartCleanupTab';
+import {
+  SmartCleanupConfig,
+  SmartCleanupResult,
+} from '../services/smartCleanup';
 
-export type FullSettingsTab = 'display' | 'weather' | 'albums' | 'apps' | 'github';
+export type FullSettingsTab =
+  | 'display'
+  | 'weather'
+  | 'albums'
+  | 'apps'
+  | 'cleanup'
+  | 'github';
 
 export interface FullSettingsHandle {
   moveFocus: (dir: 'up' | 'down' | 'left' | 'right') => boolean;
@@ -109,6 +124,12 @@ interface FullSettingsModalProps {
   onRefreshNativeApps?: () => void;
   arcadeEnabled?: boolean;
   onToggleArcadeEnabled?: () => void;
+  cleanupConfig: SmartCleanupConfig;
+  onUpdateCleanupConfig: (next: SmartCleanupConfig) => void;
+  lastCleanupResult: SmartCleanupResult | null;
+  cleanupRunning: boolean;
+  cleanupNotice: string | null;
+  onRunCleanupNow: () => void;
   onClose: () => void;
 }
 
@@ -378,6 +399,12 @@ export const FullSettingsModal = forwardRef<
       onRefreshNativeApps,
       arcadeEnabled = false,
       onToggleArcadeEnabled,
+      cleanupConfig,
+      onUpdateCleanupConfig,
+      lastCleanupResult,
+      cleanupRunning,
+      cleanupNotice,
+      onRunCleanupNow,
       onClose,
     },
     ref
@@ -503,6 +530,7 @@ export const FullSettingsModal = forwardRef<
       { id: 'weather', label: 'Weather', icon: CloudSun },
       { id: 'albums', label: 'Background', icon: ImageIcon },
       { id: 'apps', label: 'Apps', icon: Tv },
+      { id: 'cleanup', label: 'Cleanup', icon: Sparkles },
       { id: 'github', label: 'GitHub', icon: GitBranch },
     ];
 
@@ -772,7 +800,14 @@ export const FullSettingsModal = forwardRef<
   const navigationRows = useMemo<string[][]>(() => {
     const rows: string[][] = [
       ['fs-close'],
-      ['fs-tab-display', 'fs-tab-weather', 'fs-tab-albums', 'fs-tab-apps', 'fs-tab-github'],
+      [
+        'fs-tab-display',
+        'fs-tab-weather',
+        'fs-tab-albums',
+        'fs-tab-apps',
+        'fs-tab-cleanup',
+        'fs-tab-github',
+      ],
     ];
     if (tab === 'display') {
       rows.push(['fs-display-show-clock']);
@@ -822,6 +857,8 @@ export const FullSettingsModal = forwardRef<
       }
       rows.push(wakeCoverRow);
       rows.push(['fs-apps-arcade-toggle']);
+    } else if (tab === 'cleanup') {
+      rows.push(...getCleanupTabNavigationRows(apps, isNativeAndroid));
     } else if (tab === 'github') {
       rows.push(['fs-github-check']);
       rows.push(['fs-github-channel-toggle']);
@@ -863,6 +900,7 @@ export const FullSettingsModal = forwardRef<
     settings.customCapFeedUrl,
     capFeedInput,
     isNativeAndroid,
+    apps,
     onRefreshNativeApps,
     homeInterceptStatus?.supported,
     homeInterceptStatus?.wakeCoverEnabled,
@@ -2047,6 +2085,22 @@ export const FullSettingsModal = forwardRef<
                 </div>
               </div>
             </div>
+          )}
+
+          {tab === 'cleanup' && (
+            <SmartCleanupTab
+              apps={apps}
+              isNativeAndroid={isNativeAndroid}
+              config={cleanupConfig}
+              onUpdateConfig={onUpdateCleanupConfig}
+              lastResult={lastCleanupResult}
+              running={cleanupRunning}
+              notice={cleanupNotice}
+              onRunNow={onRunCleanupNow}
+              focusedId={focusedId}
+              setFocus={setFocus}
+              setControlRef={setControlRef}
+            />
           )}
 
           {tab === 'github' && (

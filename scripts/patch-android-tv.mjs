@@ -53,6 +53,7 @@ const requiredPermissions = [
   { name: 'android.permission.REQUEST_INSTALL_PACKAGES' },
   { name: 'android.permission.RECEIVE_BOOT_COMPLETED' },
   { name: 'android.permission.SYSTEM_ALERT_WINDOW' },
+  { name: 'android.permission.KILL_BACKGROUND_PROCESSES' },
 ];
 
 for (const perm of requiredPermissions) {
@@ -271,6 +272,19 @@ if (existingBootReceiverPattern.test(manifest)) {
   manifest = manifest.replace('</application>', `\n${bootReceiverBlock}\n    </application>`);
 }
 
+const smartCleanupReceiverBlock = `        <receiver
+            android:name=".SmartCleanupReceiver"
+            android:enabled="true"
+            android:exported="false" />`;
+
+const existingSmartCleanupReceiverPattern =
+  /[ \t]*<receiver\b[^>]*android:name="[^"]*\.SmartCleanupReceiver"[^>]*?(?:\/>|>[\s\S]*?<\/receiver>)\s*/;
+if (existingSmartCleanupReceiverPattern.test(manifest)) {
+  manifest = manifest.replace(existingSmartCleanupReceiverPattern, `${smartCleanupReceiverBlock}\n\n    `);
+} else {
+  manifest = manifest.replace('</application>', `\n${smartCleanupReceiverBlock}\n    </application>`);
+}
+
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 console.log('Patched AndroidManifest.xml with LAUNCHER/HOME filters, HomeButtonAccessibilityService, BootLauncherReceiver, Package queries & permissions.');
 
@@ -483,6 +497,20 @@ if (fs.existsSync(javaPkgDir)) {
     'utf8'
   );
   console.log('Generated BootLauncherReceiver.java.');
+
+  fs.writeFileSync(
+    path.join(javaPkgDir, 'SmartCleanupManager.java'),
+    readTemplate('java/SmartCleanupManager.java'),
+    'utf8'
+  );
+  console.log('Generated SmartCleanupManager.java.');
+
+  fs.writeFileSync(
+    path.join(javaPkgDir, 'SmartCleanupReceiver.java'),
+    readTemplate('java/SmartCleanupReceiver.java'),
+    'utf8'
+  );
+  console.log('Generated SmartCleanupReceiver.java.');
 
   fs.writeFileSync(
     path.join(javaPkgDir, 'MainActivity.java'),

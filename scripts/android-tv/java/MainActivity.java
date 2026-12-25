@@ -1,8 +1,13 @@
 package com.ambient.tvlauncher;
 
 import android.app.ActionBar;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ComponentCallbacks2;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -11,6 +16,7 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -35,12 +41,15 @@ import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
@@ -88,6 +97,49 @@ public class MainActivity extends BridgeActivity {
     private volatile String lastFreezeProbeTrigger = "none";
     private volatile boolean rendererEvictedInBackground = false;
     private volatile boolean webViewPaused = false;
+    private boolean screenOffReceiverRegistered = false;
+    private final BroadcastReceiver smartCleanupScreenOffReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                return;
+            }
+            SmartCleanupManager.setLauncherForeground(false);
+            SmartCleanupManager.runCleanup(
+                context != null ? context.getApplicationContext() : getApplicationContext(),
+                "screen-off",
+                null
+            );
+        }
+    };
+    private ValueCallback<Uri[]> pendingFilePathCallback = null;
+    private final ActivityResultLauncher<Intent> fileChooserLauncher =
+        registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            activityResult -> {
+                ValueCallback<Uri[]> callback = pendingFilePathCallback;
+                pendingFilePathCallback = null;
+                if (callback == null) return;
+                Uri[] uris = null;
+                try {
+                    Intent data = activityResult != null ? activityResult.getData() : null;
+                    if (activityResult != null && activityResult.getResultCode() == Activity.RESULT_OK && data != null) {
+                        if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                            int count = data.getClipData().getItemCount();
+                            uris = new Uri[count];
+                            for (int i = 0; i < count; i++) {
+                                uris[i] = data.getClipData().getItemAt(i).getUri();
+                            }
+                        } else if (data.getData() != null) {
+                            uris = new Uri[] { data.getData() };
+                        }
+                    }
+                } catch (Throwable ex) {
+                    Log.w(LOG_TAG, "Error parsing selected file URI(s)", ex);
+                }
+                callback.onReceiveValue(uris);
+            }
+        );
     private volatile boolean cacheClearedWhileStopped = false;
     private volatile boolean recreatePostedAfterEviction = false;
     private boolean bridgeInitFailed = false;
@@ -357,6 +409,70 @@ public class MainActivity extends BridgeActivity {
             }
             return super.onConsoleMessage(consoleMessage);
         }
+
+        @Override
+        public boolean onShowFileChooser(
+            WebView webView,
+            ValueCallback<Uri[]> filePathCallback,
+            FileChooserParams fileChooserParams
+        ) {
+            if (pendingFilePathCallback != null) {
+                try {
+                    pendingFilePathCallback.onReceiveValue(null);
+                } catch (Throwable ignored) {
+                    // Best-effort release of previous callback
+                }
+                pendingFilePathCallback = null;
+            }
+            pendingFilePathCallback = filePathCallback;
+
+            boolean allowMultiple =
+                fileChooserParams != null &&
+                fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+
+            Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
+            contentIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            // Use */* so Android shows the app chooser including file explorers
+            // (avoiding the GPS-stripping Photo Picker).
+            contentIntent.setType("*/*");
+            if (allowMultiple) {
+                contentIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            }
+            contentIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(contentIntent, "Choose photos with");
+            try {
+                fileChooserLauncher.launch(chooser);
+            } catch (ActivityNotFoundException ex) {
+                pendingFilePathCallback = null;
+                filePathCallback.onReceiveValue(null);
+                dispatchFilePickerError(
+                    "No file explorer or photo picker app was found on this TV. Try Phone QR upload instead."
+                );
+            } catch (Throwable ex) {
+                Log.w(LOG_TAG, "Unable to launch file chooser", ex);
+                pendingFilePathCallback = null;
+                filePathCallback.onReceiveValue(null);
+                dispatchFilePickerError(
+                    "Could not open the file chooser on this TV. Try Phone QR upload instead."
+                );
+            }
+            return true;
+        }
+    }
+
+    private void dispatchFilePickerError(String message) {
+        String safe = (message != null ? message : "Could not open file chooser.")
+            .replace("\\", "\\\\")
+            .replace("'", "\\'");
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('tv-file-picker-error', { detail: '" + safe + "' }));",
+                    null
+                );
+            }
+        });
     }
 
     private class AmbientHomeGuard {
@@ -1328,6 +1444,8 @@ public class MainActivity extends BridgeActivity {
         }
         applyImmersiveFullscreenMode();
         applyKeepScreenOnPreference();
+        registerSmartCleanupScreenOffReceiver();
+        SmartCleanupManager.rescheduleIfEnabled(getApplicationContext());
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -1357,6 +1475,7 @@ public class MainActivity extends BridgeActivity {
         }
 
         final WebView wv = getBridge().getWebView();
+        SmartCleanupManager.setActiveWebView(wv);
         final boolean isDebuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         WebView.setWebContentsDebuggingEnabled(isDebuggable);
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
@@ -1600,6 +1719,7 @@ public class MainActivity extends BridgeActivity {
         activityStopped = false;
         activityPaused = false;
         cacheClearedWhileStopped = false;
+        SmartCleanupManager.setLauncherForeground(true);
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, true);
         if (rendererEvictedInBackground) {
             // Keep rendererEvictedInBackground=true until deferredEvictionRecreateRunnable actually runs
@@ -1644,6 +1764,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         activityPaused = true;
+        SmartCleanupManager.setLauncherForeground(false);
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, false);
         disarmForegroundFreezeWatchdog("onPause");
         okHandler.removeCallbacks(okLongPressRunnable);
@@ -1658,6 +1779,7 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         activityStopped = true;
         activityPaused = true;
+        SmartCleanupManager.setLauncherForeground(false);
         hasPausedOnce = true;
         if (rootHost != null) {
             rootHost.removeCallbacks(deferredEvictionRecreateRunnable);
@@ -2013,8 +2135,36 @@ public class MainActivity extends BridgeActivity {
         return true;
     }
 
+    private void registerSmartCleanupScreenOffReceiver() {
+        if (screenOffReceiverRegistered) return;
+        try {
+            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(smartCleanupScreenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(smartCleanupScreenOffReceiver, filter);
+            }
+            screenOffReceiverRegistered = true;
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Unable to register ACTION_SCREEN_OFF Smart Cleanup receiver", ex);
+        }
+    }
+
+    private void unregisterSmartCleanupScreenOffReceiver() {
+        if (!screenOffReceiverRegistered) return;
+        screenOffReceiverRegistered = false;
+        try {
+            unregisterReceiver(smartCleanupScreenOffReceiver);
+        } catch (Throwable ignored) {
+            // Receiver may already be unregistered
+        }
+    }
+
     @Override
     public void onDestroy() {
+        SmartCleanupManager.setLauncherForeground(false);
+        SmartCleanupManager.setActiveWebView(null);
+        unregisterSmartCleanupScreenOffReceiver();
         HomeButtonAccessibilityService.notifyMainActivityForeground(activityToken, false);
         disarmForegroundFreezeWatchdog("onDestroy");
         if (rootHost != null) {

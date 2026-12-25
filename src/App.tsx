@@ -80,7 +80,9 @@ import {
   toggleItemWeatherTag,
 } from './services/wallpaperCatalogService';
 import {
+  addAndroidSmartCleanupListener,
   getNativeBluetoothState,
+  getNativeSmartCleanupStatus,
   getNativeTvInputs,
   getNativeWifiStatus,
   openAndroidBluetoothSettings,
@@ -90,10 +92,22 @@ import {
   QrManageApplyPayload,
   requestNativeBluetoothPermission,
   requestNativeWifiPermission,
+  runNativeSmartCleanupNow,
+  setNativeCleanupRuntimeState,
   setNativeKeepScreenOn,
   switchNativeTvInput,
+  syncNativeSmartCleanupConfig,
   toggleNativeBluetooth,
 } from './services/systemSettings';
+import {
+  readLastSmartCleanupResult,
+  readSmartCleanupConfig,
+  reconcileSmartCleanupPresets,
+  SmartCleanupConfig,
+  SmartCleanupResult,
+  writeLastSmartCleanupResult,
+  writeSmartCleanupConfig,
+} from './services/smartCleanup';
 import {
   consumeBootTransientOverlayReset,
   getDiagnosticAlbumTab,
@@ -287,6 +301,19 @@ export default function App() {
       return next;
     });
   }, []);
+  const [cleanupConfig, setCleanupConfig] = useState<SmartCleanupConfig>(() =>
+    readSmartCleanupConfig()
+  );
+  const [lastCleanupResult, setLastCleanupResult] = useState<SmartCleanupResult | null>(() =>
+    readLastSmartCleanupResult()
+  );
+  const [cleanupRunning, setCleanupRunning] = useState<boolean>(false);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
+  const cleanupConfigRef = useRef(cleanupConfig);
+  cleanupConfigRef.current = cleanupConfig;
+  const cleanupArcadeOpenRef = useRef(snakeArcadeOpen);
+  cleanupArcadeOpenRef.current = snakeArcadeOpen;
+  const cleanupActiveWallpaperRef = useRef<WallpaperItem | null>(null);
   const [justSavedDefault, setJustSavedDefault] = useState<boolean>(false);
   const [colorSignatures, setColorSignatures] = useState<Record<string, AppColorSignature>>({});
   const [homeRowWidth, setHomeRowWidth] = useState<number>(() =>
@@ -1670,6 +1697,179 @@ export default function App() {
       }
     };
   }, [isPageVisible, activeWallpaper]);
+
+  cleanupActiveWallpaperRef.current = activeWallpaper;
+
+  const runChunkedLauncherCacheTrim = useCallback(() => {
+    if (cleanupArcadeOpenRef.current) return;
+    const keepUrls = cleanupActiveWallpaperRef.current?.imageUrl
+      ? [cleanupActiveWallpaperRef.current.imageUrl]
+      : [];
+    const CHUNK_SIZE = 4;
+    let phase: 'fullres' | 'thumbs' = 'fullres';
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+    };
+
+    const runSlice = () => {
+      if (cleanupArcadeOpenRef.current) return;
+      if (phase === 'fullres') {
+        const remaining = releaseUnusedFullResUrls(keepUrls, CHUNK_SIZE);
+        if (remaining > 0) {
+          scheduleSlice();
+          return;
+        }
+        phase = 'thumbs';
+        scheduleSlice();
+        return;
+      }
+      const remaining = releaseBackgroundThumbCaches(keepUrls, CHUNK_SIZE);
+      if (remaining > 0) {
+        scheduleSlice();
+      }
+    };
+
+    const scheduleSlice = () => {
+      if (typeof winWithIdle.requestIdleCallback === 'function') {
+        winWithIdle.requestIdleCallback(runSlice, { timeout: 1500 });
+      } else {
+        window.setTimeout(runSlice, 80);
+      }
+    };
+
+    scheduleSlice();
+  }, []);
+
+  const handleUpdateCleanupConfig = useCallback((next: SmartCleanupConfig) => {
+    setCleanupConfig(next);
+    writeSmartCleanupConfig(next);
+    setCleanupNotice(null);
+    if (isNativeAndroid) {
+      void syncNativeSmartCleanupConfig(next).then((last) => {
+        if (last) {
+          setLastCleanupResult(last);
+          writeLastSmartCleanupResult(last);
+        }
+      });
+    }
+  }, [isNativeAndroid]);
+
+  // Pre-populate installed heavy TV app presets once without re-enabling unchecked apps
+  useEffect(() => {
+    if (!isNativeAndroid || apps.length === 0) return;
+    const { config: nextConfig, changed } = reconcileSmartCleanupPresets(
+      cleanupConfigRef.current,
+      apps,
+      isNativeAndroid
+    );
+    if (changed) {
+      setCleanupConfig(nextConfig);
+      writeSmartCleanupConfig(nextConfig);
+      void syncNativeSmartCleanupConfig(nextConfig);
+    }
+  }, [apps, isNativeAndroid]);
+
+  // Mirror initial Smart Cleanup config & fetch latest native cleanup status
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let active = true;
+    void syncNativeSmartCleanupConfig(cleanupConfigRef.current).then((last) => {
+      if (active && last) {
+        setLastCleanupResult(last);
+        writeLastSmartCleanupResult(last);
+      }
+    });
+    void getNativeSmartCleanupStatus().then((last) => {
+      if (active && last) {
+        setLastCleanupResult(last);
+        writeLastSmartCleanupResult(last);
+      }
+    });
+    let unsub: (() => void) | null = null;
+    void addAndroidSmartCleanupListener((result) => {
+      if (!active) return;
+      setLastCleanupResult(result);
+      writeLastSmartCleanupResult(result);
+      if (
+        result.status === 'completed' &&
+        result.trimmedCaches &&
+        cleanupConfigRef.current.trimLauncherCaches &&
+        !cleanupArcadeOpenRef.current
+      ) {
+        runChunkedLauncherCacheTrim();
+      }
+    }).then((remove) => {
+      if (!active) {
+        remove();
+      } else {
+        unsub = remove;
+      }
+    });
+    return () => {
+      active = false;
+      if (unsub) unsub();
+    };
+  }, [isNativeAndroid, runChunkedLauncherCacheTrim]);
+
+  // Guard native Smart Cleanup against running during an active Arcade game
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    void setNativeCleanupRuntimeState(snakeArcadeOpen);
+  }, [isNativeAndroid, snakeArcadeOpen]);
+
+  const handleRunCleanupNow = useCallback(() => {
+    if (cleanupRunning) return;
+    if (cleanupArcadeOpenRef.current) {
+      setCleanupNotice('Cleanup skipped while an Arcade game is active.');
+      return;
+    }
+    setCleanupRunning(true);
+    setCleanupNotice(null);
+
+    const runAsync = async () => {
+      try {
+        if (isNativeAndroid) {
+          await syncNativeSmartCleanupConfig(cleanupConfigRef.current);
+          const result = await runNativeSmartCleanupNow();
+          if (result) {
+            setLastCleanupResult(result);
+            writeLastSmartCleanupResult(result);
+            if (result.status === 'completed' && cleanupConfigRef.current.trimLauncherCaches) {
+              runChunkedLauncherCacheTrim();
+            }
+            setCleanupNotice(result.message || 'Cleanup finished.');
+          } else {
+            setCleanupNotice('Could not complete cleanup on this TV.');
+          }
+          return;
+        }
+
+        // Web preview fallback: trim in-memory launcher caches safely
+        const trimmed = cleanupConfigRef.current.trimLauncherCaches;
+        if (trimmed) {
+          runChunkedLauncherCacheTrim();
+        }
+        const previewResult: SmartCleanupResult = {
+          timestamp: Date.now(),
+          trigger: 'manual',
+          status: 'completed',
+          cleanedPackages: [],
+          skippedPackages: [],
+          trimmedCaches: trimmed,
+          message: trimmed
+            ? 'Preview mode: trimmed launcher image caches (background app killing runs on Android TV).'
+            : 'Preview mode: no caches trimmed (background app killing runs on Android TV).',
+        };
+        setLastCleanupResult(previewResult);
+        writeLastSmartCleanupResult(previewResult);
+        setCleanupNotice(previewResult.message || null);
+      } finally {
+        setCleanupRunning(false);
+      }
+    };
+
+    void runAsync();
+  }, [cleanupRunning, isNativeAndroid, runChunkedLauncherCacheTrim]);
 
   const pinnedWallpaper = useMemo(() => {
     if (settings.pinnedWallpaperId) {
@@ -4948,6 +5148,12 @@ export default function App() {
           onRefreshNativeApps={() => void refreshNativeApps(true)}
           arcadeEnabled={arcadeEnabled}
           onToggleArcadeEnabled={handleToggleArcadeEnabled}
+          cleanupConfig={cleanupConfig}
+          onUpdateCleanupConfig={handleUpdateCleanupConfig}
+          lastCleanupResult={lastCleanupResult}
+          cleanupRunning={cleanupRunning}
+          cleanupNotice={cleanupNotice}
+          onRunCleanupNow={handleRunCleanupNow}
           onClose={() => setModal(null)}
         />
       )}

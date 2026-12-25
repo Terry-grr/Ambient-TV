@@ -24,9 +24,9 @@ textarea.field{min-height:68px;resize:vertical;line-height:1.4;}
 <body>
 <div class="card">
   <h1>Upload Photos to Ambient TV</h1>
-  <p>Pick one or more photos from your phone and optionally label them before uploading.</p>
+  <p>Pick one or more photos from your phone. Tip: choose <strong>Files</strong> or a <strong>File Explorer</strong> to keep original GPS metadata.</p>
   <label class="pick" for="pf">Choose Photos from Phone</label>
-  <input id="pf" type="file" accept="image/*" multiple>
+  <input id="pf" type="file" accept="*/*" multiple>
   <div id="pm" class="meta">No photos selected yet.</div>
   <div class="fields">
     <input id="pt" class="field" type="text" maxlength="80" placeholder="Title (optional)" aria-label="Title">
@@ -59,10 +59,14 @@ function parseCoords(raw){
   if(lat===null||lon===null)return{state:'invalid'};
   return{state:'valid',lat:Math.round(lat*1000000)/1000000,lon:Math.round(lon*1000000)/1000000};
 }
+var IMG_EXT_RE=/\.(jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|dng)$/i;
+function isImgFile(f){var t=String((f&&f.type)||'').toLowerCase();if(t.indexOf('image/')===0)return true;return IMG_EXT_RE.test(String((f&&f.name)||''));}
 pf.addEventListener('change',function(){
-  picked=Array.prototype.slice.call(pf.files||[],0,50);
-  if(picked.length===0){pm.textContent='No photos selected yet.';ub.disabled=true;return;}
-  pm.textContent=picked.length+(picked.length===1?' photo selected':' photos selected');ub.disabled=false;msg('');
+  var all=Array.prototype.slice.call(pf.files||[],0,50);
+  picked=all.filter(isImgFile);
+  if(picked.length===0){pm.textContent='No photos selected yet.';ub.disabled=true;if(all.length>0)msg('Selected files were not supported images.','err');return;}
+  var skipped=all.length-picked.length;
+  pm.textContent=picked.length+(picked.length===1?' photo selected':' photos selected')+(skipped>0?' ('+skipped+' non-image skipped)':'');ub.disabled=false;msg('');
 });
 function uploadOne(file,idx,total,hdrs){
   return new Promise(function(resolve,reject){

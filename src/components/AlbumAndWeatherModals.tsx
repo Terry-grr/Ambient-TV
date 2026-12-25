@@ -98,10 +98,20 @@ import {
   isExplicitOrUnsafeCandidate,
   isSearchQueryBlocked,
 } from '../utils/contentSafetyFilter';
+import { Capacitor } from '@capacitor/core';
 import { QrPasteModal } from './QrPasteModal';
 import { QrPhotoUploadModal } from './QrPhotoUploadModal';
 import { ConfirmPhotoDetailsModal } from './ConfirmPhotoDetailsModal';
-import { QrManageApplyPayload } from '../services/systemSettings';
+import { isNativeAndroidPlatform } from '../services/nativeApps';
+import {
+  clearAndroidSavedLocalFolder,
+  consumeAndroidQrUploadedFile,
+  getAndroidSavedLocalFolderInfo,
+  pickAndroidLocalFolder,
+  QrLocalFolderEntry,
+  QrManageApplyPayload,
+  syncAndroidLocalFolder,
+} from '../services/systemSettings';
 
 export { QrDetailModal };
 
@@ -803,13 +813,29 @@ export const AlbumPickerModal = forwardRef<
 
   useEffect(() => {
     let active = true;
-    void loadSavedDirectoryHandleInfo().then((info) => {
-      if (active && info?.name) {
-        setSavedSyncFolderName(info.name);
+    if (isNativeAndroidPlatform()) {
+      void getAndroidSavedLocalFolderInfo().then((info) => {
+        if (active && info?.folderName) {
+          setSavedSyncFolderName(info.folderName);
+        }
+      });
+    } else {
+      void loadSavedDirectoryHandleInfo().then((info) => {
+        if (active && info?.name) {
+          setSavedSyncFolderName(info.name);
+        }
+      });
+    }
+    const handlePickerError = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        setFolderSyncError(detail.trim());
       }
-    });
+    };
+    window.addEventListener('tv-file-picker-error', handlePickerError);
     return () => {
       active = false;
+      window.removeEventListener('tv-file-picker-error', handlePickerError);
     };
   }, []);
 
@@ -892,7 +918,109 @@ export const AlbumPickerModal = forwardRef<
     }
   };
 
+  const importNativeFolderEntries = async (
+    entries: QrLocalFolderEntry[],
+    folderName: string,
+    nativeErrorCount = 0
+  ) => {
+    const fileEntries: FolderSyncEntry[] = [];
+    let readErrors = nativeErrorCount;
+    try {
+      for (const entry of entries) {
+        try {
+          const url = Capacitor.convertFileSrc(entry.filePath);
+          const response = await fetch(url);
+          if (!response.ok) {
+            readErrors++;
+            continue;
+          }
+          const blob = await response.blob();
+          const file = new File([blob], entry.fileName, {
+            type: entry.mimeType || blob.type || 'application/octet-stream',
+          });
+          fileEntries.push({
+            file,
+            relativePath: entry.relativePath || `${folderName}/${entry.fileName}`,
+          });
+        } catch {
+          readErrors++;
+        } finally {
+          void consumeAndroidQrUploadedFile(entry.filePath);
+        }
+      }
+    } finally {
+      // Ensure cleanup runs per entry above
+    }
+
+    if (fileEntries.length === 0) {
+      setUploading(false);
+      if (readErrors > 0) {
+        setFolderSyncError(`Could not read ${readErrors} image file(s) from "${folderName}".`);
+      } else {
+        setFolderSyncNotice(`No supported images found in "${folderName}".`);
+      }
+      return;
+    }
+
+    await runFolderSyncFromEntries(fileEntries, folderName);
+    if (readErrors > 0) {
+      setFolderSyncError(`${readErrors} file(s) in "${folderName}" could not be read and were skipped.`);
+    }
+  };
+
+  const triggerWebFolderInputFallback = () => {
+    const probe = document.createElement('input');
+    const supportsWebkitDir = 'webkitdirectory' in probe;
+    if (!supportsWebkitDir) {
+      setFolderSyncError(
+        'Folder picking is not supported in this browser. Use Select Photos or Phone QR instead.'
+      );
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
   const handleSelectFolderClick = async () => {
+    setFolderSyncError(null);
+    setFolderSyncNotice(null);
+    if (isNativeAndroidPlatform()) {
+      setUploading(true);
+      try {
+        const res = await pickAndroidLocalFolder();
+        if (!res.supported) {
+          setUploading(false);
+          setFolderSyncError(
+            res.error ||
+              'No folder picker app found on this TV. Install a file manager, or use Select Photos / Phone QR.'
+          );
+          return;
+        }
+        if (res.cancelled) {
+          setUploading(false);
+          return;
+        }
+        const folderName = res.folderName || 'Selected Folder';
+        setSavedSyncFolderName(folderName);
+        if (res.entries.length === 0) {
+          setUploading(false);
+          if (res.error) {
+            setFolderSyncError(res.error);
+          } else {
+            setFolderSyncNotice(`No supported images found in "${folderName}".`);
+          }
+          return;
+        }
+        await importNativeFolderEntries(res.entries, folderName, res.errorCount || 0);
+        return;
+      } catch {
+        setUploading(false);
+        setFolderSyncError(
+          'Could not open folder picker on this TV. Use Select Photos or Phone QR instead.'
+        );
+        return;
+      }
+    }
+
     if (supportsDirectoryPicker()) {
       try {
         const handle = await pickLocalDirectoryHandle();
@@ -915,10 +1043,52 @@ export const AlbumPickerModal = forwardRef<
         // Fall through to webkitdirectory input on WebView restrictions
       }
     }
-    folderInputRef.current?.click();
+    triggerWebFolderInputFallback();
   };
 
   const handleSyncLocalFolderClick = async () => {
+    setFolderSyncError(null);
+    setFolderSyncNotice(null);
+    if (isNativeAndroidPlatform()) {
+      setUploading(true);
+      try {
+        const res = await syncAndroidLocalFolder();
+        if (res.needsPick) {
+          setUploading(false);
+          await handleSelectFolderClick();
+          return;
+        }
+        if (!res.supported) {
+          setUploading(false);
+          setFolderSyncError(
+            res.error || 'Could not sync that folder on this TV. Try Pick a Folder again.'
+          );
+          return;
+        }
+        if (res.cancelled) {
+          setUploading(false);
+          return;
+        }
+        const folderName = res.folderName || savedSyncFolderName || 'Selected Folder';
+        setSavedSyncFolderName(folderName);
+        if (res.entries.length === 0) {
+          setUploading(false);
+          if (res.error) {
+            setFolderSyncError(res.error);
+          } else {
+            setFolderSyncNotice(`No supported images found in "${folderName}".`);
+          }
+          return;
+        }
+        await importNativeFolderEntries(res.entries, folderName, res.errorCount || 0);
+        return;
+      } catch {
+        setUploading(false);
+        setFolderSyncError('Could not sync that folder on this TV. Try Pick a Folder again.');
+        return;
+      }
+    }
+
     if (supportsDirectoryPicker()) {
       try {
         const saved = await loadSavedDirectoryHandleInfo();
@@ -946,7 +1116,7 @@ export const AlbumPickerModal = forwardRef<
         if (name === 'AbortError') return;
       }
     }
-    folderInputRef.current?.click();
+    triggerWebFolderInputFallback();
   };
 
   const handleFiles = async (files: File[] | FileList | null) => {
@@ -3548,6 +3718,9 @@ export const AlbumPickerModal = forwardRef<
                           setSavedSyncFolderName(null);
                           setFolderSyncNotice(null);
                           void clearSavedDirectoryHandle();
+                          if (isNativeAndroidPlatform()) {
+                            void clearAndroidSavedLocalFolder();
+                          }
                           void onClearLocalAlbum();
                         }}
                         className="inline-flex min-h-[36px] items-center gap-2 rounded-xl border border-red-400/25 bg-red-500/10 px-3 text-xs font-medium text-red-200 hover:bg-red-500/20"
@@ -3745,7 +3918,7 @@ export const AlbumPickerModal = forwardRef<
                 <input
                   ref={multiPhotoInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="*/*"
                   multiple
                   className="hidden"
                   onChange={(e) => {
@@ -3759,7 +3932,7 @@ export const AlbumPickerModal = forwardRef<
                 <input
                   ref={folderInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="*/*"
                   multiple
                   {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
                   className="hidden"

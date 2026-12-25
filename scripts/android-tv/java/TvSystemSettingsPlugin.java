@@ -8,10 +8,12 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
@@ -26,6 +28,7 @@ import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
@@ -33,6 +36,7 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
+import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -40,6 +44,7 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -61,9 +66,11 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1249,7 +1256,23 @@ public class TvSystemSettingsPlugin extends Plugin {
     private final AtomicLong qrManageNextBatchSeq = new AtomicLong(0L);
 
     @Override
+    public void load() {
+        super.load();
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            SmartCleanupManager.setActiveWebView(getBridge().getWebView());
+        }
+        SmartCleanupManager.setResultListener(result -> {
+            try {
+                notifyListeners("smartCleanupCompleted", JSObject.fromJSONObject(result));
+            } catch (Throwable ignored) {
+                // Ignore listener conversion errors
+            }
+        });
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        SmartCleanupManager.setResultListener(null);
         stopQrPasteInternal();
         qrClientExecutor.shutdownNow();
         cleanupStaleQrUploads(0L);
@@ -3195,6 +3218,419 @@ public class TvSystemSettingsPlugin extends Plugin {
             call.resolve(JSObject.fromJSONObject(status));
         } catch (Exception ex) {
             call.reject("Unable to clear troubleshooting log", ex);
+        }
+    }
+
+    private static final String PREF_LOCAL_FOLDER_TREE_URI = "local_photo_folder_tree_uri";
+    private static final String PREF_LOCAL_FOLDER_NAME = "local_photo_folder_name";
+    private static final int MAX_FOLDER_SCAN_FILES = 300;
+    private static final int MAX_FOLDER_SCAN_DEPTH = 6;
+    private static final long MAX_FOLDER_SINGLE_FILE_BYTES = 50L * 1024L * 1024L;
+    private static final Pattern SUPPORTED_IMAGE_EXT_PATTERN =
+        Pattern.compile("\\.(jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|dng)$", Pattern.CASE_INSENSITIVE);
+
+    @PluginMethod
+    public void getSavedLocalFolderInfo(PluginCall call) {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String uriStr = prefs.getString(PREF_LOCAL_FOLDER_TREE_URI, null);
+            String name = prefs.getString(PREF_LOCAL_FOLDER_NAME, null);
+            JSObject out = new JSObject();
+            if (uriStr != null && !uriStr.trim().isEmpty() && name != null && !name.trim().isEmpty()) {
+                out.put("folderName", name);
+            }
+            call.resolve(out);
+        } catch (Throwable ex) {
+            call.resolve(new JSObject());
+        }
+    }
+
+    @PluginMethod
+    public void clearSavedLocalFolder(PluginCall call) {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .remove(PREF_LOCAL_FOLDER_TREE_URI)
+                .remove(PREF_LOCAL_FOLDER_NAME)
+                .apply();
+        } catch (Throwable ignored) {
+            // Best-effort clear
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void pickLocalFolder(PluginCall call) {
+        Intent treeIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        treeIntent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        );
+        Intent chooser = Intent.createChooser(treeIntent, "Choose photo folder");
+        try {
+            startActivityForResult(call, chooser, "handleLocalFolderPicked");
+        } catch (ActivityNotFoundException ex) {
+            JSObject out = new JSObject();
+            out.put("supported", false);
+            out.put("cancelled", false);
+            out.put("error", "No folder picker app found on this TV. Install a file manager (such as Files or X-plore), or use Select Photos / Phone QR.");
+            out.put("entries", new JSArray());
+            call.resolve(out);
+        } catch (Throwable ex) {
+            JSObject out = new JSObject();
+            out.put("supported", false);
+            out.put("cancelled", false);
+            out.put("error", "Could not open folder picker on this TV. Use Select Photos or Phone QR instead.");
+            out.put("entries", new JSArray());
+            call.resolve(out);
+        }
+    }
+
+    @PluginMethod
+    public void syncLocalFolder(PluginCall call) {
+        try {
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String uriStr = prefs.getString(PREF_LOCAL_FOLDER_TREE_URI, null);
+            String savedName = prefs.getString(PREF_LOCAL_FOLDER_NAME, "Selected Folder");
+            if (uriStr == null || uriStr.trim().isEmpty()) {
+                JSObject out = new JSObject();
+                out.put("supported", true);
+                out.put("needsPick", true);
+                out.put("cancelled", false);
+                out.put("entries", new JSArray());
+                call.resolve(out);
+                return;
+            }
+            Uri treeUri = Uri.parse(uriStr);
+            scanTreeUriAndResolve(call, treeUri, savedName != null && !savedName.trim().isEmpty() ? savedName : "Selected Folder");
+        } catch (Throwable ex) {
+            JSObject out = new JSObject();
+            out.put("supported", true);
+            out.put("needsPick", true);
+            out.put("cancelled", false);
+            out.put("entries", new JSArray());
+            call.resolve(out);
+        }
+    }
+
+    @ActivityCallback
+    private void handleLocalFolderPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result != null ? result.getData() : null;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            JSObject out = new JSObject();
+            out.put("supported", true);
+            out.put("cancelled", true);
+            out.put("entries", new JSArray());
+            call.resolve(out);
+            return;
+        }
+
+        Uri treeUri = data.getData();
+        ContentResolver resolver = getContext().getContentResolver();
+        try {
+            int takeFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            if (takeFlags == 0) takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            resolver.takePersistableUriPermission(treeUri, takeFlags);
+        } catch (Throwable ignored) {
+            // Some third-party file managers do not support persistable grants
+        }
+
+        String folderName = resolveTreeFolderDisplayName(resolver, treeUri);
+        try {
+            getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(PREF_LOCAL_FOLDER_TREE_URI, treeUri.toString())
+                .putString(PREF_LOCAL_FOLDER_NAME, folderName)
+                .apply();
+        } catch (Throwable ignored) {
+            // Best-effort persist
+        }
+
+        scanTreeUriAndResolve(call, treeUri, folderName);
+    }
+
+    private String resolveTreeFolderDisplayName(ContentResolver resolver, Uri treeUri) {
+        Cursor cursor = null;
+        try {
+            String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+            cursor = resolver.query(
+                docUri,
+                new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME },
+                null,
+                null,
+                null
+            );
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.trim().isEmpty()) {
+                    return name.trim();
+                }
+            }
+            if (treeDocId != null) {
+                int slash = Math.max(treeDocId.lastIndexOf('/'), treeDocId.lastIndexOf(':'));
+                String tail = slash >= 0 ? treeDocId.substring(slash + 1) : treeDocId;
+                if (!tail.trim().isEmpty()) return tail.trim();
+            }
+        } catch (Throwable ignored) {
+            // Fallback below
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Throwable ignored) {
+                    // Ignore close errors
+                }
+            }
+        }
+        return "Selected Folder";
+    }
+
+    private boolean isSupportedFolderImage(String name, String mimeType) {
+        if (mimeType != null && mimeType.toLowerCase(Locale.US).startsWith("image/")) {
+            return true;
+        }
+        return name != null && SUPPORTED_IMAGE_EXT_PATTERN.matcher(name).find();
+    }
+
+    private static final class FolderScanNode {
+        final String docId;
+        final String relativePrefix;
+        final int depth;
+
+        FolderScanNode(String docId, String relativePrefix, int depth) {
+            this.docId = docId;
+            this.relativePrefix = relativePrefix;
+            this.depth = depth;
+        }
+    }
+
+    private void scanTreeUriAndResolve(PluginCall call, Uri treeUri, String folderName) {
+        new Thread(() -> {
+            JSArray entries = new JSArray();
+            int errorCount = 0;
+            try {
+                ContentResolver resolver = getContext().getContentResolver();
+                String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                File outDir = getQrUploadsDir();
+                if (!outDir.exists()) {
+                    outDir.mkdirs();
+                }
+                String outDirCanonical = outDir.getCanonicalPath();
+
+                Deque<FolderScanNode> queue = new ArrayDeque<>();
+                queue.add(new FolderScanNode(rootDocId, folderName, 0));
+
+                String[] projection = new String[] {
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE
+                };
+
+                while (!queue.isEmpty() && entries.length() < MAX_FOLDER_SCAN_FILES) {
+                    FolderScanNode node = queue.poll();
+                    if (node == null) continue;
+                    Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, node.docId);
+                    Cursor cursor = null;
+                    try {
+                        cursor = resolver.query(childrenUri, projection, null, null, null);
+                        if (cursor == null) continue;
+                        while (cursor.moveToNext() && entries.length() < MAX_FOLDER_SCAN_FILES) {
+                            String childDocId = cursor.getString(0);
+                            String name = cursor.getString(1);
+                            String mime = cursor.getString(2);
+                            long size = cursor.isNull(3) ? -1L : cursor.getLong(3);
+                            if (childDocId == null || name == null || name.trim().isEmpty()) continue;
+                            String cleanName = name.trim();
+                            if (cleanName.startsWith(".")) continue;
+
+                            if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                                if (node.depth < MAX_FOLDER_SCAN_DEPTH) {
+                                    queue.add(new FolderScanNode(
+                                        childDocId,
+                                        node.relativePrefix + "/" + cleanName,
+                                        node.depth + 1
+                                    ));
+                                }
+                                continue;
+                            }
+
+                            if (!isSupportedFolderImage(cleanName, mime)) continue;
+                            if (size > MAX_FOLDER_SINGLE_FILE_BYTES) {
+                                errorCount++;
+                                continue;
+                            }
+
+                            Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId);
+                            String safeFileKey = "fld_" + System.currentTimeMillis() + "_" + entries.length() + "_"
+                                + cleanName.replaceAll("[^A-Za-z0-9._-]", "_");
+                            File dest = new File(outDir, safeFileKey);
+                            if (!dest.getCanonicalPath().startsWith(outDirCanonical + File.separator)) {
+                                errorCount++;
+                                continue;
+                            }
+
+                            InputStream in = null;
+                            OutputStream out = null;
+                            try {
+                                in = resolver.openInputStream(fileUri);
+                                if (in == null) {
+                                    errorCount++;
+                                    continue;
+                                }
+                                out = new FileOutputStream(dest);
+                                byte[] buf = new byte[16 * 1024];
+                                int read;
+                                long totalRead = 0L;
+                                boolean tooBig = false;
+                                while ((read = in.read(buf)) != -1) {
+                                    totalRead += read;
+                                    if (totalRead > MAX_FOLDER_SINGLE_FILE_BYTES) {
+                                        tooBig = true;
+                                        break;
+                                    }
+                                    out.write(buf, 0, read);
+                                }
+                                out.flush();
+                                if (tooBig || totalRead <= 0L) {
+                                    dest.delete();
+                                    errorCount++;
+                                    continue;
+                                }
+
+                                JSObject entry = new JSObject();
+                                entry.put("filePath", dest.getAbsolutePath());
+                                entry.put("fileName", cleanName);
+                                entry.put("mimeType", mime != null && !mime.isEmpty() ? mime : "application/octet-stream");
+                                entry.put("relativePath", node.relativePrefix + "/" + cleanName);
+                                entries.put(entry);
+                            } catch (Throwable copyEx) {
+                                dest.delete();
+                                errorCount++;
+                            } finally {
+                                if (in != null) {
+                                    try { in.close(); } catch (Throwable ignored) {}
+                                }
+                                if (out != null) {
+                                    try { out.close(); } catch (Throwable ignored) {}
+                                }
+                            }
+                        }
+                    } catch (Throwable dirEx) {
+                        errorCount++;
+                    } finally {
+                        if (cursor != null) {
+                            try {
+                                cursor.close();
+                            } catch (Throwable ignored) {
+                                // Ignore close errors
+                            }
+                        }
+                    }
+                }
+
+                JSObject res = new JSObject();
+                res.put("supported", true);
+                res.put("cancelled", false);
+                res.put("folderName", folderName);
+                res.put("entries", entries);
+                res.put("errorCount", errorCount);
+                call.resolve(res);
+            } catch (SecurityException secEx) {
+                JSObject res = new JSObject();
+                res.put("supported", true);
+                res.put("needsPick", true);
+                res.put("cancelled", false);
+                res.put("error", "Folder permission expired. Please pick the folder again.");
+                res.put("entries", new JSArray());
+                call.resolve(res);
+            } catch (Throwable ex) {
+                JSObject res = new JSObject();
+                res.put("supported", true);
+                res.put("cancelled", false);
+                res.put("error", "Could not read files from that folder on this TV.");
+                res.put("entries", new JSArray());
+                call.resolve(res);
+            }
+        }, "AmbientFolderScan").start();
+    }
+
+    @PluginMethod
+    public void syncSmartCleanupConfig(PluginCall call) {
+        try {
+            boolean nightlyEnabled = Boolean.TRUE.equals(call.getBoolean("nightlyEnabled", false));
+            String nightlyTime = call.getString("nightlyTime", "03:00");
+            boolean screenOffEnabled = Boolean.TRUE.equals(call.getBoolean("screenOffEnabled", false));
+            boolean trimCaches = !Boolean.FALSE.equals(call.getBoolean("trimLauncherCaches", true));
+            JSArray rawPkgs = call.getArray("enabledPackages");
+            List<String> pkgs = new ArrayList<>();
+            if (rawPkgs != null) {
+                for (int i = 0; i < rawPkgs.length(); i++) {
+                    String p = rawPkgs.optString(i, null);
+                    if (p != null && !p.trim().isEmpty()) {
+                        pkgs.add(p.trim());
+                    }
+                }
+            }
+            SmartCleanupManager.saveConfig(
+                getContext(),
+                nightlyEnabled,
+                nightlyTime,
+                screenOffEnabled,
+                trimCaches,
+                pkgs
+            );
+            JSObject out = new JSObject();
+            out.put("ok", true);
+            JSONObject last = SmartCleanupManager.getLastResult(getContext());
+            if (last != null) {
+                out.put("lastResult", JSObject.fromJSONObject(last));
+            }
+            call.resolve(out);
+        } catch (Throwable ex) {
+            call.reject("Unable to save Smart Cleanup configuration", ex instanceof Exception ? (Exception) ex : null);
+        }
+    }
+
+    @PluginMethod
+    public void getSmartCleanupStatus(PluginCall call) {
+        try {
+            JSObject out = new JSObject();
+            JSONObject last = SmartCleanupManager.getLastResult(getContext());
+            if (last != null) {
+                out.put("lastResult", JSObject.fromJSONObject(last));
+            }
+            call.resolve(out);
+        } catch (Throwable ex) {
+            call.resolve(new JSObject());
+        }
+    }
+
+    @PluginMethod
+    public void setCleanupRuntimeState(PluginCall call) {
+        boolean arcade = Boolean.TRUE.equals(call.getBoolean("arcadeActive", false));
+        SmartCleanupManager.setArcadeActive(arcade);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void runSmartCleanupNow(PluginCall call) {
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                SmartCleanupManager.setActiveWebView(getBridge().getWebView());
+            }
+            SmartCleanupManager.runCleanup(getContext(), "manual", result -> {
+                try {
+                    call.resolve(JSObject.fromJSONObject(result));
+                } catch (Throwable ex) {
+                    call.resolve(new JSObject());
+                }
+            });
+        } catch (Throwable ex) {
+            call.reject("Unable to run Smart Cleanup", ex instanceof Exception ? (Exception) ex : null);
         }
     }
 }
