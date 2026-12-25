@@ -880,7 +880,11 @@ export const AlbumPickerModal = forwardRef<
   const formatSyncSummary = (res: FolderSyncResult): string => {
     const parts: string[] = [];
     if (res.addedItems.length > 0) parts.push(`${res.addedItems.length} added`);
-    if (res.updatedItems.length > 0) parts.push(`${res.updatedItems.length} moved/updated`);
+    if (res.updatedItems.length > 0) parts.push(`${res.updatedItems.length} updated`);
+    if ((res.geocodeFoundCount ?? 0) > 0) parts.push(`${res.geocodeFoundCount} locations found`);
+    if ((res.noGpsCount ?? 0) > 0) parts.push(`${res.noGpsCount} no GPS`);
+    if ((res.overriddenCount ?? 0) > 0) parts.push(`${res.overriddenCount} locked`);
+    if ((res.geocodeFailedCount ?? 0) > 0) parts.push(`${res.geocodeFailedCount} lookup failed`);
     if (res.skippedCount > 0) parts.push(`${res.skippedCount} skipped`);
     if (res.backfilledCount > 0) parts.push(`${res.backfilledCount} indexed`);
     if (res.errorCount > 0) parts.push(`${res.errorCount} failed`);
@@ -1068,14 +1072,20 @@ export const AlbumPickerModal = forwardRef<
         return;
       }
       onFolderSyncComplete(res);
+      const detailParts: string[] = [];
+      if ((res.geocodeFoundCount ?? 0) > 0) detailParts.push(`${res.geocodeFoundCount} locations found`);
+      if ((res.noGpsCount ?? 0) > 0) detailParts.push(`${res.noGpsCount} no GPS`);
+      if ((res.overriddenCount ?? 0) > 0) detailParts.push(`${res.overriddenCount} locked`);
+      if ((res.geocodeFailedCount ?? 0) > 0) detailParts.push(`${res.geocodeFailedCount} lookup failed`);
+      if (res.errorCount > 0) detailParts.push(`${res.errorCount} failed`);
+      const detailSuffix = detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : '';
       if (res.updatedItems.length > 0) {
-        const errPart = res.errorCount > 0 ? ` · ${res.errorCount} failed` : '';
         setFolderSyncNotice(
-          `Synced ${res.totalScanned} imported ${res.totalScanned === 1 ? 'photo' : 'photos'}: ${res.updatedItems.length} updated with location/metadata${errPart}.`
+          `Synced ${res.totalScanned} imported ${res.totalScanned === 1 ? 'photo' : 'photos'}: ${res.updatedItems.length} updated${detailSuffix}.`
         );
-      } else if (res.errorCount > 0) {
+      } else if (detailParts.length > 0) {
         setFolderSyncNotice(
-          `Checked ${res.totalScanned} imported ${res.totalScanned === 1 ? 'photo' : 'photos'} (${res.errorCount} failed).`
+          `Checked ${res.totalScanned} imported ${res.totalScanned === 1 ? 'photo' : 'photos'}${detailSuffix}.`
         );
       } else {
         setFolderSyncNotice(
@@ -3926,18 +3936,34 @@ export const AlbumPickerModal = forwardRef<
                 {folderSyncProgress && (
                   <div className="mt-2 rounded-xl border border-white/12 bg-black/30 px-3 py-2 text-xs text-white/80">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        {folderSyncProgress.phase === 'backfill'
-                          ? `Indexing existing photos (${folderSyncProgress.current}/${folderSyncProgress.total})`
-                          : `Scanning ${folderSyncProgress.current}/${folderSyncProgress.total}`}
+                      <span className="inline-flex items-center gap-1.5">
+                        <RefreshCw size={12} className="shrink-0 animate-spin text-white/80" />
+                        <span>
+                          {folderSyncProgress.phase === 'backfill'
+                            ? `Indexing existing photos (${folderSyncProgress.current}/${folderSyncProgress.total})`
+                            : folderSyncProgress.phase === 'geocode'
+                            ? `Looking up location (${folderSyncProgress.current}/${folderSyncProgress.total})`
+                            : `Scanning ${folderSyncProgress.current}/${folderSyncProgress.total}`}
+                        </span>
                       </span>
-                      {folderSyncProgress.phase === 'scan' && (
+                      {(folderSyncProgress.phase === 'scan' ||
+                        folderSyncProgress.phase === 'geocode') && (
                         <span className="tabular-nums text-[11px] text-white/55">
-                          +{folderSyncProgress.added} added · {folderSyncProgress.moved} moved · {folderSyncProgress.skipped} skipped
+                          +{folderSyncProgress.added} added · {folderSyncProgress.moved} updated
+                          {(folderSyncProgress.geocoded ?? 0) > 0
+                            ? ` · ${folderSyncProgress.geocoded} locations`
+                            : ''}
+                          {` · ${folderSyncProgress.skipped} skipped`}
                           {folderSyncProgress.errors > 0 ? ` · ${folderSyncProgress.errors} failed` : ''}
                         </span>
                       )}
                     </div>
+                    {(folderSyncProgress.statusText || folderSyncProgress.currentFile) && (
+                      <p className="mt-1 truncate text-[11px] text-white/55">
+                        {folderSyncProgress.statusText ? `${folderSyncProgress.statusText} ` : ''}
+                        {folderSyncProgress.currentFile || ''}
+                      </p>
+                    )}
                     {folderSyncProgress.total > 0 && (
                       <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                         <div

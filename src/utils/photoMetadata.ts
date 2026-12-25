@@ -159,78 +159,187 @@ export function buildLocalPhotoDescription(meta: PhotoMetadata): string | undefi
 }
 
 const reverseGeocodeCache = new Map<string, string | null>();
+const GEOCODE_MIN_INTERVAL_MS = 2000;
+let lastGeocodeRequestAt = 0;
+let geocodeQueueTail: Promise<void> = Promise.resolve();
+
+export type ReverseGeocodeStatus =
+  | 'cached'
+  | 'found'
+  | 'empty'
+  | 'rate-limited'
+  | 'error'
+  | 'invalid'
+  | 'aborted';
+
+export interface ReverseGeocodeResult {
+  locationLabel?: string;
+  status: ReverseGeocodeStatus;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal?.aborted);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 /**
  * Resolves a human-friendly place name from GPS coordinates via OpenStreetMap Nominatim.
- * Cached by ~100m rounded coordinates, timed out safely, and returns undefined offline.
+ * Serializes and throttles uncached network requests (default 2s spacing) so batch syncs
+ * do not hit HTTP 429 rate limits. Cached lookups return immediately.
+ */
+export async function reverseGeocodeLocationNameDetailed(
+  latitude: number,
+  longitude: number,
+  options?: {
+    signal?: AbortSignal;
+    minIntervalMs?: number;
+    onWaiting?: (waitMs: number) => void;
+    onRequesting?: () => void;
+  }
+): Promise<ReverseGeocodeResult> {
+  if (!isValidCoordinates(latitude, longitude)) {
+    return { status: 'invalid' };
+  }
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return { status: 'aborted' };
+  }
+
+  const cacheKey = `${latitude.toFixed(3)},${longitude.toFixed(3)}`;
+  if (reverseGeocodeCache.has(cacheKey)) {
+    const cached = reverseGeocodeCache.get(cacheKey);
+    return { locationLabel: cached ?? undefined, status: 'cached' };
+  }
+
+  const minInterval = Math.max(0, options?.minIntervalMs ?? GEOCODE_MIN_INTERVAL_MS);
+
+  return new Promise<ReverseGeocodeResult>((resolve) => {
+    const runTask = async () => {
+      try {
+        if (signal?.aborted) {
+          resolve({ status: 'aborted' });
+          return;
+        }
+        if (reverseGeocodeCache.has(cacheKey)) {
+          const cached = reverseGeocodeCache.get(cacheKey);
+          resolve({ locationLabel: cached ?? undefined, status: 'cached' });
+          return;
+        }
+
+        const elapsed = Date.now() - lastGeocodeRequestAt;
+        const waitMs = lastGeocodeRequestAt > 0 ? Math.max(0, minInterval - elapsed) : 0;
+        if (waitMs > 0) {
+          options?.onWaiting?.(waitMs);
+          const okToContinue = await sleepWithAbort(waitMs, signal);
+          if (!okToContinue) {
+            resolve({ status: 'aborted' });
+            return;
+          }
+        }
+
+        lastGeocodeRequestAt = Date.now();
+        options?.onRequesting?.();
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        const onAbort = () => controller.abort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        try {
+          const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude.toFixed(
+            5
+          )}&lon=${longitude.toFixed(5)}&zoom=14&accept-language=en`;
+          const res = await fetch(url, {
+            signal: controller.signal,
+            headers: { Accept: 'application/json' },
+          });
+          if (res.status === 429 || res.status === 503) {
+            lastGeocodeRequestAt = Date.now();
+            resolve({ status: 'rate-limited' });
+            return;
+          }
+          if (!res.ok) {
+            resolve({ status: 'error' });
+            return;
+          }
+          const data = (await res.json()) as {
+            name?: string;
+            address?: Record<string, string | undefined>;
+          };
+          const addr = data?.address || {};
+          const primary =
+            addr.suburb ||
+            addr.neighbourhood ||
+            addr.village ||
+            addr.town ||
+            addr.city ||
+            addr.municipality ||
+            addr.hamlet ||
+            data?.name ||
+            addr.county ||
+            addr.state;
+          const secondary =
+            primary && addr.state && addr.state !== primary
+              ? addr.state
+              : primary && addr.region && addr.region !== primary
+              ? addr.region
+              : primary && addr.country && addr.country !== primary
+              ? addr.country
+              : undefined;
+
+          const combined = [primary, secondary]
+            .map((part) => (typeof part === 'string' ? part.replace(/\s+/g, ' ').trim() : ''))
+            .filter(Boolean)
+            .join(', ')
+            .slice(0, 100)
+            .trim();
+
+          reverseGeocodeCache.set(cacheKey, combined || null);
+          resolve(
+            combined
+              ? { locationLabel: combined, status: 'found' }
+              : { status: 'empty' }
+          );
+        } catch {
+          resolve({ status: signal?.aborted ? 'aborted' : 'error' });
+        } finally {
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', onAbort);
+        }
+      } catch {
+        resolve({ status: 'error' });
+      }
+    };
+
+    geocodeQueueTail = geocodeQueueTail.then(runTask, runTask);
+  });
+}
+
+/**
+ * Resolves a human-friendly place name from GPS coordinates via OpenStreetMap Nominatim.
+ * Cached by ~100m rounded coordinates, throttled to 2s between uncached requests,
+ * timed out safely, and returns undefined offline.
  */
 export async function reverseGeocodeLocationName(
   latitude: number,
   longitude: number,
   signal?: AbortSignal
 ): Promise<string | undefined> {
-  if (!isValidCoordinates(latitude, longitude)) return undefined;
-  const cacheKey = `${latitude.toFixed(3)},${longitude.toFixed(3)}`;
-  if (reverseGeocodeCache.has(cacheKey)) {
-    return reverseGeocodeCache.get(cacheKey) ?? undefined;
-  }
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3500);
-  const onAbort = () => controller.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude.toFixed(
-      5
-    )}&lon=${longitude.toFixed(5)}&zoom=14&accept-language=en`;
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) {
-      return undefined;
-    }
-    const data = (await res.json()) as {
-      name?: string;
-      address?: Record<string, string | undefined>;
-    };
-    const addr = data?.address || {};
-    const primary =
-      addr.suburb ||
-      addr.neighbourhood ||
-      addr.village ||
-      addr.town ||
-      addr.city ||
-      addr.municipality ||
-      addr.hamlet ||
-      data?.name ||
-      addr.county ||
-      addr.state;
-    const secondary =
-      primary && addr.state && addr.state !== primary
-        ? addr.state
-        : primary && addr.region && addr.region !== primary
-        ? addr.region
-        : primary && addr.country && addr.country !== primary
-        ? addr.country
-        : undefined;
-
-    const combined = [primary, secondary]
-      .map((part) => (typeof part === 'string' ? part.replace(/\s+/g, ' ').trim() : ''))
-      .filter(Boolean)
-      .join(', ')
-      .slice(0, 100)
-      .trim();
-
-    reverseGeocodeCache.set(cacheKey, combined || null);
-    return combined || undefined;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timeout);
-    signal?.removeEventListener('abort', onAbort);
-  }
+  const result = await reverseGeocodeLocationNameDetailed(latitude, longitude, {
+    signal,
+  });
+  return result.locationLabel;
 }
 
 export function extractDateOnly(raw?: string | null): string | undefined {

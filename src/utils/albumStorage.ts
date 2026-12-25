@@ -12,6 +12,7 @@ import {
   extractJpegExifMetadata,
   PhotoMetadata,
   reverseGeocodeLocationName,
+  reverseGeocodeLocationNameDetailed,
 } from './photoMetadata';
 
 const DB_NAME = 'ambient_tv_launcher_albums';
@@ -385,8 +386,10 @@ export interface FolderSyncProgress {
   moved: number;
   skipped: number;
   errors: number;
-  phase: 'backfill' | 'scan';
+  geocoded?: number;
+  phase: 'backfill' | 'scan' | 'geocode';
   currentFile?: string;
+  statusText?: string;
 }
 
 export interface FolderSyncResult {
@@ -397,6 +400,10 @@ export interface FolderSyncResult {
   backfilledCount: number;
   totalScanned: number;
   folderName: string;
+  geocodeFoundCount?: number;
+  geocodeFailedCount?: number;
+  noGpsCount?: number;
+  overriddenCount?: number;
 }
 
 export function sanitizeWallpaperText(raw?: string, maxLen = 80): string {
@@ -1406,6 +1413,10 @@ export async function importOrSyncLocalFolder(
   const updatedItems: WallpaperItem[] = [];
   let skippedCount = 0;
   let errorCount = 0;
+  let geocodeFoundCount = 0;
+  let geocodeFailedCount = 0;
+  let noGpsCount = 0;
+  let overriddenCount = 0;
   const total = normalizedEntries.length;
 
   // 3. Scan entries sequentially in bounded batches so TV memory stays healthy
@@ -1471,7 +1482,54 @@ export async function importOrSyncLocalFolder(
             typeof effectiveLat === 'number' &&
             typeof effectiveLon === 'number'
           ) {
-            nextLoc = await reverseGeocodeLocationName(effectiveLat, effectiveLon);
+            const geoRes = await reverseGeocodeLocationNameDetailed(
+              effectiveLat,
+              effectiveLon,
+              {
+                onWaiting: () => {
+                  onProgress?.({
+                    current: idx + 1,
+                    total,
+                    added: addedItems.length,
+                    moved: updatedItems.length,
+                    skipped: skippedCount,
+                    errors: errorCount,
+                    geocoded: geocodeFoundCount,
+                    phase: 'geocode',
+                    currentFile: file.name,
+                    statusText: 'Waiting 2s between location lookups…',
+                  });
+                },
+                onRequesting: () => {
+                  onProgress?.({
+                    current: idx + 1,
+                    total,
+                    added: addedItems.length,
+                    moved: updatedItems.length,
+                    skipped: skippedCount,
+                    errors: errorCount,
+                    geocoded: geocodeFoundCount,
+                    phase: 'geocode',
+                    currentFile: file.name,
+                    statusText: 'Looking up place name…',
+                  });
+                },
+              }
+            );
+            nextLoc = geoRes.locationLabel;
+            if (geoRes.status === 'found' || (geoRes.status === 'cached' && geoRes.locationLabel)) {
+              geocodeFoundCount += 1;
+            } else if (geoRes.status === 'rate-limited' || geoRes.status === 'error') {
+              geocodeFailedCount += 1;
+            }
+          } else if (
+            !existing.locationLabel &&
+            !existing.locationLabelOverridden &&
+            typeof effectiveLat !== 'number'
+          ) {
+            noGpsCount += 1;
+          } else if (existing.locationLabelOverridden || existing.coordsOverridden) {
+            overriddenCount += 1;
           }
 
           const addLoc = canFillLoc && Boolean(nextLoc);
@@ -1529,10 +1587,46 @@ export async function importOrSyncLocalFolder(
         typeof exif.latitude === 'number' &&
         typeof exif.longitude === 'number'
       ) {
-        resolvedLocationLabel = await reverseGeocodeLocationName(
+        const geoRes = await reverseGeocodeLocationNameDetailed(
           exif.latitude,
-          exif.longitude
+          exif.longitude,
+          {
+            onWaiting: () => {
+              onProgress?.({
+                current: idx + 1,
+                total,
+                added: addedItems.length,
+                moved: updatedItems.length,
+                skipped: skippedCount,
+                errors: errorCount,
+                geocoded: geocodeFoundCount,
+                phase: 'geocode',
+                currentFile: file.name,
+                statusText: 'Waiting 2s between location lookups…',
+              });
+            },
+            onRequesting: () => {
+              onProgress?.({
+                current: idx + 1,
+                total,
+                added: addedItems.length,
+                moved: updatedItems.length,
+                skipped: skippedCount,
+                errors: errorCount,
+                geocoded: geocodeFoundCount,
+                phase: 'geocode',
+                currentFile: file.name,
+                statusText: 'Looking up place name…',
+              });
+            },
+          }
         );
+        resolvedLocationLabel = geoRes.locationLabel;
+        if (geoRes.status === 'found' || (geoRes.status === 'cached' && geoRes.locationLabel)) {
+          geocodeFoundCount += 1;
+        } else if (geoRes.status === 'rate-limited' || geoRes.status === 'error') {
+          geocodeFailedCount += 1;
+        }
       }
 
       const autoTitle = useLocationDateTitle
@@ -1601,6 +1695,10 @@ export async function importOrSyncLocalFolder(
     backfilledCount,
     totalScanned: total,
     folderName: finalFolderName,
+    geocodeFoundCount,
+    geocodeFailedCount,
+    noGpsCount,
+    overriddenCount,
   };
 }
 
@@ -1638,6 +1736,10 @@ export async function syncExistingLocalPhotosMetadata(options?: {
   const updatedItems: WallpaperItem[] = [];
   let skippedCount = 0;
   let errorCount = 0;
+  let geocodeFoundCount = 0;
+  let geocodeFailedCount = 0;
+  let noGpsCount = 0;
+  let overriddenCount = 0;
   const total = existingRecords.length;
 
   for (let idx = 0; idx < total; idx += 1) {
@@ -1649,6 +1751,7 @@ export async function syncExistingLocalPhotosMetadata(options?: {
       moved: updatedItems.length,
       skipped: skippedCount,
       errors: errorCount,
+      geocoded: geocodeFoundCount,
       phase: 'scan',
       currentFile: rec.title,
     });
@@ -1674,6 +1777,9 @@ export async function syncExistingLocalPhotosMetadata(options?: {
         !missingDate &&
         !missingDiag
       ) {
+        if (rec.locationLabelOverridden || rec.coordsOverridden) {
+          overriddenCount += 1;
+        }
         skippedCount += 1;
         continue;
       }
@@ -1700,7 +1806,50 @@ export async function syncExistingLocalPhotosMetadata(options?: {
         typeof effectiveLat === 'number' &&
         typeof effectiveLon === 'number'
       ) {
-        nextLoc = await reverseGeocodeLocationName(effectiveLat, effectiveLon);
+        const geoRes = await reverseGeocodeLocationNameDetailed(
+          effectiveLat,
+          effectiveLon,
+          {
+            onWaiting: () => {
+              onProgress?.({
+                current: idx + 1,
+                total,
+                added: 0,
+                moved: updatedItems.length,
+                skipped: skippedCount,
+                errors: errorCount,
+                geocoded: geocodeFoundCount,
+                phase: 'geocode',
+                currentFile: rec.title,
+                statusText: 'Waiting 2s between location lookups…',
+              });
+            },
+            onRequesting: () => {
+              onProgress?.({
+                current: idx + 1,
+                total,
+                added: 0,
+                moved: updatedItems.length,
+                skipped: skippedCount,
+                errors: errorCount,
+                geocoded: geocodeFoundCount,
+                phase: 'geocode',
+                currentFile: rec.title,
+                statusText: 'Looking up place name…',
+              });
+            },
+          }
+        );
+        nextLoc = geoRes.locationLabel;
+        if (geoRes.status === 'found' || (geoRes.status === 'cached' && geoRes.locationLabel)) {
+          geocodeFoundCount += 1;
+        } else if (geoRes.status === 'rate-limited' || geoRes.status === 'error') {
+          geocodeFailedCount += 1;
+        }
+      } else if (canFillLoc && !nextLoc && typeof effectiveLat !== 'number') {
+        noGpsCount += 1;
+      } else if (rec.locationLabelOverridden || rec.coordsOverridden) {
+        overriddenCount += 1;
       }
 
       const addLoc = canFillLoc && Boolean(nextLoc);
@@ -1753,6 +1902,10 @@ export async function syncExistingLocalPhotosMetadata(options?: {
     backfilledCount: 0,
     totalScanned: total,
     folderName: label,
+    geocodeFoundCount,
+    geocodeFailedCount,
+    noGpsCount,
+    overriddenCount,
   };
 }
 
