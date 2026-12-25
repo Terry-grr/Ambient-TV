@@ -85,6 +85,9 @@ const queriesBlock = `    <queries>
         <package android:name="com.android.settings" />
         <package android:name="com.google.android.tv" />
         <package android:name="com.android.tv" />
+        <package android:name="com.cxinventor.file.explorer" />
+        <package android:name="com.android.documentsui" />
+        <package android:name="com.google.android.documentsui" />
         <intent>
             <action android:name="android.settings.SETTINGS" />
         </intent>
@@ -112,6 +115,20 @@ const queriesBlock = `    <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="content" android:host="android.media.tv" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="org.openintents.action.PICK_DIRECTORY" />
         </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />

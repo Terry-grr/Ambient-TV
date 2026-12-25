@@ -939,6 +939,7 @@ export interface NativeLocalFolderResult {
   supported: boolean;
   cancelled: boolean;
   needsPick?: boolean;
+  usedFileFallback?: boolean;
   folderName?: string;
   error?: string;
   errorCount?: number;
@@ -982,6 +983,7 @@ export async function pickAndroidLocalFolder(): Promise<NativeLocalFolderResult>
       supported: res?.supported !== false,
       cancelled: Boolean(res?.cancelled),
       needsPick: Boolean(res?.needsPick),
+      usedFileFallback: Boolean(res?.usedFileFallback),
       folderName: typeof res?.folderName === 'string' ? res.folderName : undefined,
       error: typeof res?.error === 'string' ? res.error : undefined,
       errorCount: typeof res?.errorCount === 'number' ? res.errorCount : undefined,

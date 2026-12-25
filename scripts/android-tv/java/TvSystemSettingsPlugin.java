@@ -7,12 +7,14 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
@@ -29,6 +31,7 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
@@ -3261,30 +3264,273 @@ public class TvSystemSettingsPlugin extends Plugin {
 
     @PluginMethod
     public void pickLocalFolder(PluginCall call) {
+        PackageManager pm = getContext().getPackageManager();
         Intent treeIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         treeIntent.addFlags(
             Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
         );
-        Intent chooser = Intent.createChooser(treeIntent, "Choose photo folder");
+
+        List<ResolveInfo> treeHandlers = null;
         try {
-            startActivityForResult(call, chooser, "handleLocalFolderPicked");
+            treeHandlers = pm.queryIntentActivities(treeIntent, 0);
+        } catch (Throwable ignored) {
+            treeHandlers = null;
+        }
+
+        if (treeHandlers != null && !treeHandlers.isEmpty()) {
+            Intent chooser = Intent.createChooser(treeIntent, "Choose photo folder");
+            try {
+                startActivityForResult(call, chooser, "handleLocalFolderPicked");
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // Fall through to multi-file GET_CONTENT fallback below
+            } catch (Throwable ex) {
+                JSObject out = new JSObject();
+                out.put("supported", false);
+                out.put("cancelled", false);
+                out.put("error", "Could not open folder picker on this TV. Use Select Photos or Phone QR instead.");
+                out.put("entries", new JSArray());
+                call.resolve(out);
+                return;
+            }
+        }
+
+        // Fallback for Android TV / Google TV devices without DocumentsUI folder tree picker
+        // (e.g., when CX File Explorer or another file manager is installed).
+        launchMultiFileGetContentFallback(call, pm);
+    }
+
+    private void launchMultiFileGetContentFallback(PluginCall call, PackageManager pm) {
+        Intent multiIntent = new Intent(Intent.ACTION_GET_CONTENT);
+        multiIntent.addCategory(Intent.CATEGORY_OPENABLE);
+        multiIntent.setType("*/*");
+        multiIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        multiIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        List<ResolveInfo> fileHandlers = null;
+        try {
+            fileHandlers = pm.queryIntentActivities(multiIntent, 0);
+        } catch (Throwable ignored) {
+            fileHandlers = null;
+        }
+
+        if (fileHandlers == null || fileHandlers.isEmpty()) {
+            JSObject out = new JSObject();
+            out.put("supported", false);
+            out.put("cancelled", false);
+            out.put("error", "No folder or file explorer app found on this TV. Try Phone QR upload instead.");
+            out.put("entries", new JSArray());
+            call.resolve(out);
+            return;
+        }
+
+        Intent chooser = Intent.createChooser(multiIntent, "Choose photos from folder");
+        try {
+            startActivityForResult(call, chooser, "handleMultiFilesPickedAsFolder");
         } catch (ActivityNotFoundException ex) {
             JSObject out = new JSObject();
             out.put("supported", false);
             out.put("cancelled", false);
-            out.put("error", "No folder picker app found on this TV. Install a file manager (such as Files or X-plore), or use Select Photos / Phone QR.");
+            out.put("error", "No folder or file explorer app found on this TV. Try Phone QR upload instead.");
             out.put("entries", new JSArray());
             call.resolve(out);
         } catch (Throwable ex) {
             JSObject out = new JSObject();
             out.put("supported", false);
             out.put("cancelled", false);
-            out.put("error", "Could not open folder picker on this TV. Use Select Photos or Phone QR instead.");
+            out.put("error", "Could not open file explorer on this TV. Try Phone QR upload instead.");
             out.put("entries", new JSArray());
             call.resolve(out);
         }
+    }
+
+    @ActivityCallback
+    private void handleMultiFilesPickedAsFolder(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result != null ? result.getData() : null;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || data == null) {
+            JSObject out = new JSObject();
+            out.put("supported", true);
+            out.put("cancelled", true);
+            out.put("usedFileFallback", true);
+            out.put("entries", new JSArray());
+            call.resolve(out);
+            return;
+        }
+
+        final List<Uri> selectedUris = new ArrayList<>();
+        ClipData clipData = data.getClipData();
+        if (clipData != null && clipData.getItemCount() > 0) {
+            for (int i = 0; i < clipData.getItemCount() && selectedUris.size() < MAX_FOLDER_SCAN_FILES; i++) {
+                ClipData.Item item = clipData.getItemAt(i);
+                if (item != null && item.getUri() != null) {
+                    selectedUris.add(item.getUri());
+                }
+            }
+        } else if (data.getData() != null) {
+            selectedUris.add(data.getData());
+        }
+
+        if (selectedUris.isEmpty()) {
+            JSObject out = new JSObject();
+            out.put("supported", true);
+            out.put("cancelled", true);
+            out.put("usedFileFallback", true);
+            out.put("entries", new JSArray());
+            call.resolve(out);
+            return;
+        }
+
+        new Thread(() -> {
+            JSArray entries = new JSArray();
+            int errorCount = 0;
+            int skippedNonImages = 0;
+            String folderName = "Picked Photos";
+            try {
+                ContentResolver resolver = getContext().getContentResolver();
+                File outDir = getQrUploadsDir();
+                if (!outDir.exists()) {
+                    outDir.mkdirs();
+                }
+                String outDirCanonical = outDir.getCanonicalPath();
+
+                for (int i = 0; i < selectedUris.size() && entries.length() < MAX_FOLDER_SCAN_FILES; i++) {
+                    Uri fileUri = selectedUris.get(i);
+                    if (fileUri == null) continue;
+
+                    String displayName = resolvePickedFileDisplayName(resolver, fileUri, i);
+                    String mime = null;
+                    try {
+                        mime = resolver.getType(fileUri);
+                    } catch (Throwable ignored) {
+                        mime = null;
+                    }
+
+                    if (!isSupportedFolderImage(displayName, mime)) {
+                        skippedNonImages++;
+                        continue;
+                    }
+
+                    String safeFileKey = "fld_" + System.currentTimeMillis() + "_" + entries.length() + "_"
+                        + displayName.replaceAll("[^A-Za-z0-9._-]", "_");
+                    File dest = new File(outDir, safeFileKey);
+                    if (!dest.getCanonicalPath().startsWith(outDirCanonical + File.separator)) {
+                        errorCount++;
+                        continue;
+                    }
+
+                    InputStream in = null;
+                    OutputStream out = null;
+                    try {
+                        in = resolver.openInputStream(fileUri);
+                        if (in == null) {
+                            errorCount++;
+                            continue;
+                        }
+                        out = new FileOutputStream(dest);
+                        byte[] buf = new byte[16 * 1024];
+                        int read;
+                        long totalRead = 0L;
+                        boolean tooBig = false;
+                        while ((read = in.read(buf)) != -1) {
+                            totalRead += read;
+                            if (totalRead > MAX_FOLDER_SINGLE_FILE_BYTES) {
+                                tooBig = true;
+                                break;
+                            }
+                            out.write(buf, 0, read);
+                        }
+                        out.flush();
+                        if (tooBig || totalRead <= 0L) {
+                            dest.delete();
+                            errorCount++;
+                            continue;
+                        }
+
+                        JSObject entry = new JSObject();
+                        entry.put("filePath", dest.getAbsolutePath());
+                        entry.put("fileName", displayName);
+                        entry.put("mimeType", mime != null && !mime.isEmpty() ? mime : "application/octet-stream");
+                        entry.put("relativePath", folderName + "/" + displayName);
+                        entries.put(entry);
+                    } catch (Throwable copyEx) {
+                        dest.delete();
+                        errorCount++;
+                    } finally {
+                        if (in != null) {
+                            try { in.close(); } catch (Throwable ignored) {}
+                        }
+                        if (out != null) {
+                            try { out.close(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+
+                JSObject res = new JSObject();
+                res.put("supported", true);
+                res.put("cancelled", false);
+                res.put("usedFileFallback", true);
+                res.put("folderName", folderName);
+                res.put("entries", entries);
+                res.put("errorCount", errorCount);
+                if (entries.length() == 0 && skippedNonImages > 0 && errorCount == 0) {
+                    res.put("error", "No supported image files were selected.");
+                }
+                call.resolve(res);
+            } catch (Throwable ex) {
+                JSObject res = new JSObject();
+                res.put("supported", true);
+                res.put("cancelled", false);
+                res.put("usedFileFallback", true);
+                res.put("error", "Could not read selected files from that app on this TV.");
+                res.put("entries", new JSArray());
+                call.resolve(res);
+            }
+        }, "AmbientFolderMultiPick").start();
+    }
+
+    private String resolvePickedFileDisplayName(ContentResolver resolver, Uri fileUri, int index) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(
+                fileUri,
+                new String[] { OpenableColumns.DISPLAY_NAME },
+                null,
+                null,
+                null
+            );
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.trim().isEmpty()) {
+                    return name.trim();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fallback below
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Throwable ignored) {
+                    // Ignore close errors
+                }
+            }
+        }
+        try {
+            String segment = fileUri.getLastPathSegment();
+            if (segment != null && !segment.trim().isEmpty()) {
+                int slash = segment.lastIndexOf('/');
+                String tail = slash >= 0 ? segment.substring(slash + 1) : segment;
+                if (!tail.trim().isEmpty()) {
+                    return tail.trim();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fallback below
+        }
+        return "photo_" + (index + 1) + ".jpg";
     }
 
     @PluginMethod

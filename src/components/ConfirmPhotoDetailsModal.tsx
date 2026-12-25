@@ -1,4 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Check, ChevronRight, MapPin, Sparkles, X } from 'lucide-react';
 import { WallpaperItem } from '../types/launcher';
 import {
@@ -16,9 +24,17 @@ import {
   SuggestPhotoNameTone,
 } from '../utils/photoMetadata';
 import {
+  activateTextInputEdit,
   armTextInputBorderOnly,
   isActivelyEditingTextElement,
+  shouldUseReadOnlyNavigationGuard,
+  unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
+
+export interface ConfirmPhotoDetailsHandle {
+  moveFocus: (dir: 'up' | 'down' | 'left' | 'right') => boolean;
+  activateFocused: () => boolean;
+}
 
 interface ConfirmPhotoDetailsModalProps {
   items: WallpaperItem[];
@@ -33,20 +49,24 @@ interface ConfirmPhotoDetailsModalProps {
   onFinish: (confirmedCount: number, skippedCount: number) => void;
 }
 
-export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> = ({
-  items,
-  namedAlbums,
-  onSaveItem,
-  onFinish,
-}) => {
+export const ConfirmPhotoDetailsModal = forwardRef<
+  ConfirmPhotoDetailsHandle,
+  ConfirmPhotoDetailsModalProps
+>(function ConfirmPhotoDetailsModal(
+  { items, namedAlbums, onSaveItem, onFinish },
+  ref
+) {
   const [index, setIndex] = useState(0);
   const [confirmedCount, setConfirmedCount] = useState(0);
   const [, setThumbRev] = useState(0);
+  const [focusedId, setFocusedId] = useState<string>('cpd-confirm');
 
   const currentItem = items[index] ?? null;
   const total = items.length;
   const isLast = index >= total - 1;
   const isMulti = total > 1;
+  const visibleAlbumChips = useMemo(() => namedAlbums.slice(0, 8), [namedAlbums]);
+  const readOnlyGuard = shouldUseReadOnlyNavigationGuard();
 
   const [title, setTitle] = useState('');
   const [creator, setCreator] = useState('');
@@ -64,8 +84,64 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
   const locationLabelRef = useRef('');
   const activeItemIdRef = useRef<string | null>(null);
   const suggestAbortRef = useRef<AbortController | null>(null);
+  const focusedIdRef = useRef<string>('cpd-confirm');
+  const controlRefs = useRef<Record<string, HTMLElement | null>>({});
+
   locationLabelRef.current = locationLabel;
   activeItemIdRef.current = currentItem?.id ?? null;
+
+  const setControlRef = useCallback(
+    (id: string) => (el: HTMLElement | null) => {
+      if (el) {
+        controlRefs.current[id] = el;
+      } else {
+        delete controlRefs.current[id];
+      }
+    },
+    []
+  );
+
+  const focusControl = useCallback((id: string, scroll = true) => {
+    focusedIdRef.current = id;
+    setFocusedId(id);
+    const el = controlRefs.current[id];
+    if (!el) return;
+    if (scroll) {
+      try {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch {
+        // Ignore scroll errors
+      }
+    }
+    if (document.activeElement !== el) {
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors
+      }
+    }
+  }, []);
+
+  const navigationRows = useMemo<string[][]>(() => {
+    const rows: string[][] = [
+      ['cpd-close'],
+      ['cpd-suggest'],
+      ['cpd-title', 'cpd-creator'],
+      ['cpd-album'],
+    ];
+
+    if (visibleAlbumChips.length > 0) {
+      const chipIds = visibleAlbumChips.map((entry) => `cpd-chip-${entry.key}`);
+      for (let i = 0; i < chipIds.length; i += 4) {
+        rows.push(chipIds.slice(i, i + 4));
+      }
+    }
+
+    rows.push(['cpd-desc']);
+    rows.push(['cpd-loc', 'cpd-gps']);
+    rows.push(['cpd-cancel', ...(isMulti ? ['cpd-skip-all'] : []), 'cpd-confirm']);
+    return rows;
+  }, [visibleAlbumChips, isMulti]);
 
   useEffect(() => {
     return () => {
@@ -92,16 +168,114 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
     setLocationLabel(currentItem.locationLabel || '');
     setCoordsInput(formatCoordinatePairInput(currentItem.latitude, currentItem.longitude));
     setCoordsError(null);
-  }, [currentItem]);
+
+    focusedIdRef.current = 'cpd-confirm';
+    setFocusedId('cpd-confirm');
+    const raf = window.requestAnimationFrame(() => {
+      focusControl('cpd-confirm', true);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [currentItem, focusControl]);
 
   useEffect(() => {
     const onSubBack = (e: Event) => {
+      const active = document.activeElement;
+      if (
+        (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+        isActivelyEditingTextElement(active)
+      ) {
+        e.preventDefault();
+        armTextInputBorderOnly(active);
+        return;
+      }
       e.preventDefault();
       onFinish(confirmedCount, Math.max(0, total - confirmedCount));
     };
     window.addEventListener('tv-modal-subback', onSubBack);
     return () => window.removeEventListener('tv-modal-subback', onSubBack);
   }, [confirmedCount, onFinish, total]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      moveFocus: (dir) => {
+        if (isActivelyEditingTextElement(document.activeElement)) {
+          return false;
+        }
+        if (navigationRows.length === 0) return true;
+
+        const curId = focusedIdRef.current;
+        let r = -1;
+        let c = -1;
+        for (let rowIdx = 0; rowIdx < navigationRows.length; rowIdx++) {
+          const colIdx = navigationRows[rowIdx].indexOf(curId);
+          if (colIdx !== -1) {
+            r = rowIdx;
+            c = colIdx;
+            break;
+          }
+        }
+
+        if (r === -1) {
+          focusControl('cpd-confirm', true);
+          return true;
+        }
+
+        let nextId: string | null = null;
+        if (dir === 'left') {
+          if (c > 0) nextId = navigationRows[r][c - 1];
+        } else if (dir === 'right') {
+          if (c < navigationRows[r].length - 1) nextId = navigationRows[r][c + 1];
+        } else if (dir === 'up') {
+          if (r > 0) {
+            const prevRow = navigationRows[r - 1];
+            const ratio =
+              navigationRows[r].length > 1 ? c / (navigationRows[r].length - 1) : 0;
+            const targetCol =
+              prevRow.length > 1 ? Math.round(ratio * (prevRow.length - 1)) : 0;
+            nextId = prevRow[targetCol] ?? prevRow[0];
+          }
+        } else if (dir === 'down') {
+          if (r < navigationRows.length - 1) {
+            const nextRow = navigationRows[r + 1];
+            const ratio =
+              navigationRows[r].length > 1 ? c / (navigationRows[r].length - 1) : 0;
+            const targetCol =
+              nextRow.length > 1 ? Math.round(ratio * (nextRow.length - 1)) : 0;
+            nextId = nextRow[targetCol] ?? nextRow[0];
+          }
+        }
+
+        if (nextId && nextId !== curId) {
+          focusControl(nextId, true);
+        } else {
+          focusControl(curId, true);
+        }
+        return true;
+      },
+      activateFocused: () => {
+        const active = document.activeElement;
+        if (isActivelyEditingTextElement(active)) {
+          return false;
+        }
+
+        const el = controlRefs.current[focusedIdRef.current];
+        if (!el) {
+          focusControl('cpd-confirm', true);
+          return true;
+        }
+
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+          activateTextInputEdit(el);
+          return true;
+        }
+
+        el.click();
+        return true;
+      },
+    }),
+    [focusControl, navigationRows]
+  );
 
   if (!currentItem) return null;
 
@@ -157,7 +331,10 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
   const handleConfirmCurrent = () => {
     const parsedCoords = parseCoordinatePairInput(coordsInput);
     if (parsedCoords.state === 'invalid') {
-      setCoordsError('Enter coordinates as "lat, lon" (for example, -41.2865, 174.7762) or leave blank.');
+      setCoordsError(
+        'Enter coordinates as "lat, lon" (for example, -41.2865, 174.7762) or leave blank.'
+      );
+      focusControl('cpd-gps', true);
       return;
     }
 
@@ -182,11 +359,40 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
     }
   };
 
-  const handleInputEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleInputKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>
+  ) => {
     if (e.key === 'Enter' && isActivelyEditingTextElement(e.currentTarget)) {
-      e.preventDefault();
-      armTextInputBorderOnly(e.currentTarget);
+      if (e.currentTarget instanceof HTMLInputElement || !e.shiftKey) {
+        e.preventDefault();
+        armTextInputBorderOnly(e.currentTarget);
+      }
     }
+  };
+
+  const handleTextFieldPointerDown = (
+    e: React.PointerEvent<HTMLInputElement | HTMLTextAreaElement>
+  ) => {
+    unlockTextInputOnPointerDown(e.currentTarget);
+    setFocusedId(e.currentTarget.dataset.cpdId || focusedIdRef.current);
+    focusedIdRef.current = e.currentTarget.dataset.cpdId || focusedIdRef.current;
+  };
+
+  const handleTextFieldClick = (
+    e: React.MouseEvent<HTMLInputElement | HTMLTextAreaElement>
+  ) => {
+    activateTextInputEdit(e.currentTarget, { fromPointer: true });
+  };
+
+  const handleTextFieldBlur = (
+    e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>
+  ) => {
+    armTextInputBorderOnly(e.currentTarget);
+  };
+
+  const handleControlFocus = (id: string) => {
+    focusedIdRef.current = id;
+    setFocusedId(id);
   };
 
   return (
@@ -195,6 +401,7 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
       role="dialog"
       aria-modal="true"
       aria-label="Confirm Photo Details"
+      data-react-focus-managed="true"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="tv-surface max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/18 bg-[#10141E]/96 p-4 shadow-2xl backdrop-blur-2xl sm:rounded-3xl sm:p-5">
@@ -209,13 +416,16 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
               )}
             </div>
             <p className="mt-0.5 text-xs text-white/55">
-              Review or update info before finishing import. Already-saved photos stay in your album if skipped.
+              Review or update info before finishing import. Already-saved photos stay in your album if cancelled.
             </p>
           </div>
           <button
+            ref={setControlRef('cpd-close')}
             type="button"
+            data-tv-focus={focusedId === 'cpd-close' ? 'true' : undefined}
+            onFocus={() => handleControlFocus('cpd-close')}
             onClick={handleSkipAll}
-            aria-label="Close confirm photo details"
+            aria-label="Cancel confirm photo details"
             className="flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-xl text-white/70 hover:bg-white/10 hover:text-white"
           >
             <X size={18} />
@@ -268,7 +478,10 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
                     Title
                   </label>
                   <button
+                    ref={setControlRef('cpd-suggest')}
                     type="button"
+                    data-tv-focus={focusedId === 'cpd-suggest' ? 'true' : undefined}
+                    onFocus={() => handleControlFocus('cpd-suggest')}
                     onClick={handleSuggestName}
                     disabled={suggestingName}
                     className="inline-flex min-h-[26px] items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2 text-[10px] font-medium text-white/85 transition-colors hover:bg-white/15 disabled:opacity-55"
@@ -278,10 +491,18 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
                   </button>
                 </div>
                 <input
+                  ref={setControlRef('cpd-title')}
                   id="confirm-photo-title"
+                  data-cpd-id="cpd-title"
+                  data-tv-focus={focusedId === 'cpd-title' ? 'true' : undefined}
                   type="text"
+                  readOnly={readOnlyGuard}
                   value={title}
-                  onKeyDown={handleInputEnter}
+                  onFocus={() => handleControlFocus('cpd-title')}
+                  onPointerDown={handleTextFieldPointerDown}
+                  onClick={handleTextFieldClick}
+                  onBlur={handleTextFieldBlur}
+                  onKeyDown={handleInputKeyDown}
                   onChange={(e) => setTitle(e.target.value)}
                   maxLength={80}
                   placeholder="Photo title"
@@ -297,10 +518,18 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
                   Author
                 </label>
                 <input
+                  ref={setControlRef('cpd-creator')}
                   id="confirm-photo-creator"
+                  data-cpd-id="cpd-creator"
+                  data-tv-focus={focusedId === 'cpd-creator' ? 'true' : undefined}
                   type="text"
+                  readOnly={readOnlyGuard}
                   value={creator}
-                  onKeyDown={handleInputEnter}
+                  onFocus={() => handleControlFocus('cpd-creator')}
+                  onPointerDown={handleTextFieldPointerDown}
+                  onClick={handleTextFieldClick}
+                  onBlur={handleTextFieldBlur}
+                  onKeyDown={handleInputKeyDown}
                   onChange={(e) => setCreator(e.target.value)}
                   maxLength={64}
                   placeholder="Author or photographer"
@@ -331,24 +560,40 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
                 Album (optional)
               </label>
               <input
+                ref={setControlRef('cpd-album')}
                 id="confirm-photo-album"
+                data-cpd-id="cpd-album"
+                data-tv-focus={focusedId === 'cpd-album' ? 'true' : undefined}
                 type="text"
+                readOnly={readOnlyGuard}
                 value={album}
-                onKeyDown={handleInputEnter}
+                onFocus={() => handleControlFocus('cpd-album')}
+                onPointerDown={handleTextFieldPointerDown}
+                onClick={handleTextFieldClick}
+                onBlur={handleTextFieldBlur}
+                onKeyDown={handleInputKeyDown}
                 onChange={(e) => setAlbum(e.target.value)}
                 maxLength={48}
                 placeholder="e.g. Autumn, Holiday"
                 className="min-h-[38px] w-full rounded-xl border border-white/15 bg-black/45 px-3 text-xs text-white placeholder:text-white/40 focus:border-white/45 focus:outline-none"
               />
-              {namedAlbums.length > 0 && (
+              {visibleAlbumChips.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {namedAlbums.slice(0, 8).map((entry) => {
+                  {visibleAlbumChips.map((entry) => {
                     const active = getAlbumPoolKey(album) === entry.key;
+                    const chipId = `cpd-chip-${entry.key}`;
                     return (
                       <button
+                        ref={setControlRef(chipId)}
                         key={entry.key}
                         type="button"
-                        onClick={() => setAlbum((prev) => (getAlbumPoolKey(prev) === entry.key ? '' : entry.label))}
+                        data-tv-focus={focusedId === chipId ? 'true' : undefined}
+                        onFocus={() => handleControlFocus(chipId)}
+                        onClick={() =>
+                          setAlbum((prev) =>
+                            getAlbumPoolKey(prev) === entry.key ? '' : entry.label
+                          )
+                        }
                         className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors ${
                           active
                             ? 'bg-white font-semibold text-[#07080A]'
@@ -371,8 +616,17 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
                 Description (optional)
               </label>
               <textarea
+                ref={setControlRef('cpd-desc')}
                 id="confirm-photo-desc"
+                data-cpd-id="cpd-desc"
+                data-tv-focus={focusedId === 'cpd-desc' ? 'true' : undefined}
+                readOnly={readOnlyGuard}
                 value={description}
+                onFocus={() => handleControlFocus('cpd-desc')}
+                onPointerDown={handleTextFieldPointerDown}
+                onClick={handleTextFieldClick}
+                onBlur={handleTextFieldBlur}
+                onKeyDown={handleInputKeyDown}
                 onChange={(e) => setDescription(e.target.value)}
                 maxLength={320}
                 rows={2}
@@ -390,10 +644,18 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
                   Location note (optional)
                 </label>
                 <input
+                  ref={setControlRef('cpd-loc')}
                   id="confirm-photo-loc"
+                  data-cpd-id="cpd-loc"
+                  data-tv-focus={focusedId === 'cpd-loc' ? 'true' : undefined}
                   type="text"
+                  readOnly={readOnlyGuard}
                   value={locationLabel}
-                  onKeyDown={handleInputEnter}
+                  onFocus={() => handleControlFocus('cpd-loc')}
+                  onPointerDown={handleTextFieldPointerDown}
+                  onClick={handleTextFieldClick}
+                  onBlur={handleTextFieldBlur}
+                  onKeyDown={handleInputKeyDown}
                   onChange={(e) => setLocationLabel(e.target.value)}
                   maxLength={100}
                   placeholder="e.g. Milford Sound, New Zealand"
@@ -410,10 +672,18 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
                   <span>GPS coordinates (optional)</span>
                 </label>
                 <input
+                  ref={setControlRef('cpd-gps')}
                   id="confirm-photo-gps"
+                  data-cpd-id="cpd-gps"
+                  data-tv-focus={focusedId === 'cpd-gps' ? 'true' : undefined}
                   type="text"
+                  readOnly={readOnlyGuard}
                   value={coordsInput}
-                  onKeyDown={handleInputEnter}
+                  onFocus={() => handleControlFocus('cpd-gps')}
+                  onPointerDown={handleTextFieldPointerDown}
+                  onClick={handleTextFieldClick}
+                  onBlur={handleTextFieldBlur}
+                  onKeyDown={handleInputKeyDown}
                   onChange={(e) => {
                     setCoordsInput(e.target.value);
                     if (coordsError) setCoordsError(null);
@@ -459,9 +729,22 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-white/10 pt-3">
+          <button
+            ref={setControlRef('cpd-cancel')}
+            type="button"
+            data-tv-focus={focusedId === 'cpd-cancel' ? 'true' : undefined}
+            onFocus={() => handleControlFocus('cpd-cancel')}
+            onClick={handleSkipAll}
+            className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-white/18 bg-white/8 px-4 text-xs font-medium text-white/90 hover:bg-white/15"
+          >
+            Cancel
+          </button>
           {isMulti && (
             <button
+              ref={setControlRef('cpd-skip-all')}
               type="button"
+              data-tv-focus={focusedId === 'cpd-skip-all' ? 'true' : undefined}
+              onFocus={() => handleControlFocus('cpd-skip-all')}
               onClick={handleSkipAll}
               className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-white/18 bg-white/8 px-4 text-xs font-medium text-white/90 hover:bg-white/15"
             >
@@ -469,8 +752,11 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
             </button>
           )}
           <button
+            ref={setControlRef('cpd-confirm')}
             type="button"
             data-autofocus="true"
+            data-tv-focus={focusedId === 'cpd-confirm' ? 'true' : undefined}
+            onFocus={() => handleControlFocus('cpd-confirm')}
             onClick={handleConfirmCurrent}
             className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white px-5 text-xs font-semibold text-[#07080A] hover:bg-white/90"
           >
@@ -490,4 +776,4 @@ export const ConfirmPhotoDetailsModal: React.FC<ConfirmPhotoDetailsModalProps> =
       </div>
     </div>
   );
-};
+});

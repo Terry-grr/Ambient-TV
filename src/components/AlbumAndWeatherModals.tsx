@@ -101,7 +101,10 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { QrPasteModal } from './QrPasteModal';
 import { QrPhotoUploadModal } from './QrPhotoUploadModal';
-import { ConfirmPhotoDetailsModal } from './ConfirmPhotoDetailsModal';
+import {
+  ConfirmPhotoDetailsHandle,
+  ConfirmPhotoDetailsModal,
+} from './ConfirmPhotoDetailsModal';
 import { isNativeAndroidPlatform } from '../services/nativeApps';
 import {
   clearAndroidSavedLocalFolder,
@@ -777,6 +780,7 @@ export const AlbumPickerModal = forwardRef<
     const customUrlAddBtnRef = useRef<HTMLButtonElement | null>(null);
     const customUrlQrBtnRef = useRef<HTMLButtonElement | null>(null);
     const localPhotoQrBtnRef = useRef<HTMLButtonElement | null>(null);
+  const confirmPhotoModalRef = useRef<ConfirmPhotoDetailsHandle | null>(null);
     const searchQrBtnRef = useRef<HTMLButtonElement | null>(null);
     const managePhoneQrBtnRef = useRef<HTMLButtonElement | null>(null);
     const searchTokenRef = useRef(0);
@@ -1000,7 +1004,9 @@ export const AlbumPickerModal = forwardRef<
           return;
         }
         const folderName = res.folderName || 'Selected Folder';
-        setSavedSyncFolderName(folderName);
+        if (!res.usedFileFallback) {
+          setSavedSyncFolderName(folderName);
+        }
         if (res.entries.length === 0) {
           setUploading(false);
           if (res.error) {
@@ -1948,7 +1954,8 @@ export const AlbumPickerModal = forwardRef<
   ]);
 
   const hasOtherSubDialog = Boolean(
-    editingTagsId ||
+    confirmQueue.length > 0 ||
+      editingTagsId ||
       showUrlQrModal ||
       showPhotoQrModal ||
       showSearchQrModal ||
@@ -2321,6 +2328,9 @@ export const AlbumPickerModal = forwardRef<
     ref,
     () => ({
       moveFocus: (dir) => {
+        if (confirmQueue.length > 0) {
+          return confirmPhotoModalRef.current?.moveFocus(dir) ?? true;
+        }
         if (hasOtherSubDialog) return false;
         if (showRestoreModal) {
           const rows = restoreModalRows;
@@ -2475,6 +2485,9 @@ export const AlbumPickerModal = forwardRef<
         return true;
       },
       activateFocused: () => {
+        if (confirmQueue.length > 0) {
+          return confirmPhotoModalRef.current?.activateFocused() ?? true;
+        }
         if (hasOtherSubDialog) return false;
         if (showRestoreModal) {
           const curId = restoreFocusedIdRef.current;
@@ -2507,6 +2520,7 @@ export const AlbumPickerModal = forwardRef<
       },
     }),
     [
+      confirmQueue.length,
       hasOtherSubDialog,
       showRestoreModal,
       restoreModalRows,
@@ -5356,6 +5370,7 @@ export const AlbumPickerModal = forwardRef<
 
       {confirmQueue.length > 0 && (
         <ConfirmPhotoDetailsModal
+          ref={confirmPhotoModalRef}
           items={confirmQueue}
           namedAlbums={namedAlbums}
           onSaveItem={(id, nextTitle, nextCreator, nextAlbum, extra) => {
@@ -5376,6 +5391,16 @@ export const AlbumPickerModal = forwardRef<
                 `Skipped info confirmation (${skippedCount} ${skippedCount === 1 ? 'photo' : 'photos'} saved).`
               );
             }
+            requestAnimationFrame(() => {
+              const targetId = controlRefs.current['ap-local-select-photos']
+                ? 'ap-local-select-photos'
+                : `ap-tab-${sectionTab}`;
+              setFocus(targetId);
+              const el = controlRefs.current[targetId];
+              if (el) {
+                el.focus({ preventScroll: true });
+              }
+            });
           }}
         />
       )}
