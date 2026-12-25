@@ -27,8 +27,6 @@ import {
   activateTextInputEdit,
   armTextInputBorderOnly,
   isActivelyEditingTextElement,
-  shouldUseReadOnlyNavigationGuard,
-  unlockTextInputOnPointerDown,
 } from '../utils/tvTextInput';
 
 export interface ConfirmPhotoDetailsHandle {
@@ -66,7 +64,6 @@ export const ConfirmPhotoDetailsModal = forwardRef<
   const isLast = index >= total - 1;
   const isMulti = total > 1;
   const visibleAlbumChips = useMemo(() => namedAlbums.slice(0, 8), [namedAlbums]);
-  const readOnlyGuard = shouldUseReadOnlyNavigationGuard();
 
   const [title, setTitle] = useState('');
   const [creator, setCreator] = useState('');
@@ -83,12 +80,14 @@ export const ConfirmPhotoDetailsModal = forwardRef<
 
   const locationLabelRef = useRef('');
   const activeItemIdRef = useRef<string | null>(null);
+  const currentItemRef = useRef<WallpaperItem | null>(null);
   const suggestAbortRef = useRef<AbortController | null>(null);
   const focusedIdRef = useRef<string>('cpd-confirm');
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
 
   locationLabelRef.current = locationLabel;
   activeItemIdRef.current = currentItem?.id ?? null;
+  currentItemRef.current = currentItem;
 
   const setControlRef = useCallback(
     (id: string) => (el: HTMLElement | null) => {
@@ -155,27 +154,34 @@ export const ConfirmPhotoDetailsModal = forwardRef<
     });
   }, []);
 
+  const currentItemId = currentItem?.id ?? null;
   useEffect(() => {
-    if (!currentItem) return;
+    const item = currentItemRef.current;
+    if (!item || !currentItemId) return;
     suggestAbortRef.current?.abort();
     suggestAbortRef.current = null;
     setSuggestingName(false);
     setSuggestHint(null);
-    setTitle(currentItem.title || '');
-    setCreator(currentItem.creator || '');
-    setAlbum(currentItem.album || '');
-    setDescription(currentItem.description || '');
-    setLocationLabel(currentItem.locationLabel || '');
-    setCoordsInput(formatCoordinatePairInput(currentItem.latitude, currentItem.longitude));
+    setTitle(item.title || '');
+    setCreator(item.creator || '');
+    setAlbum(item.album || '');
+    setDescription(item.description || '');
+    setLocationLabel(item.locationLabel || '');
+    setCoordsInput(formatCoordinatePairInput(item.latitude, item.longitude));
     setCoordsError(null);
 
     focusedIdRef.current = 'cpd-confirm';
     setFocusedId('cpd-confirm');
     const raf = window.requestAnimationFrame(() => {
+      for (const el of Object.values(controlRefs.current)) {
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+          armTextInputBorderOnly(el);
+        }
+      }
       focusControl('cpd-confirm', true);
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [currentItem, focusControl]);
+  }, [currentItemId, focusControl]);
 
   useEffect(() => {
     const onSubBack = (e: Event) => {
@@ -373,20 +379,16 @@ export const ConfirmPhotoDetailsModal = forwardRef<
   const handleTextFieldPointerDown = (
     e: React.PointerEvent<HTMLInputElement | HTMLTextAreaElement>
   ) => {
-    unlockTextInputOnPointerDown(e.currentTarget);
-    setFocusedId(e.currentTarget.dataset.cpdId || focusedIdRef.current);
-    focusedIdRef.current = e.currentTarget.dataset.cpdId || focusedIdRef.current;
-  };
-
-  const handleTextFieldClick = (
-    e: React.MouseEvent<HTMLInputElement | HTMLTextAreaElement>
-  ) => {
-    activateTextInputEdit(e.currentTarget, { fromPointer: true });
+    const id = e.currentTarget.dataset.cpdId;
+    if (id) {
+      handleControlFocus(id);
+    }
   };
 
   const handleTextFieldBlur = (
     e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>
   ) => {
+    if (e.currentTarget.dataset.tvActivating === 'true') return;
     armTextInputBorderOnly(e.currentTarget);
   };
 
@@ -496,11 +498,9 @@ export const ConfirmPhotoDetailsModal = forwardRef<
                   data-cpd-id="cpd-title"
                   data-tv-focus={focusedId === 'cpd-title' ? 'true' : undefined}
                   type="text"
-                  readOnly={readOnlyGuard}
                   value={title}
                   onFocus={() => handleControlFocus('cpd-title')}
                   onPointerDown={handleTextFieldPointerDown}
-                  onClick={handleTextFieldClick}
                   onBlur={handleTextFieldBlur}
                   onKeyDown={handleInputKeyDown}
                   onChange={(e) => setTitle(e.target.value)}
@@ -523,11 +523,9 @@ export const ConfirmPhotoDetailsModal = forwardRef<
                   data-cpd-id="cpd-creator"
                   data-tv-focus={focusedId === 'cpd-creator' ? 'true' : undefined}
                   type="text"
-                  readOnly={readOnlyGuard}
                   value={creator}
                   onFocus={() => handleControlFocus('cpd-creator')}
                   onPointerDown={handleTextFieldPointerDown}
-                  onClick={handleTextFieldClick}
                   onBlur={handleTextFieldBlur}
                   onKeyDown={handleInputKeyDown}
                   onChange={(e) => setCreator(e.target.value)}
@@ -565,11 +563,9 @@ export const ConfirmPhotoDetailsModal = forwardRef<
                 data-cpd-id="cpd-album"
                 data-tv-focus={focusedId === 'cpd-album' ? 'true' : undefined}
                 type="text"
-                readOnly={readOnlyGuard}
                 value={album}
                 onFocus={() => handleControlFocus('cpd-album')}
                 onPointerDown={handleTextFieldPointerDown}
-                onClick={handleTextFieldClick}
                 onBlur={handleTextFieldBlur}
                 onKeyDown={handleInputKeyDown}
                 onChange={(e) => setAlbum(e.target.value)}
@@ -620,11 +616,9 @@ export const ConfirmPhotoDetailsModal = forwardRef<
                 id="confirm-photo-desc"
                 data-cpd-id="cpd-desc"
                 data-tv-focus={focusedId === 'cpd-desc' ? 'true' : undefined}
-                readOnly={readOnlyGuard}
                 value={description}
                 onFocus={() => handleControlFocus('cpd-desc')}
                 onPointerDown={handleTextFieldPointerDown}
-                onClick={handleTextFieldClick}
                 onBlur={handleTextFieldBlur}
                 onKeyDown={handleInputKeyDown}
                 onChange={(e) => setDescription(e.target.value)}
@@ -649,11 +643,9 @@ export const ConfirmPhotoDetailsModal = forwardRef<
                   data-cpd-id="cpd-loc"
                   data-tv-focus={focusedId === 'cpd-loc' ? 'true' : undefined}
                   type="text"
-                  readOnly={readOnlyGuard}
                   value={locationLabel}
                   onFocus={() => handleControlFocus('cpd-loc')}
                   onPointerDown={handleTextFieldPointerDown}
-                  onClick={handleTextFieldClick}
                   onBlur={handleTextFieldBlur}
                   onKeyDown={handleInputKeyDown}
                   onChange={(e) => setLocationLabel(e.target.value)}
@@ -677,11 +669,9 @@ export const ConfirmPhotoDetailsModal = forwardRef<
                   data-cpd-id="cpd-gps"
                   data-tv-focus={focusedId === 'cpd-gps' ? 'true' : undefined}
                   type="text"
-                  readOnly={readOnlyGuard}
                   value={coordsInput}
                   onFocus={() => handleControlFocus('cpd-gps')}
                   onPointerDown={handleTextFieldPointerDown}
-                  onClick={handleTextFieldClick}
                   onBlur={handleTextFieldBlur}
                   onKeyDown={handleInputKeyDown}
                   onChange={(e) => {

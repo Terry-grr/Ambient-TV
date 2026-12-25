@@ -336,6 +336,8 @@ interface StoredPhotoRecord {
   longitude?: number;
   takenAt?: string;
   metadataDiagnostic?: string;
+  locationLabelOverridden?: boolean;
+  coordsOverridden?: boolean;
   fingerprint?: string;
   syncRelativePath?: string;
 }
@@ -367,6 +369,8 @@ export interface LocalPhotoExtraMeta {
   locationLabel?: string;
   latitude?: number | null;
   longitude?: number | null;
+  locationLabelOverridden?: boolean;
+  coordsOverridden?: boolean;
 }
 
 export interface FolderSyncEntry {
@@ -1430,33 +1434,62 @@ export async function importOrSyncLocalFolder(
         const existingAlbumKey = getAlbumPoolKey(existing.album) ?? '';
         const albumChanged = existingAlbumKey !== targetAlbumKey;
         const pathChanged = existing.syncRelativePath !== entry.relativePath;
-        const missingLat = typeof existing.latitude !== 'number';
-        const missingLon = typeof existing.longitude !== 'number';
-        const missingLoc = !existing.locationLabel;
+        const canFillLat = !existing.coordsOverridden && typeof existing.latitude !== 'number';
+        const canFillLon = !existing.coordsOverridden && typeof existing.longitude !== 'number';
+        const canFillLoc = !existing.locationLabelOverridden && !existing.locationLabel;
         const missingDesc = !existing.description;
         const missingDate = !existing.takenAt;
         const missingDiag = !existing.metadataDiagnostic;
         const needsMetadata =
-          missingLat || missingLon || missingLoc || (storeDescMeta && missingDesc) || missingDate || missingDiag;
+          canFillLat ||
+          canFillLon ||
+          canFillLoc ||
+          (storeDescMeta && missingDesc) ||
+          missingDate ||
+          missingDiag;
 
         if (albumChanged || pathChanged || needsMetadata) {
           const exif = needsMetadata ? await extractJpegExifMetadata(file) : {};
-          const addLat = missingLat && typeof exif.latitude === 'number';
-          const addLon = missingLon && typeof exif.longitude === 'number';
-          const addLoc = missingLoc && Boolean(exif.locationLabel);
+          const addLat = canFillLat && typeof exif.latitude === 'number';
+          const addLon = canFillLon && typeof exif.longitude === 'number';
+          const effectiveLat = addLat
+            ? exif.latitude
+            : typeof existing.latitude === 'number'
+            ? existing.latitude
+            : undefined;
+          const effectiveLon = addLon
+            ? exif.longitude
+            : typeof existing.longitude === 'number'
+            ? existing.longitude
+            : undefined;
+
+          let nextLoc = exif.locationLabel;
+          if (
+            canFillLoc &&
+            !nextLoc &&
+            !existing.coordsOverridden &&
+            typeof effectiveLat === 'number' &&
+            typeof effectiveLon === 'number'
+          ) {
+            nextLoc = await reverseGeocodeLocationName(effectiveLat, effectiveLon);
+          }
+
+          const addLoc = canFillLoc && Boolean(nextLoc);
           const addDesc = storeDescMeta && missingDesc && Boolean(exif.description);
           const addDate = missingDate && Boolean(exif.takenAt);
-          const addDiag = missingDiag && Boolean(exif.metadataDiagnostic);
+          const addDiag =
+            Boolean(exif.metadataDiagnostic) &&
+            exif.metadataDiagnostic !== existing.metadataDiagnostic;
           const addedMeta = addLat || addLon || addLoc || addDesc || addDate || addDiag;
 
           if (albumChanged || pathChanged || addedMeta) {
             const updatedRec: StoredPhotoRecord = {
               ...existing,
               album: targetAlbum,
-              creator: targetAlbum,
+              creator: albumChanged ? targetAlbum : existing.creator,
               syncRelativePath: entry.relativePath,
               ...(addDesc ? { description: exif.description } : {}),
-              ...(addLoc ? { locationLabel: exif.locationLabel } : {}),
+              ...(addLoc ? { locationLabel: nextLoc } : {}),
               ...(addLat ? { latitude: exif.latitude } : {}),
               ...(addLon ? { longitude: exif.longitude } : {}),
               ...(addDate ? { takenAt: exif.takenAt } : {}),
@@ -1571,6 +1604,158 @@ export async function importOrSyncLocalFolder(
   };
 }
 
+/**
+ * Re-scans already-imported local photos in IndexedDB for missing EXIF/location
+ * metadata without prompting to pick a new folder. Preserves any locally
+ * overwritten location label or GPS coordinates.
+ */
+export async function syncExistingLocalPhotosMetadata(options?: {
+  extractMetadata?: boolean;
+  folderName?: string;
+  onProgress?: (progress: FolderSyncProgress) => void;
+}): Promise<FolderSyncResult> {
+  const storeDescMeta = options?.extractMetadata !== false;
+  const onProgress = options?.onProgress;
+  const label = normalizeAlbumName(options?.folderName) || 'Imported Photos';
+
+  const db = await openAlbumDb();
+  const existingRecords: StoredPhotoRecord[] = await new Promise((resolve, reject) => {
+    const out: StoredPhotoRecord[] = [];
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve(out);
+        return;
+      }
+      if (cursor.value) out.push(cursor.value as StoredPhotoRecord);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+
+  const updatedItems: WallpaperItem[] = [];
+  let skippedCount = 0;
+  let errorCount = 0;
+  const total = existingRecords.length;
+
+  for (let idx = 0; idx < total; idx += 1) {
+    const rec = existingRecords[idx];
+    onProgress?.({
+      current: idx + 1,
+      total,
+      added: 0,
+      moved: updatedItems.length,
+      skipped: skippedCount,
+      errors: errorCount,
+      phase: 'scan',
+      currentFile: rec.title,
+    });
+
+    if (!rec.blob) {
+      skippedCount += 1;
+      continue;
+    }
+
+    try {
+      const canFillLat = !rec.coordsOverridden && typeof rec.latitude !== 'number';
+      const canFillLon = !rec.coordsOverridden && typeof rec.longitude !== 'number';
+      const canFillLoc = !rec.locationLabelOverridden && !rec.locationLabel;
+      const missingDesc = !rec.description;
+      const missingDate = !rec.takenAt;
+      const missingDiag = !rec.metadataDiagnostic;
+
+      if (
+        !canFillLat &&
+        !canFillLon &&
+        !canFillLoc &&
+        !(storeDescMeta && missingDesc) &&
+        !missingDate &&
+        !missingDiag
+      ) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const exif = await extractJpegExifMetadata(rec.blob);
+      const addLat = canFillLat && typeof exif.latitude === 'number';
+      const addLon = canFillLon && typeof exif.longitude === 'number';
+      const effectiveLat = addLat
+        ? exif.latitude
+        : typeof rec.latitude === 'number'
+        ? rec.latitude
+        : undefined;
+      const effectiveLon = addLon
+        ? exif.longitude
+        : typeof rec.longitude === 'number'
+        ? rec.longitude
+        : undefined;
+
+      let nextLoc = exif.locationLabel;
+      if (
+        canFillLoc &&
+        !nextLoc &&
+        !rec.coordsOverridden &&
+        typeof effectiveLat === 'number' &&
+        typeof effectiveLon === 'number'
+      ) {
+        nextLoc = await reverseGeocodeLocationName(effectiveLat, effectiveLon);
+      }
+
+      const addLoc = canFillLoc && Boolean(nextLoc);
+      const addDesc = storeDescMeta && missingDesc && Boolean(exif.description);
+      const addDate = missingDate && Boolean(exif.takenAt);
+      const addDiag =
+        Boolean(exif.metadataDiagnostic) &&
+        exif.metadataDiagnostic !== rec.metadataDiagnostic;
+
+      if (!addLat && !addLon && !addLoc && !addDesc && !addDate && !addDiag) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const updated: StoredPhotoRecord = {
+        ...rec,
+        ...(addLat ? { latitude: exif.latitude } : {}),
+        ...(addLon ? { longitude: exif.longitude } : {}),
+        ...(addLoc ? { locationLabel: nextLoc } : {}),
+        ...(addDate ? { takenAt: exif.takenAt } : {}),
+        ...(addDesc ? { description: exif.description } : {}),
+        ...(addDiag ? { metadataDiagnostic: exif.metadataDiagnostic } : {}),
+      };
+
+      const txW = db.transaction(STORE_NAME, 'readwrite');
+      txW.objectStore(STORE_NAME).put(updated);
+      await new Promise<void>((resolve, reject) => {
+        txW.oncomplete = () => resolve();
+        txW.onerror = () => reject(txW.error);
+      });
+      updatedItems.push(recordToWallpaperItem(updated));
+    } catch {
+      errorCount += 1;
+    }
+
+    if (idx % 4 === 3) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  if (updatedItems.length > 0) {
+    notifyLocalPhotoListeners();
+  }
+
+  return {
+    addedItems: [],
+    updatedItems,
+    skippedCount,
+    errorCount,
+    backfilledCount: 0,
+    totalScanned: total,
+    folderName: label,
+  };
+}
+
 const metadataBackfillAttemptedIds = new Set<string>();
 
 export async function loadLocalAlbumWallpapers(
@@ -1602,9 +1787,9 @@ export async function loadLocalAlbumWallpapers(
           if (
             rec.blob &&
             !metadataBackfillAttemptedIds.has(rec.id) &&
-            (typeof rec.latitude !== 'number' ||
-              typeof rec.longitude !== 'number' ||
-              !rec.locationLabel ||
+            ((!rec.coordsOverridden &&
+              (typeof rec.latitude !== 'number' || typeof rec.longitude !== 'number')) ||
+              (!rec.locationLabelOverridden && !rec.locationLabel) ||
               !rec.takenAt ||
               !rec.description ||
               !rec.metadataDiagnostic)
@@ -1652,9 +1837,9 @@ async function backfillMissingLocalMetadata(
       });
       if (!rec?.blob) continue;
 
-      const missingLat = typeof rec.latitude !== 'number';
-      const missingLon = typeof rec.longitude !== 'number';
-      const missingLoc = !rec.locationLabel;
+      const missingLat = !rec.coordsOverridden && typeof rec.latitude !== 'number';
+      const missingLon = !rec.coordsOverridden && typeof rec.longitude !== 'number';
+      const missingLoc = !rec.locationLabelOverridden && !rec.locationLabel;
       const missingDate = !rec.takenAt;
       const missingDesc = !rec.description;
       const missingDiag = !rec.metadataDiagnostic;
@@ -1786,22 +1971,48 @@ export async function updateLocalAlbumMetadata(
         else delete updated.description;
       }
       if (extra.locationLabel !== undefined) {
+        const prevLoc = sanitizeWallpaperText(existing.locationLabel, 100);
         const cleanLoc = sanitizeWallpaperText(extra.locationLabel, 100);
         if (cleanLoc) updated.locationLabel = cleanLoc;
         else delete updated.locationLabel;
+        if (extra.locationLabelOverridden === true) {
+          updated.locationLabelOverridden = true;
+        } else if (extra.locationLabelOverridden === false) {
+          delete updated.locationLabelOverridden;
+        } else if (cleanLoc !== prevLoc) {
+          updated.locationLabelOverridden = true;
+        }
       }
       if (extra.latitude !== undefined || extra.longitude !== undefined) {
-        if (
+        const prevHasCoords =
+          typeof existing.latitude === 'number' &&
+          Number.isFinite(existing.latitude) &&
+          typeof existing.longitude === 'number' &&
+          Number.isFinite(existing.longitude);
+        const nextHasCoords =
           typeof extra.latitude === 'number' &&
           Number.isFinite(extra.latitude) &&
           typeof extra.longitude === 'number' &&
-          Number.isFinite(extra.longitude)
-        ) {
-          updated.latitude = extra.latitude;
-          updated.longitude = extra.longitude;
+          Number.isFinite(extra.longitude);
+        const coordsChanged =
+          prevHasCoords !== nextHasCoords ||
+          (prevHasCoords &&
+            nextHasCoords &&
+            (Math.abs(existing.latitude! - extra.latitude!) > 1e-6 ||
+              Math.abs(existing.longitude! - extra.longitude!) > 1e-6));
+        if (nextHasCoords) {
+          updated.latitude = extra.latitude as number;
+          updated.longitude = extra.longitude as number;
         } else {
           delete updated.latitude;
           delete updated.longitude;
+        }
+        if (extra.coordsOverridden === true) {
+          updated.coordsOverridden = true;
+        } else if (extra.coordsOverridden === false) {
+          delete updated.coordsOverridden;
+        } else if (coordsChanged) {
+          updated.coordsOverridden = true;
         }
       }
     }

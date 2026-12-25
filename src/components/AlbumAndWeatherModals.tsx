@@ -72,6 +72,7 @@ import {
   subscribeLocalPhotos,
   subscribePolyHavenCrops,
   supportsDirectoryPicker,
+  syncExistingLocalPhotosMetadata,
 } from '../utils/albumStorage';
 import {
   formatCoordinatePairInput,
@@ -1052,6 +1053,43 @@ export const AlbumPickerModal = forwardRef<
     triggerWebFolderInputFallback();
   };
 
+  const syncAlreadyImportedPhotos = async (label?: string) => {
+    setUploading(true);
+    setFolderSyncError(null);
+    setFolderSyncNotice(null);
+    try {
+      const res = await syncExistingLocalPhotosMetadata({
+        extractMetadata: importMetadataEnabled,
+        folderName: label || savedSyncFolderName || 'Imported Photos',
+        onProgress: (p) => setFolderSyncProgress(p),
+      });
+      if (res.totalScanned === 0) {
+        setFolderSyncNotice('No imported photos to sync yet. Use Select Folder or Select Photos first.');
+        return;
+      }
+      onFolderSyncComplete(res);
+      if (res.updatedItems.length > 0) {
+        const errPart = res.errorCount > 0 ? ` · ${res.errorCount} failed` : '';
+        setFolderSyncNotice(
+          `Synced ${res.totalScanned} imported ${res.totalScanned === 1 ? 'photo' : 'photos'}: ${res.updatedItems.length} updated with location/metadata${errPart}.`
+        );
+      } else if (res.errorCount > 0) {
+        setFolderSyncNotice(
+          `Checked ${res.totalScanned} imported ${res.totalScanned === 1 ? 'photo' : 'photos'} (${res.errorCount} failed).`
+        );
+      } else {
+        setFolderSyncNotice(
+          `All ${res.totalScanned} imported ${res.totalScanned === 1 ? 'photo is' : 'photos are'} already up to date.`
+        );
+      }
+    } catch {
+      setFolderSyncError('Could not sync imported photo metadata. Please try again.');
+    } finally {
+      setFolderSyncProgress(null);
+      setUploading(false);
+    }
+  };
+
   const handleSyncLocalFolderClick = async () => {
     setFolderSyncError(null);
     setFolderSyncNotice(null);
@@ -1060,14 +1098,13 @@ export const AlbumPickerModal = forwardRef<
       try {
         const res = await syncAndroidLocalFolder();
         if (res.needsPick) {
-          setUploading(false);
-          await handleSelectFolderClick();
+          await syncAlreadyImportedPhotos(savedSyncFolderName || undefined);
           return;
         }
         if (!res.supported) {
           setUploading(false);
           setFolderSyncError(
-            res.error || 'Could not sync that folder on this TV. Try Pick a Folder again.'
+            res.error || 'Could not sync that folder on this TV. Try Select Folder again.'
           );
           return;
         }
@@ -1090,7 +1127,7 @@ export const AlbumPickerModal = forwardRef<
         return;
       } catch {
         setUploading(false);
-        setFolderSyncError('Could not sync that folder on this TV. Try Pick a Folder again.');
+        setFolderSyncError('Could not sync that folder on this TV. Try Select Folder again.');
         return;
       }
     }
@@ -1122,7 +1159,7 @@ export const AlbumPickerModal = forwardRef<
         if (name === 'AbortError') return;
       }
     }
-    triggerWebFolderInputFallback();
+    await syncAlreadyImportedPhotos(savedSyncFolderName || undefined);
   };
 
   const handleFiles = async (files: File[] | FileList | null) => {
@@ -3697,7 +3734,7 @@ export const AlbumPickerModal = forwardRef<
                       <span>
                         {savedSyncFolderName
                           ? `Sync Folder (${savedSyncFolderName})`
-                          : 'Sync Local Folder'}
+                          : 'Sync Folder'}
                       </span>
                     </button>
 
