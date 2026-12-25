@@ -95,6 +95,7 @@ import { QrDetailModal } from './QrDetailModal';
 import { StockAmbientInfoModal } from './StockAmbientInfoModal';
 import { QrImageSearchModal } from './QrImageSearchModal';
 import { QrManageLibraryModal } from './QrManageLibraryModal';
+import { QrManageSessionController } from '../hooks/useQrManageSession';
 import {
   isExplicitOrUnsafeCandidate,
   isSearchQueryBlocked,
@@ -113,7 +114,6 @@ import {
   getAndroidSavedLocalFolderInfo,
   pickAndroidLocalFolder,
   QrLocalFolderEntry,
-  QrManageApplyPayload,
   syncAndroidLocalFolder,
 } from '../services/systemSettings';
 
@@ -193,7 +193,7 @@ interface AlbumPickerModalProps {
     album?: string,
     extra?: LocalPhotoExtraMeta
   ) => void;
-  onApplyPhoneManageBatch: (payload: QrManageApplyPayload) => Promise<void>;
+  qrManageSession: QrManageSessionController;
   onClose: () => void;
 }
 
@@ -574,7 +574,7 @@ export const AlbumPickerModal = forwardRef<
       onChangeAmbientSlideshowInterval,
       onChangeAmbientUiHide,
       onUpdateWallpaperMeta,
-      onApplyPhoneManageBatch,
+      qrManageSession,
       onClose,
     },
     ref
@@ -2857,7 +2857,17 @@ export const AlbumPickerModal = forwardRef<
                   className="inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-3 text-xs font-medium whitespace-nowrap text-white hover:bg-white/18 sm:text-sm"
                 >
                   <Smartphone size={14} />
-                  <span>Manage by Phone</span>
+                  <span>
+                    {qrManageSession.session && qrManageSession.backgroundActive
+                      ? 'Phone Linked'
+                      : 'Manage by Phone'}
+                  </span>
+                  {qrManageSession.session && qrManageSession.backgroundActive && (
+                    <span
+                      className="h-2 w-2 rounded-full bg-emerald-400"
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
 
                 <button
@@ -5545,16 +5555,9 @@ export const AlbumPickerModal = forwardRef<
 
       {showManageQrModal && (
         <QrManageLibraryModal
-          wallpapers={allCombined}
-          activeWallpaperId={activeWallpaperId}
-          lockedWallpaperIds={lockedWallpaperIds}
-          weatherTagsMap={weatherTagsMap}
-          namedAlbums={namedAlbums}
-          categoryOptions={categoryOptions}
+          controller={qrManageSession}
           initialCategoryFilter={browseFilter}
           initialWeatherFilter={weatherFilter}
-          activeWeatherTag={activeWeatherTag ?? undefined}
-          onApplyBatch={onApplyPhoneManageBatch}
           onClose={() => {
             setShowManageQrModal(false);
             setFocus('ap-manage-phone-qr');

@@ -1257,6 +1257,14 @@ public class TvSystemSettingsPlugin extends Plugin {
     private String qrManageStateJson = "{}";
     private long qrManageAckSeq = 0L;
     private final AtomicLong qrManageNextBatchSeq = new AtomicLong(0L);
+    private static final long QR_MANAGE_IDLE_TIMEOUT_MS = 30L * 60L * 1000L;
+    private static final long QR_MANAGE_MAX_LIFETIME_MS = 2L * 60L * 60L * 1000L;
+    private static final String QR_MANAGE_PAIR_COOKIE_NAME = "ambient_qr_pair";
+    private volatile boolean qrManageBackgroundMode = false;
+    private volatile String qrManageActiveToken = null;
+    private volatile byte[] qrManagePairedHash = null;
+    private volatile long qrManageSessionStartedAt = 0L;
+    private volatile long qrManageLastActivityAt = 0L;
 
     @Override
     public void load() {
@@ -1344,6 +1352,11 @@ public class TvSystemSettingsPlugin extends Plugin {
         synchronized (qrManageStateLock) {
             qrManageStateJson = "{}";
             qrManageAckSeq = 0L;
+            qrManageBackgroundMode = false;
+            qrManageActiveToken = null;
+            qrManagePairedHash = null;
+            qrManageSessionStartedAt = 0L;
+            qrManageLastActivityAt = 0L;
             qrManageStateLock.notifyAll();
         }
         cleanupQrManageThumbs();
@@ -1654,11 +1667,20 @@ public class TvSystemSettingsPlugin extends Plugin {
     }
 
     private void writeHttpResponse(OutputStream out, int code, String statusText, String contentType, String body) throws Exception {
+        writeHttpResponse(out, code, statusText, contentType, body, null);
+    }
+
+    private void writeHttpResponse(OutputStream out, int code, String statusText, String contentType, String body, String extraHeader) throws Exception {
         byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
-        writeHttpBytesResponse(out, code, statusText, contentType, bodyBytes);
+        writeHttpBytesResponse(out, code, statusText, contentType, bodyBytes, extraHeader);
     }
 
     private void writeHttpBytesResponse(OutputStream out, int code, String statusText, String contentType, byte[] bodyBytes) throws Exception {
+        writeHttpBytesResponse(out, code, statusText, contentType, bodyBytes, null);
+    }
+
+    private void writeHttpBytesResponse(OutputStream out, int code, String statusText, String contentType, byte[] bodyBytes, String extraHeader) throws Exception {
+        String extra = (extraHeader != null && !extraHeader.isEmpty()) ? (extraHeader + "\r\n") : "";
         String headers = "HTTP/1.1 " + code + " " + statusText + "\r\n"
             + "Content-Type: " + contentType + "\r\n"
             + "Content-Length: " + bodyBytes.length + "\r\n"
@@ -1666,6 +1688,7 @@ public class TvSystemSettingsPlugin extends Plugin {
             + "X-Content-Type-Options: nosniff\r\n"
             + "X-Frame-Options: DENY\r\n"
             + "Referrer-Policy: no-referrer\r\n"
+            + extra
             + "Connection: close\r\n\r\n";
         out.write(headers.getBytes(StandardCharsets.US_ASCII));
         out.write(bodyBytes);
@@ -2737,6 +2760,85 @@ public class TvSystemSettingsPlugin extends Plugin {
             .replace("{{SAFE_BASE}}", safeBase);
     }
 
+    private byte[] sha256Bytes(String value) {
+        if (value == null) return null;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return md.digest(value.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private String extractCookieValue(Map<String, String> headers, String cookieName) {
+        if (headers == null || cookieName == null || cookieName.isEmpty()) return null;
+        String cookieHeader = headers.get("cookie");
+        if (cookieHeader == null || cookieHeader.isEmpty()) return null;
+        String[] parts = cookieHeader.split(";");
+        for (String part : parts) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            String k = part.substring(0, eq).trim();
+            if (cookieName.equals(k)) {
+                return part.substring(eq + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    private boolean isValidQrManagePairCookie(Map<String, String> headers, byte[] expectedHash) {
+        if (expectedHash == null) return false;
+        String rawCookie = extractCookieValue(headers, QR_MANAGE_PAIR_COOKIE_NAME);
+        if (rawCookie == null || rawCookie.isEmpty()) return false;
+        byte[] actualHash = sha256Bytes(rawCookie);
+        if (actualHash == null) return false;
+        return MessageDigest.isEqual(actualHash, expectedHash);
+    }
+
+    private boolean isQrManageSameOriginOrCustomHeader(Map<String, String> headers) {
+        if (headers == null) return false;
+        String origin = headers.get("origin");
+        String host = headers.get("host");
+        if (origin != null && !origin.isEmpty()) {
+            String normalizedOrigin = origin.trim().toLowerCase(Locale.US);
+            int schemeEnd = normalizedOrigin.indexOf("://");
+            if (schemeEnd >= 0) {
+                normalizedOrigin = normalizedOrigin.substring(schemeEnd + 3);
+            }
+            int slashIdx = normalizedOrigin.indexOf('/');
+            if (slashIdx >= 0) {
+                normalizedOrigin = normalizedOrigin.substring(0, slashIdx);
+            }
+            if (host == null || host.isEmpty() || !normalizedOrigin.equals(host.trim().toLowerCase(Locale.US))) {
+                return false;
+            }
+            return true;
+        }
+        String xrw = headers.get("x-requested-with");
+        return xrw != null && "AmbientQR".equalsIgnoreCase(xrw.trim());
+    }
+
+    private boolean isQrManageSessionExpired(long nowMs) {
+        long started = qrManageSessionStartedAt;
+        long last = qrManageLastActivityAt;
+        if (started <= 0L) return false;
+        if (nowMs - started > QR_MANAGE_MAX_LIFETIME_MS) return true;
+        return last > 0L && (nowMs - last > QR_MANAGE_IDLE_TIMEOUT_MS);
+    }
+
+    private boolean expireQrManageSessionIfNeeded(ServerSocket expectedSocket, String expectedToken) {
+        if (expectedSocket == null || !isExpectedSocketActive(expectedSocket)) return false;
+        String activeToken = qrManageActiveToken;
+        if (activeToken == null || !activeToken.equals(expectedToken)) return false;
+        if (!isQrManageSessionExpired(System.currentTimeMillis())) return false;
+        stopQrPasteInternal();
+        JSObject evt = new JSObject();
+        evt.put("token", expectedToken);
+        evt.put("reason", "timeout");
+        notifyListeners("qrLibraryManageFinished", evt);
+        return true;
+    }
+
     private void handleQrManageLibraryClient(Socket client, ServerSocket expectedSocket, String expectedToken) {
         try {
             client.setSoTimeout(30000);
@@ -2757,15 +2859,65 @@ public class TvSystemSettingsPlugin extends Plugin {
             }
             String subPath = head.path.substring(prefix.length());
 
+            if (!isExpectedSocketActive(expectedSocket)) {
+                String msg = "POST".equals(head.method)
+                    ? "{\"ok\":false,\"error\":\"TV session was closed.\"}"
+                    : "TV QR session was closed.";
+                String ct = "POST".equals(head.method) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+                writeHttpResponse(out, 410, "Gone", ct, msg);
+                return;
+            }
+
+            if (expireQrManageSessionIfNeeded(expectedSocket, expectedToken)) {
+                String msg = "POST".equals(head.method)
+                    ? "{\"ok\":false,\"error\":\"Session expired on TV.\"}"
+                    : "Session expired on TV. Scan a new QR code to continue.";
+                String ct = "POST".equals(head.method) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+                writeHttpResponse(out, 410, "Gone", ct, msg);
+                return;
+            }
+
             if ("GET".equals(head.method)) {
-                if (!isExpectedSocketActive(expectedSocket)) {
-                    writeHttpResponse(out, 410, "Gone", "text/plain; charset=utf-8", "TV QR dialog was closed.");
-                    return;
-                }
                 if (subPath.isEmpty() || "/".equals(subPath)) {
-                    writeHttpResponse(out, 200, "OK", "text/html; charset=utf-8", buildQrManageLibraryHtml(expectedToken));
+                    String setCookieHeader = null;
+                    boolean newlyPaired = false;
+                    synchronized (qrManageStateLock) {
+                        if (qrManagePairedHash == null) {
+                            String pairSecret = generateQrToken();
+                            byte[] secretHash = sha256Bytes(pairSecret);
+                            if (secretHash == null) {
+                                writeHttpResponse(out, 500, "Internal Server Error", "text/plain; charset=utf-8", "Unable to pair device.");
+                                return;
+                            }
+                            qrManagePairedHash = secretHash;
+                            qrManageLastActivityAt = System.currentTimeMillis();
+                            setCookieHeader = "Set-Cookie: " + QR_MANAGE_PAIR_COOKIE_NAME + "=" + pairSecret
+                                + "; Path=" + prefix + "; HttpOnly; SameSite=Strict";
+                            newlyPaired = true;
+                        } else if (!isValidQrManagePairCookie(head.headers, qrManagePairedHash)) {
+                            writeHttpResponse(out, 403, "Forbidden", "text/plain; charset=utf-8", "This QR editing session is locked to another device. Tap New QR on the TV to connect a different phone.");
+                            return;
+                        } else {
+                            qrManageLastActivityAt = System.currentTimeMillis();
+                        }
+                    }
+                    if (newlyPaired) {
+                        JSObject pairEvt = new JSObject();
+                        pairEvt.put("token", expectedToken);
+                        pairEvt.put("paired", true);
+                        notifyListeners("qrLibraryManagePaired", pairEvt);
+                    }
+                    writeHttpResponse(out, 200, "OK", "text/html; charset=utf-8", buildQrManageLibraryHtml(expectedToken), setCookieHeader);
                     return;
                 }
+
+                byte[] expectedPairHash = qrManagePairedHash;
+                if (expectedPairHash == null || !isValidQrManagePairCookie(head.headers, expectedPairHash)) {
+                    writeHttpResponse(out, 403, "Forbidden", "text/plain; charset=utf-8", "This QR editing session is locked to another device.");
+                    return;
+                }
+                qrManageLastActivityAt = System.currentTimeMillis();
+
                 if ("/state.json".equals(subPath)) {
                     String json;
                     synchronized (qrManageStateLock) {
@@ -2812,8 +2964,29 @@ public class TvSystemSettingsPlugin extends Plugin {
                 return;
             }
 
-            if (!"POST".equals(head.method) || !"/apply".equals(subPath)) {
+            if (!"POST".equals(head.method) || (!"/apply".equals(subPath) && !"/finish".equals(subPath))) {
                 writeHttpResponse(out, 405, "Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed");
+                return;
+            }
+
+            byte[] expectedPairHash = qrManagePairedHash;
+            if (expectedPairHash == null || !isValidQrManagePairCookie(head.headers, expectedPairHash)) {
+                writeHttpResponse(out, 403, "Forbidden", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"This editing session is locked to another device.\"}");
+                return;
+            }
+            if (!isQrManageSameOriginOrCustomHeader(head.headers)) {
+                writeHttpResponse(out, 403, "Forbidden", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"Cross-origin request blocked.\"}");
+                return;
+            }
+            qrManageLastActivityAt = System.currentTimeMillis();
+
+            if ("/finish".equals(subPath)) {
+                writeHttpResponse(out, 200, "OK", "application/json; charset=utf-8", "{\"ok\":true}");
+                stopQrPasteInternal();
+                JSObject finishEvt = new JSObject();
+                finishEvt.put("token", expectedToken);
+                finishEvt.put("reason", "phone-finish");
+                notifyListeners("qrLibraryManageFinished", finishEvt);
                 return;
             }
 
@@ -3016,9 +3189,15 @@ public class TvSystemSettingsPlugin extends Plugin {
             final String hostIp = lanAddr.getHostAddress();
             final String sessionUrl = "http://" + hostIp + ":" + port + "/m/" + token;
 
+            long nowMs = System.currentTimeMillis();
             synchronized (qrManageStateLock) {
                 qrManageStateJson = snapshotJson;
                 qrManageAckSeq = qrManageNextBatchSeq.get();
+                qrManageBackgroundMode = false;
+                qrManageActiveToken = token;
+                qrManagePairedHash = null;
+                qrManageSessionStartedAt = nowMs;
+                qrManageLastActivityAt = nowMs;
                 qrManageStateLock.notifyAll();
             }
 
@@ -3028,7 +3207,9 @@ public class TvSystemSettingsPlugin extends Plugin {
                         final Socket client = server.accept();
                         submitQrClientTask(client, () -> handleQrManageLibraryClient(client, server, token));
                     } catch (SocketTimeoutException ignored) {
-                        // Loop check
+                        if (expireQrManageSessionIfNeeded(server, token)) {
+                            break;
+                        }
                     } catch (Throwable ignored) {
                         break;
                     }
@@ -3105,6 +3286,62 @@ public class TvSystemSettingsPlugin extends Plugin {
         } catch (Exception ex) {
             call.reject("Unable to save thumbnail", ex);
         }
+    }
+
+    @PluginMethod
+    public void setQrManageBackgroundMode(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", false);
+        boolean socketActive;
+        synchronized (qrLock) {
+            socketActive = qrServerSocket != null;
+        }
+        JSObject res = new JSObject();
+        synchronized (qrManageStateLock) {
+            boolean active = socketActive && qrManageActiveToken != null;
+            if (active) {
+                qrManageBackgroundMode = enabled;
+                if (enabled) {
+                    qrManageLastActivityAt = System.currentTimeMillis();
+                }
+            } else {
+                qrManageBackgroundMode = false;
+            }
+            res.put("active", active);
+            res.put("backgroundEnabled", active && qrManageBackgroundMode);
+            res.put("paired", active && qrManagePairedHash != null);
+            if (active && qrManageActiveToken != null) {
+                res.put("token", qrManageActiveToken);
+            }
+        }
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getQrManageSessionStatus(PluginCall call) {
+        ServerSocket sock;
+        String tok;
+        synchronized (qrLock) {
+            sock = qrServerSocket;
+        }
+        tok = qrManageActiveToken;
+        if (sock != null && tok != null) {
+            expireQrManageSessionIfNeeded(sock, tok);
+        }
+        boolean socketActive;
+        synchronized (qrLock) {
+            socketActive = qrServerSocket != null;
+        }
+        JSObject res = new JSObject();
+        synchronized (qrManageStateLock) {
+            boolean active = socketActive && qrManageActiveToken != null;
+            res.put("active", active);
+            res.put("backgroundEnabled", active && qrManageBackgroundMode);
+            res.put("paired", active && qrManagePairedHash != null);
+            if (active && qrManageActiveToken != null) {
+                res.put("token", qrManageActiveToken);
+            }
+        }
+        call.resolve(res);
     }
 
     @PluginMethod

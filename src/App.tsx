@@ -116,6 +116,7 @@ import {
   startForegroundFrameMonitor,
   syncDiagnosticsEnabledToPlatform,
 } from './services/diagnosticsLog';
+import { useQrManageSession } from './hooks/useQrManageSession';
 import {
   activateTextInputEdit,
   armTextInputBorderOnly,
@@ -1556,6 +1557,17 @@ export default function App() {
     if (!weather.current) return null;
     return mapWeatherToTag(weather.current.weatherCode, weather.current.windGustKmh);
   }, [weather.current]);
+
+  const qrManageSession = useQrManageSession({
+    curatedWallpapers: visibleCuratedWallpapers,
+    localWallpapers,
+    customUrlWallpapers,
+    activeWallpaperId,
+    lockedWallpaperIds: settings.lockedWallpaperIds,
+    weatherTagsMap: settings.wallpaperWeatherTags,
+    activeWeatherTag,
+    onApplyBatch: handleApplyPhoneManageBatch,
+  });
 
   const { activeSlideshowPool, usedWeatherFallback } = useMemo(() => {
     const pools = settings.slideshowPools;
@@ -5045,7 +5057,7 @@ export default function App() {
               );
             }
           }}
-          onApplyPhoneManageBatch={handleApplyPhoneManageBatch}
+          qrManageSession={qrManageSession}
           onClose={() => setModal(null)}
         />
       )}

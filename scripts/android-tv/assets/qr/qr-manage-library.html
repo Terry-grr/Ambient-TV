@@ -14,6 +14,8 @@ body{margin:0;background:#07080A;color:#F8FAFC;font-family:-apple-system,BlinkMa
 .hbtns{display:flex;align-items:center;gap:6px;flex-shrink:0;}
 .ibtn{min-width:44px;min-height:44px;padding:0 11px;border-radius:12px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.07);color:#F8FAFC;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;}
 .ibtn.on{background:#F8FAFC;color:#07080A;border-color:#F8FAFC;}
+.ibtn.fin{background:rgba(16,185,129,.18);border-color:rgba(52,211,153,.5);color:#A7F3D0;}
+@media(max-width:480px){.hdr{flex-wrap:wrap;gap:8px;}.ht{flex:1 1 100%;}.hbtns{width:100%;justify-content:flex-end;flex-wrap:wrap;}}
 .wrap{max-width:1120px;margin:0 auto;padding:12px 14px 20px;}
 .flt{background:#111520;border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:8px;}
 .flt.hid{display:none;}
@@ -96,6 +98,27 @@ textarea.fld{min-height:76px;resize:vertical;line-height:1.4;}
 .rtxt strong{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .rtxt span{display:block;font-size:11px;color:rgba(248,250,252,.64);}
 .empty{border:1px dashed rgba(255,255,255,.18);border-radius:18px;padding:34px 16px;text-align:center;color:rgba(248,250,252,.62);font-size:14px;}
+.done-card{max-width:440px;margin:64px auto 24px;padding:28px 22px;border-radius:22px;background:#111520;border:1px solid rgba(52,211,153,.35);text-align:center;}
+.done-card h2{margin:0 0 8px;font-size:20px;color:#6EE7B7;}
+.done-card p{margin:0;font-size:14px;line-height:1.5;color:rgba(248,250,252,.78);}
+#mapSh{z-index:60;}
+.map-sheet{max-width:680px;max-height:92vh;}
+.map-wrap{position:relative;height:46vh;min-height:250px;max-height:420px;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,.16);background:#0A0D14;}
+#mapBox{width:100%;height:100%;}
+.map-fb{position:absolute;inset:0;z-index:500;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center;background:rgba(10,13,20,.92);color:rgba(248,250,252,.78);font-size:13px;line-height:1.45;}
+.map-fb.hid{display:none;}
+.map-res{display:flex;flex-direction:column;gap:5px;max-height:176px;overflow-y:auto;}
+.map-res.hid{display:none;}
+.map-ritem{width:100%;min-height:44px;text-align:left;padding:8px 12px;border-radius:11px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#F8FAFC;font-size:13px;line-height:1.35;cursor:pointer;}
+.map-ritem:active,.map-ritem:hover{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.3);}
+.map-meta{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:10px 12px;font-size:12px;line-height:1.4;}
+.map-meta strong{display:block;font-size:13px;color:#F8FAFC;font-variant-numeric:tabular-nums;}
+.map-meta span{display:block;margin-top:2px;color:rgba(248,250,252,.68);}
+.map-meta span.ok{color:#6EE7B7;}
+.map-meta span.warn{color:#FCD34D;}
+.sftr.wrap3{flex-wrap:wrap;}
+.sftr.wrap3 button{flex:1 1 30%;min-width:96px;}
+.sftr button:disabled{opacity:.55;cursor:default;}
 </style>
 </head>
 <body>
@@ -105,6 +128,7 @@ textarea.fld{min-height:76px;resize:vertical;line-height:1.4;}
     <button type="button" id="bView" class="ibtn" aria-label="Toggle grid columns">1-Up</button>
     <button type="button" id="bRef" class="ibtn" aria-label="Refresh from TV">Sync</button>
     <button type="button" id="bFlt" class="ibtn on" aria-label="Toggle filters">Filters</button>
+    <button type="button" id="bFin" class="ibtn fin" aria-label="Finish and disconnect from TV">Finish</button>
   </div>
 </div>
 <div class="wrap">
@@ -133,9 +157,48 @@ textarea.fld{min-height:76px;resize:vertical;line-height:1.4;}
   <div class="sheet"><div class="handle"></div>
     <div class="shdr"><h2>Edit Image Details</h2><button type="button" id="edX" class="ibtn" aria-label="Close editor">Close</button></div>
     <div id="edBody" class="sbody"></div>
-    <div class="sftr">
+    <div id="edSendErr" class="ferr" style="display:none;padding:0 16px 8px;"></div>
+    <div class="sftr wrap3">
       <button type="button" id="edReset" class="clrbtn">Reset</button>
-      <button type="button" id="edSave" class="revbtn">Save Edit</button>
+      <button type="button" id="edSave" class="clrbtn">Save Edit</button>
+      <button type="button" id="edSend" class="revbtn">Send to TV</button>
+    </div>
+  </div>
+</div>
+<div id="mapSh" class="sheet-bg" role="dialog" aria-modal="true" aria-label="Pick location on map">
+  <div class="sheet map-sheet"><div class="handle"></div>
+    <div class="shdr"><h2>Pick Location</h2><button type="button" id="mapX" class="ibtn" aria-label="Close map picker">Close</button></div>
+    <div class="sbody">
+      <form id="mapForm" class="qrow">
+        <input id="mapQ" class="fld" type="search" placeholder="Search city, park, or landmark..." aria-label="Search place">
+        <button type="submit" id="mapSearchBtn" class="sbtn">Search</button>
+      </form>
+      <div id="mapRes" class="map-res hid"></div>
+      <div class="map-wrap">
+        <div id="mapBox"></div>
+        <div id="mapFb" class="map-fb">Loading map…</div>
+      </div>
+      <div id="mapMeta" class="map-meta">
+        <strong id="mapCoords">No point selected yet</strong>
+        <span id="mapPlace">Tap anywhere on the map or search above to place a pin.</span>
+      </div>
+    </div>
+    <div class="sftr">
+      <button type="button" id="mapCancel" class="clrbtn">Cancel</button>
+      <button type="button" id="mapUse" class="revbtn" disabled>Use Location</button>
+    </div>
+  </div>
+</div>
+<div id="finSh" class="sheet-bg" role="dialog" aria-modal="true" aria-label="Finish session">
+  <div class="sheet"><div class="handle"></div>
+    <div class="shdr"><h2>Finish Editing?</h2><button type="button" id="finX" class="ibtn" aria-label="Cancel finish">Close</button></div>
+    <div class="sbody">
+      <p id="finTxt" style="margin:0;font-size:14px;line-height:1.45;color:rgba(248,250,252,.84);"></p>
+    </div>
+    <div class="sftr wrap3">
+      <button type="button" id="finCancel" class="clrbtn">Cancel</button>
+      <button type="button" id="finDrop" class="clrbtn">Discard &amp; Finish</button>
+      <button type="button" id="finApply" class="revbtn">Apply &amp; Finish</button>
     </div>
   </div>
 </div>
@@ -157,9 +220,12 @@ var lib={version:0,ackBatchSeq:0,initialCategoryFilter:'all',initialWeatherFilte
 var catF='all',wF='all',statF='all',qF='',initApplied=false,compact2=false,fltOpen=true;
 var stKeep={},stDel={},stEd={},editingId=null,draftEd=null,applying=false;
 var hsub=document.getElementById('hsub'),fltBox=document.getElementById('fltBox'),catSel=document.getElementById('catSel'),wSel=document.getElementById('wSel'),qInp=document.getElementById('qInp'),qClr=document.getElementById('qClr'),stabs=document.getElementById('stabs'),grid=document.getElementById('grid'),msgEl=document.getElementById('msg');
-var bar=document.getElementById('bar'),barT=document.getElementById('barT'),barS=document.getElementById('barS'),bView=document.getElementById('bView'),bFlt=document.getElementById('bFlt'),bRef=document.getElementById('bRef');
-var edSh=document.getElementById('edSh'),edBody=document.getElementById('edBody'),edReset=document.getElementById('edReset'),edSave=document.getElementById('edSave');
+var bar=document.getElementById('bar'),barT=document.getElementById('barT'),barS=document.getElementById('barS'),bView=document.getElementById('bView'),bFlt=document.getElementById('bFlt'),bRef=document.getElementById('bRef'),bFin=document.getElementById('bFin');
+var edSh=document.getElementById('edSh'),edBody=document.getElementById('edBody'),edSendErr=document.getElementById('edSendErr'),edReset=document.getElementById('edReset'),edSave=document.getElementById('edSave'),edSend=document.getElementById('edSend');
+var mapSh=document.getElementById('mapSh'),mapForm=document.getElementById('mapForm'),mapQ=document.getElementById('mapQ'),mapSearchBtn=document.getElementById('mapSearchBtn'),mapRes=document.getElementById('mapRes'),mapBox=document.getElementById('mapBox'),mapFb=document.getElementById('mapFb'),mapCoords=document.getElementById('mapCoords'),mapPlace=document.getElementById('mapPlace'),mapUse=document.getElementById('mapUse');
+var finSh=document.getElementById('finSh'),finTxt=document.getElementById('finTxt'),finApply=document.getElementById('finApply'),finDrop=document.getElementById('finDrop');
 var revSh=document.getElementById('revSh'),revBody=document.getElementById('revBody'),revGo=document.getElementById('revGo');
+var sessionFinished=false;
 function showMsg(t,c){if(!t){msgEl.className='notice';msgEl.textContent='';return;}msgEl.className='notice '+(c||'ok');msgEl.textContent=t;}
 function normAlbKey(a){var s=String(a||'').replace(/\s+/g,' ').trim();return s?s.toLowerCase():'';}
 function cleanTxt(a,m){return String(a||'').replace(/\s+/g,' ').trim().slice(0,m);}
@@ -216,8 +282,11 @@ bE.onclick=function(){openEditSheet(it.id);};
 ca.appendChild(bK);ca.appendChild(bD);ca.appendChild(bE);
 card.appendChild(th);card.appendChild(cb);card.appendChild(ca);grid.appendChild(card);});}
 function renderAll(){renderFilters();renderGrid();updateBar();}
-function openEditSheet(id){var it=getItem(id);if(!it)return;abortSuggest();editingId=id;var cp=effCoordsPair(it);draftEd={title:effTitle(it),creator:effCreator(it),album:effAlbum(it),description:effDesc(it),locationLabel:effLoc(it),coords:cp?fmtCoords(cp.lat,cp.lon):'',weatherTags:effTags(it).slice()};renderEditBody(it);edSh.className='sheet-bg open';}
-function closeEditSheet(){abortSuggest();edSh.className='sheet-bg';editingId=null;draftEd=null;}
+function showSessionEnded(title,text){sessionFinished=true;abortSuggest();abortMapOps();edSh.className='sheet-bg';mapSh.className='sheet-bg';finSh.className='sheet-bg';revSh.className='sheet-bg';bar.className='bar';var hdr=document.querySelector('.hdr');if(hdr)hdr.style.display='none';var wrap=document.querySelector('.wrap');if(wrap){wrap.innerHTML='';var card=document.createElement('div');card.className='done-card';var h=document.createElement('h2');h.textContent=title;var p=document.createElement('p');p.textContent=text;card.appendChild(h);card.appendChild(p);wrap.appendChild(card);}}
+function extractPlaceLabel(d){var a=(d&&d.address)||{},p=a.suburb||a.neighbourhood||a.village||a.town||a.city||a.municipality||a.hamlet||(d&&d.name)||a.county||a.state,s=(p&&a.state&&a.state!==p)?a.state:(p&&a.region&&a.region!==p)?a.region:(p&&a.country&&a.country!==p)?a.country:'';return [p,s].map(function(x){return cleanTxt(x,60);}).filter(Boolean).join(', ').slice(0,100);}
+function setEdSendErr(txt){if(!edSendErr)return;if(!txt){edSendErr.style.display='none';edSendErr.textContent='';return;}edSendErr.style.display='block';edSendErr.textContent=txt;}
+function openEditSheet(id){var it=getItem(id);if(!it||sessionFinished)return;abortSuggest();setEdSendErr('');editingId=id;var cp=effCoordsPair(it);draftEd={title:effTitle(it),creator:effCreator(it),album:effAlbum(it),description:effDesc(it),locationLabel:effLoc(it),coords:cp?fmtCoords(cp.lat,cp.lon):'',weatherTags:effTags(it).slice()};renderEditBody(it);edSh.className='sheet-bg open';}
+function closeEditSheet(){if(applying)return;abortSuggest();closeMapSheet();setEdSendErr('');edSh.className='sheet-bg';editingId=null;draftEd=null;}
 function renderEditBody(it){edBody.innerHTML='';
 var row=document.createElement('div');row.className='rrow';row.style.borderBottom='none';var im=document.createElement('img');im.className='rth';im.style.width='84px';im.style.height='47px';im.referrerPolicy='no-referrer';im.src=thumbSrc(it);var tx=document.createElement('div');tx.className='rtxt';var s1=document.createElement('strong');s1.textContent=it.title;var s2=document.createElement('span');s2.textContent=it.categoryLabel+(it.isActive?' · Active on TV':'');tx.appendChild(s1);tx.appendChild(s2);row.appendChild(im);row.appendChild(tx);edBody.appendChild(row);
 if(it.editableMeta){
@@ -231,7 +300,7 @@ function renderChips(){chWrap.innerHTML='';var albs=buildAlbums();if(cleanTxt(dr
 if(it.sourceType==='local-album'){
 var dD=document.createElement('div');dD.innerHTML='<label class="lbl" for="edD">Description (optional)</label><textarea id="edD" class="fld" maxlength="320" placeholder="Add notes about this photo..."></textarea>';var iD=dD.querySelector('textarea');iD.value=draftEd.description;iD.oninput=function(){draftEd.description=iD.value;};edBody.appendChild(dD);
 var dL=document.createElement('div');dL.innerHTML='<label class="lbl" for="edL">Location note (optional)</label><input id="edL" class="fld" maxlength="100" placeholder="e.g. Milford Sound, NZ">';var iL=dL.querySelector('input');iL.value=draftEd.locationLabel;iL.oninput=function(){draftEd.locationLabel=iL.value;};edBody.appendChild(dL);
-var dG=document.createElement('div');dG.innerHTML='<label class="lbl" for="edG">GPS coordinates (optional)</label><input id="edG" class="fld" maxlength="64" placeholder="e.g. -44.6414, 167.8974"><div id="edGErr" class="ferr" style="display:none"></div>';var iG=dG.querySelector('input');var gErr=dG.querySelector('#edGErr');iG.value=draftEd.coords;iG.oninput=function(){draftEd.coords=iG.value;if(gErr){gErr.style.display='none';gErr.textContent='';}};edBody.appendChild(dG);
+var dG=document.createElement('div');dG.innerHTML='<div class="lblrow"><label class="lbl" for="edG">GPS coordinates (optional)</label><button type="button" id="edMapBtn" class="sbtn">Pick on Map</button></div><input id="edG" class="fld" maxlength="64" placeholder="e.g. -44.6414, 167.8974"><div id="edGErr" class="ferr" style="display:none"></div>';var iG=dG.querySelector('input');var gErr=dG.querySelector('#edGErr');var mapBtn=dG.querySelector('#edMapBtn');iG.value=draftEd.coords;iG.oninput=function(){draftEd.coords=iG.value;if(gErr){gErr.style.display='none';gErr.textContent='';}};if(mapBtn){mapBtn.onclick=function(){openMapPicker(iG,iL,gErr);};}edBody.appendChild(dG);
 var sugBtn=d1.querySelector('#edSug'),sugHint=d1.querySelector('#edSugHint');
 function setSugHint(txt,tone){if(!sugHint)return;if(!txt){sugHint.style.display='none';sugHint.textContent='';return;}sugHint.style.display='block';sugHint.className='shint'+(tone?' '+tone:'');sugHint.textContent=txt;}
 if(sugBtn){sugBtn.onclick=function(){if(!draftEd||editingId!==it.id)return;var parsed=parseCoords(draftEd.coords);if(parsed.state==='invalid'){if(gErr){gErr.style.display='block';gErr.textContent='Enter coordinates as "lat, lon" (e.g. -44.6414, 167.8974) or leave blank.';}setSugHint('Enter coordinates as "lat, lon" or leave blank.','warn');return;}if(gErr){gErr.style.display='none';gErr.textContent='';}
@@ -243,12 +312,11 @@ if(!manualLoc&&hasC&&typeof AbortController!=='undefined'){sugBtn.disabled=true;
 var d4=document.createElement('div');var l4=document.createElement('span');l4.className='lbl';l4.textContent='Weather Mood Tags';d4.appendChild(l4);var tWrap=document.createElement('div');tWrap.className='chips';d4.appendChild(tWrap);edBody.appendChild(d4);
 function renderWChips(){tWrap.innerHTML='';W_OPTS.forEach(function(o){var on=draftEd.weatherTags.indexOf(o[0])>=0;var b=document.createElement('button');b.type='button';b.className='chip'+(on?' on':'');b.textContent=(on?'✓ ':'')+o[1];b.onclick=function(){if(o[0]==='none'){draftEd.weatherTags=['none'];}else{var arr=draftEd.weatherTags.filter(function(x){return x!=='none';});var ix=arr.indexOf(o[0]);if(ix>=0)arr.splice(ix,1);else arr.push(o[0]);draftEd.weatherTags=arr.length?arr:['none'];}renderWChips();};tWrap.appendChild(b);});}renderWChips();
 edReset.style.display=stEd[it.id]?'inline-block':'none';}
-edReset.onclick=function(){if(!editingId)return;delete stEd[editingId];closeEditSheet();renderAll();};
-edSave.onclick=function(){if(!editingId||!draftEd)return;var it=getItem(editingId);if(!it){closeEditSheet();return;}var out={id:it.id},changed=false;
+function buildEditFromDraft(it){var out={id:it.id},changed=false;
 if(it.editableMeta){
 if(it.sourceType==='local-album'){
 var parsedG=parseCoords(draftEd.coords);
-if(parsedG.state==='invalid'){var gErr=document.getElementById('edGErr');if(gErr){gErr.style.display='block';gErr.textContent='Enter coordinates as "lat, lon" (e.g. -44.6414, 167.8974) or leave blank.';}return;}
+if(parsedG.state==='invalid'){var gErr=document.getElementById('edGErr');if(gErr){gErr.style.display='block';gErr.textContent='Enter coordinates as "lat, lon" (e.g. -44.6414, 167.8974) or leave blank.';}return null;}
 var nd=cleanTxt(draftEd.description,320),nl=cleanTxt(draftEd.locationLabel,100);
 if(nd!==(it.description||'')){out.hasDescription=true;out.description=nd;changed=true;}
 if(nl!==(it.locationLabel||'')){out.hasLocationLabel=true;out.locationLabel=nl;changed=true;}
@@ -261,9 +329,45 @@ var nt=cleanTxt(draftEd.title,80)||(it.sourceType==='local-album'?'Local Album P
 if(nt!==it.title){out.hasTitle=true;out.title=nt;changed=true;}if(nc!==it.creator){out.hasCreator=true;out.creator=nc;changed=true;}if(na!==(it.album||'')){out.hasAlbum=true;out.album=na;changed=true;}}
 var origT=(it.weatherTags&&it.weatherTags.length?it.weatherTags:['none']).slice().sort().join(','),newT=draftEd.weatherTags.slice().sort().join(',');
 if(origT!==newT){out.hasWeatherTags=true;out.weatherTags=draftEd.weatherTags.slice();changed=true;}
-if(changed)stEd[it.id]=out;else delete stEd[it.id];closeEditSheet();renderAll();};
+return{out:out,changed:changed};}
+edReset.onclick=function(){if(!editingId||applying)return;delete stEd[editingId];closeEditSheet();renderAll();};
+edSave.onclick=function(){if(!editingId||!draftEd||applying)return;var it=getItem(editingId);if(!it){closeEditSheet();return;}var res=buildEditFromDraft(it);if(!res)return;if(res.changed)stEd[it.id]=res.out;else delete stEd[it.id];closeEditSheet();renderAll();};
+edSend.onclick=function(){if(!editingId||!draftEd||applying||sessionFinished)return;var it=getItem(editingId);if(!it){closeEditSheet();return;}var res=buildEditFromDraft(it);if(!res)return;setEdSendErr('');
+if(!res.changed){delete stEd[it.id];closeEditSheet();renderAll();showMsg('No changes to send for this photo.','ok');return;}
+applying=true;edSend.disabled=true;edSave.disabled=true;edReset.disabled=true;edSend.textContent='Sending…';
+sendBatchToTv({keepIds:[],unkeepIds:[],deleteIds:[],edits:[res.out]})
+.then(function(fresh){delete stEd[it.id];applying=false;edSend.disabled=false;edSave.disabled=false;edReset.disabled=false;edSend.textContent='Send to TV';if(fresh)applyState(fresh);closeEditSheet();renderAll();showMsg('Sent to TV! Ready for the next photo.','ok');})
+.catch(function(err){applying=false;edSend.disabled=false;edSave.disabled=false;edReset.disabled=false;edSend.textContent='Send to TV';var m=(err&&err.message)?err.message:'Could not send to TV. Check Wi-Fi and retry.';setEdSendErr(m);showMsg(m,'err');});};
 document.getElementById('edX').onclick=closeEditSheet;
 edSh.onclick=function(e){if(e.target===edSh)closeEditSheet();};
+var leafletPromise=null,leafletMap=null,mapMarker=null,mapDraft=null,mapInputs=null,mapGeoSeq=0,mapGeoCtrl=null,mapGeoTimer=null,mapSearchCtrl=null;
+function abortMapOps(){mapGeoSeq++;if(mapGeoTimer){clearTimeout(mapGeoTimer);mapGeoTimer=null;}if(mapGeoCtrl){try{mapGeoCtrl.abort();}catch(e){}mapGeoCtrl=null;}if(mapSearchCtrl){try{mapSearchCtrl.abort();}catch(e){}mapSearchCtrl=null;}}
+function setMapMeta(lat,lon,placeText,tone){mapCoords.textContent=(typeof lat==='number'&&typeof lon==='number')?fmtCoords(lat,lon):'No point selected yet';mapPlace.className=tone||'';mapPlace.textContent=placeText||'';mapUse.disabled=!(typeof lat==='number'&&typeof lon==='number');}
+function ensureLeaflet(){if(window.L&&window.L.map)return Promise.resolve(window.L);if(leafletPromise)return leafletPromise;leafletPromise=new Promise(function(resolve,reject){var done=false;var timer=setTimeout(function(){if(done)return;done=true;leafletPromise=null;reject(new Error('timeout'));},10000);if(!document.getElementById('leafletCss')){var lk=document.createElement('link');lk.id='leafletCss';lk.rel='stylesheet';lk.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';document.head.appendChild(lk);}var sc=document.createElement('script');sc.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';sc.async=true;sc.onload=function(){if(done)return;done=true;clearTimeout(timer);if(window.L&&window.L.map)resolve(window.L);else{leafletPromise=null;reject(new Error('load'));}};sc.onerror=function(){if(done)return;done=true;clearTimeout(timer);leafletPromise=null;reject(new Error('net'));};document.head.appendChild(sc);});return leafletPromise;}
+function setMapPin(lat,lon,presetPlace,skipGeo){var rLat=Math.round(lat*1000000)/1000000,rLon=Math.round(lon*1000000)/1000000;mapDraft={lat:rLat,lon:rLon,placeName:presetPlace||''};if(leafletMap&&window.L){if(!mapMarker){mapMarker=window.L.marker([rLat,rLon],{draggable:true}).addTo(leafletMap);mapMarker.on('dragend',function(){var pos=mapMarker.getLatLng();setMapPin(pos.lat,pos.lng,'',false);});}else{mapMarker.setLatLng([rLat,rLon]);}}
+if(mapGeoTimer){clearTimeout(mapGeoTimer);mapGeoTimer=null;}if(mapGeoCtrl){try{mapGeoCtrl.abort();}catch(e){}mapGeoCtrl=null;}
+if(presetPlace){setMapMeta(rLat,rLon,presetPlace,'ok');return;}
+if(skipGeo){setMapMeta(rLat,rLon,'Tap the map or drag pin to update.','');return;}
+var mySeq=++mapGeoSeq;setMapMeta(rLat,rLon,'Looking up place name…','');
+mapGeoTimer=setTimeout(function(){mapGeoTimer=null;if(mySeq!==mapGeoSeq)return;var key=rLat.toFixed(3)+','+rLon.toFixed(3);if(Object.prototype.hasOwnProperty.call(geoCache,key)){var cached=geoCache[key]||'';if(mySeq===mapGeoSeq&&mapDraft){mapDraft.placeName=cached;setMapMeta(rLat,rLon,cached||'No place name found — coordinates will still be saved.',cached?'ok':'warn');}return;}if(typeof AbortController==='undefined'){setMapMeta(rLat,rLon,'Coordinates ready.','');return;}var ctrl=new AbortController();mapGeoCtrl=ctrl;reverseGeocode(rLat,rLon,ctrl).then(function(place){if(mapGeoCtrl===ctrl)mapGeoCtrl=null;if(mySeq!==mapGeoSeq||!mapDraft)return;mapDraft.placeName=place||'';setMapMeta(rLat,rLon,place||'No place name found — coordinates will still be saved.',place?'ok':'warn');});},650);}
+function closeMapSheet(){abortMapOps();mapRes.innerHTML='';mapRes.className='map-res hid';mapSh.className='sheet-bg';mapDraft=null;mapInputs=null;}
+function openMapPicker(iG,iL,gErr){if(!draftEd||sessionFinished)return;abortMapOps();mapInputs={iG:iG,iL:iL,gErr:gErr};mapQ.value='';mapRes.innerHTML='';mapRes.className='map-res hid';mapDraft=null;mapFb.className='map-fb';mapFb.textContent='Loading map…';setMapMeta(null,null,'Tap anywhere on the map or search above to place a pin.','');mapSh.className='sheet-bg open';
+var initP=parseCoords(draftEd.coords),hasInit=initP.state==='valid';
+ensureLeaflet().then(function(L){if(mapSh.className.indexOf('open')<0)return;mapFb.className='map-fb hid';if(!leafletMap){leafletMap=L.map(mapBox,{zoomControl:true}).setView(hasInit?[initP.lat,initP.lon]:[20,0],hasInit?13:2);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(leafletMap);leafletMap.on('click',function(ev){setMapPin(ev.latlng.lat,ev.latlng.lng,'',false);});}else{leafletMap.setView(hasInit?[initP.lat,initP.lon]:[20,0],hasInit?13:2);}
+if(hasInit){var existingLbl=cleanTxt(draftEd.locationLabel,100);setMapPin(initP.lat,initP.lon,existingLbl,!existingLbl?false:true);}else if(mapMarker){try{leafletMap.removeLayer(mapMarker);}catch(e){}mapMarker=null;}
+setTimeout(function(){if(leafletMap)leafletMap.invalidateSize();},80);setTimeout(function(){if(leafletMap)leafletMap.invalidateSize();},260);})
+.catch(function(){if(mapSh.className.indexOf('open')<0)return;mapFb.className='map-fb';mapFb.textContent='Could not load OpenStreetMap. Check your phone internet connection, or type GPS coordinates directly.';});}
+mapForm.onsubmit=function(e){e.preventDefault();var q=cleanTxt(mapQ.value,120);if(!q)return;if(mapSearchCtrl){try{mapSearchCtrl.abort();}catch(ex){}mapSearchCtrl=null;}mapRes.innerHTML='';mapRes.className='map-res';var st=document.createElement('div');st.className='shint';st.textContent='Searching…';mapRes.appendChild(st);mapSearchBtn.disabled=true;var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;mapSearchCtrl=ctrl;var timer=ctrl?setTimeout(function(){try{ctrl.abort();}catch(ex){}},6000):null;
+var sUrl='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&addressdetails=1&accept-language=en&q='+encodeURIComponent(q);
+fetch(sUrl,ctrl?{signal:ctrl.signal,headers:{Accept:'application/json'}}:{headers:{Accept:'application/json'}})
+.then(function(r){if(!r.ok)throw new Error('search');return r.json();})
+.then(function(rows){if(timer)clearTimeout(timer);if(mapSearchCtrl===ctrl)mapSearchCtrl=null;mapSearchBtn.disabled=false;mapRes.innerHTML='';if(!Array.isArray(rows)||!rows.length){mapRes.className='map-res';var em=document.createElement('div');em.className='shint warn';em.textContent='No matching places found.';mapRes.appendChild(em);return;}
+mapRes.className='map-res';rows.slice(0,5).forEach(function(item){var lat=parseFloat(item.lat),lon=parseFloat(item.lon);if(!isFinite(lat)||!isFinite(lon))return;var btn=document.createElement('button');btn.type='button';btn.className='map-ritem';btn.textContent=cleanTxt(item.display_name||extractPlaceLabel(item),140);btn.onclick=function(){mapRes.innerHTML='';mapRes.className='map-res hid';var concise=extractPlaceLabel(item)||cleanTxt(item.name||'',80);if(leafletMap)leafletMap.setView([lat,lon],14);setMapPin(lat,lon,concise,!concise);};mapRes.appendChild(btn);});})
+.catch(function(){if(timer)clearTimeout(timer);if(mapSearchCtrl===ctrl)mapSearchCtrl=null;mapSearchBtn.disabled=false;mapRes.innerHTML='';mapRes.className='map-res';var er=document.createElement('div');er.className='shint warn';er.textContent='Could not search places right now. Tap the map directly.';mapRes.appendChild(er);});};
+mapUse.onclick=function(){if(!mapDraft||!draftEd||!mapInputs)return;var coordStr=fmtCoords(mapDraft.lat,mapDraft.lon);draftEd.coords=coordStr;mapInputs.iG.value=coordStr;if(mapInputs.gErr){mapInputs.gErr.style.display='none';mapInputs.gErr.textContent='';}if(mapDraft.placeName){draftEd.locationLabel=mapDraft.placeName;mapInputs.iL.value=mapDraft.placeName;}closeMapSheet();};
+document.getElementById('mapX').onclick=closeMapSheet;
+document.getElementById('mapCancel').onclick=closeMapSheet;
+mapSh.onclick=function(e){if(e.target===mapSh)closeMapSheet();};
 function openReview(){renderReviewBody();revSh.className='sheet-bg open';}
 function closeReview(){if(applying)return;revSh.className='sheet-bg';}
 function renderReviewBody(){revBody.innerHTML='';var keeps=[],unkeeps=[],dels=[],eds=[];(lib.items||[]).forEach(function(it){if(stDel[it.id]){dels.push(it);return;}if(stKeep[it.id]===true&&!it.locked)keeps.push(it);else if(stKeep[it.id]===false&&it.locked)unkeeps.push(it);if(stEd[it.id])eds.push({it:it,ed:stEd[it.id]});});
@@ -285,23 +389,41 @@ wSel.onchange=function(){wF=wSel.value;renderAll();};
 qInp.oninput=function(){qF=qInp.value||'';qClr.style.display=qF?'inline-flex':'none';renderGrid();};
 qClr.onclick=function(){qF='';qInp.value='';qClr.style.display='none';renderGrid();};
 function applyState(nextSt){lib=nextSt||lib;if(!initApplied){initApplied=true;catF=lib.initialCategoryFilter||'all';wF=lib.initialWeatherFilter||'all';}renderAll();}
-function fetchState(){return fetch(BASE+'/state.json',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status===403||r.status===404||r.status===410?'closed':'net');return r.json();}).then(function(s){applyState(s);return s;});}
-bRef.onclick=function(){bRef.textContent='...';fetchState().then(function(){bRef.textContent='Sync';showMsg('Library synced with TV.','ok');}).catch(function(er){bRef.textContent='Sync';showMsg(er.message==='closed'?'TV dialog closed. Scan a new QR code on your TV if needed.':'Could not reach TV. Check Wi-Fi.','err');});};
-revGo.onclick=function(){if(applying)return;var keepIds=[],unkeepIds=[],deleteIds=[],edits=[];
+function fetchState(){return fetch(BASE+'/state.json',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status===403?'locked':(r.status===404||r.status===410?'closed':'net'));return r.json();}).then(function(s){applyState(s);return s;});}
+function handleConnErr(er){if(er&&er.message==='locked'){showSessionEnded('Locked to Another Device','This QR editing session is locked to the first phone that opened it. Tap New QR on your TV to connect a different device.');return;}if(er&&er.message==='closed'){showSessionEnded('Session Ended','The editing session on your TV has closed or timed out. Scan a new QR code on your TV if you want to make more edits.');return;}showMsg('Could not reach TV. Check Wi-Fi.','err');}
+bRef.onclick=function(){if(sessionFinished)return;bRef.textContent='...';fetchState().then(function(){bRef.textContent='Sync';showMsg('Library synced with TV.','ok');}).catch(function(er){bRef.textContent='Sync';handleConnErr(er);});};
+function buildStagedPayload(){var keepIds=[],unkeepIds=[],deleteIds=[],edits=[];
 Object.keys(stDel).forEach(function(id){if(stDel[id])deleteIds.push(id);});
 Object.keys(stKeep).forEach(function(id){if(stDel[id])return;if(stKeep[id]===true)keepIds.push(id);else if(stKeep[id]===false)unkeepIds.push(id);});
 Object.keys(stEd).forEach(function(id){if(!stDel[id]&&stEd[id])edits.push(stEd[id]);});
-var totalN=keepIds.length+unkeepIds.length+deleteIds.length+edits.length;if(!totalN)return;
-applying=true;revGo.disabled=true;revGo.textContent='Applying to TV...';
-fetch(BASE+'/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keepIds:keepIds,unkeepIds:unkeepIds,deleteIds:deleteIds,edits:edits})})
-.then(function(r){return r.json().then(function(d){return{ok:r.ok,status:r.status,d:d};});})
-.then(function(res){if(!res.ok||!res.d||!res.d.ok){throw new Error((res.d&&res.d.error)||(res.status===403||res.status===410?'TV session closed.':'Apply failed.'));}
+return{keepIds:keepIds,unkeepIds:unkeepIds,deleteIds:deleteIds,edits:edits,totalN:keepIds.length+unkeepIds.length+deleteIds.length+edits.length};}
+function sendBatchToTv(payload){return fetch(BASE+'/apply',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'AmbientQR'},body:JSON.stringify({keepIds:payload.keepIds,unkeepIds:payload.unkeepIds,deleteIds:payload.deleteIds,edits:payload.edits})})
+.then(function(r){return r.json().then(function(d){return{ok:r.ok,status:r.status,d:d};}).catch(function(){return{ok:r.ok,status:r.status,d:null};});})
+.then(function(res){if(res.status===403)throw new Error('locked');if(res.status===410)throw new Error('closed');if(!res.ok||!res.d||!res.d.ok){throw new Error((res.d&&res.d.error)||'Apply failed.');}
 if(res.d.synced&&res.d.state){return res.d.state;}
 var seq=res.d.batchSeq||0,tries=0;
 return new Promise(function(resolve){function poll(){tries++;fetchState().then(function(s){if((s&&s.ackBatchSeq>=seq)||tries>=12){resolve(s);}else{setTimeout(poll,350);}}).catch(function(){resolve(null);});}setTimeout(poll,300);});})
-.then(function(fresh){stKeep={};stDel={};stEd={};applying=false;revGo.disabled=false;revGo.textContent='Apply to TV';if(fresh)applyState(fresh);closeReview();showMsg('Applied '+totalN+(totalN===1?' change':' changes')+' to your TV! Ready for more edits.','ok');})
+.catch(function(err){if(err&&err.message==='locked'){handleConnErr(err);throw new Error('This editing session is locked to another device.');}if(err&&err.message==='closed'){handleConnErr(err);throw new Error('TV session closed or timed out.');}throw err;});}
+function doFinishSession(){if(sessionFinished)return;applying=true;bFin.disabled=true;finApply.disabled=true;finDrop.disabled=true;
+fetch(BASE+'/finish',{method:'POST',headers:{'X-Requested-With':'AmbientQR'}})
+.then(function(r){if(r.status===403)throw new Error('locked');if(r.status===410)throw new Error('closed');return r;})
+.then(function(){applying=false;stKeep={};stDel={};stEd={};showSessionEnded('Session Finished','Your TV disconnected this phone securely. You can close this tab.');})
+.catch(function(er){applying=false;bFin.disabled=false;finApply.disabled=false;finDrop.disabled=false;if(er&&(er.message==='locked'||er.message==='closed')){handleConnErr(er);return;}showMsg('Could not disconnect TV. Check Wi-Fi or close the session on your TV.','err');});}
+function closeFinSheet(){if(applying)return;finSh.className='sheet-bg';}
+bFin.onclick=function(){if(sessionFinished||applying)return;var c=stageCounts();if(c.tot>0){finTxt.textContent='You have '+c.tot+(c.tot===1?' staged change':' staged changes')+' not sent to the TV yet. Apply them before finishing, or discard them and disconnect?';finSh.className='sheet-bg open';return;}doFinishSession();};
+document.getElementById('finX').onclick=closeFinSheet;
+document.getElementById('finCancel').onclick=closeFinSheet;
+finSh.onclick=function(e){if(e.target===finSh)closeFinSheet();};
+finDrop.onclick=function(){if(applying)return;doFinishSession();};
+finApply.onclick=function(){if(applying)return;var p=buildStagedPayload();if(!p.totalN){doFinishSession();return;}applying=true;finApply.disabled=true;finDrop.disabled=true;finApply.textContent='Applying…';
+sendBatchToTv(p).then(function(fresh){applying=false;finApply.disabled=false;finDrop.disabled=false;finApply.textContent='Apply & Finish';stKeep={};stDel={};stEd={};if(fresh)applyState(fresh);doFinishSession();})
+.catch(function(err){applying=false;finApply.disabled=false;finDrop.disabled=false;finApply.textContent='Apply & Finish';closeFinSheet();showMsg(err&&err.message?err.message:'Could not apply changes before finishing.','err');});};
+revGo.onclick=function(){if(applying||sessionFinished)return;var p=buildStagedPayload();if(!p.totalN)return;
+applying=true;revGo.disabled=true;revGo.textContent='Applying to TV...';
+sendBatchToTv(p)
+.then(function(fresh){stKeep={};stDel={};stEd={};applying=false;revGo.disabled=false;revGo.textContent='Apply to TV';if(fresh)applyState(fresh);closeReview();showMsg('Applied '+p.totalN+(p.totalN===1?' change':' changes')+' to your TV! Ready for more edits.','ok');})
 .catch(function(err){applying=false;revGo.disabled=false;revGo.textContent='Apply to TV';showMsg(err&&err.message?err.message:'Could not reach TV. Your changes are still saved here — retry when ready.','err');});};
-fetchState().catch(function(){hsub.textContent='Could not load TV library.';showMsg('Could not connect to TV. Check that your phone is on the same Wi-Fi.','err');});
+fetchState().catch(function(er){if(er&&(er.message==='locked'||er.message==='closed')){handleConnErr(er);return;}hsub.textContent='Could not load TV library.';showMsg('Could not connect to TV. Check that your phone is on the same Wi-Fi.','err');});
 </script>
 </body>
 </html>

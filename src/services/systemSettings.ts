@@ -138,6 +138,10 @@ interface TvSystemSettingsPlugin {
     thumbKey: string;
     dataBase64: string;
   }): Promise<void>;
+  setQrManageBackgroundMode(options: {
+    enabled: boolean;
+  }): Promise<QrManageSessionStatus>;
+  getQrManageSessionStatus(): Promise<QrManageSessionStatus>;
   stopQrManageLibrarySession(): Promise<void>;
   clearImageCache(): Promise<void>;
   syncSmartCleanupConfig(options: {
@@ -176,6 +180,14 @@ interface TvSystemSettingsPlugin {
   addListener(
     eventName: 'qrLibraryManageApplied',
     listenerFunc: (event: QrManageApplyPayload) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'qrLibraryManagePaired',
+    listenerFunc: (event: QrManagePairedPayload) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'qrLibraryManageFinished',
+    listenerFunc: (event: QrManageFinishedPayload) => void
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'smartCleanupCompleted',
@@ -276,6 +288,23 @@ export interface QrManageApplyPayload {
   unkeepIds: string[];
   deleteIds: string[];
   edits: QrManageEditEntry[];
+}
+
+export interface QrManageSessionStatus {
+  active: boolean;
+  backgroundEnabled: boolean;
+  paired: boolean;
+  token?: string;
+}
+
+export interface QrManagePairedPayload {
+  token: string;
+  paired: boolean;
+}
+
+export interface QrManageFinishedPayload {
+  token: string;
+  reason?: 'phone-finish' | 'timeout' | string;
 }
 
 export interface SystemSettingsLaunchResult {
@@ -1131,6 +1160,26 @@ export async function stopAndroidQrManageLibrarySession(): Promise<void> {
   }
 }
 
+export async function setAndroidQrManageBackgroundMode(
+  enabled: boolean
+): Promise<QrManageSessionStatus | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await TvSystemSettings.setQrManageBackgroundMode({ enabled });
+  } catch {
+    return null;
+  }
+}
+
+export async function getAndroidQrManageSessionStatus(): Promise<QrManageSessionStatus | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await TvSystemSettings.getQrManageSessionStatus();
+  } catch {
+    return null;
+  }
+}
+
 export async function addAndroidQrManageLibraryListener(
   onApply: (payload: QrManageApplyPayload) => void
 ): Promise<() => void> {
@@ -1139,6 +1188,38 @@ export async function addAndroidQrManageLibraryListener(
   }
   try {
     const handle = await TvSystemSettings.addListener('qrLibraryManageApplied', onApply);
+    return () => {
+      void handle.remove();
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export async function addAndroidQrManagePairedListener(
+  onPaired: (payload: QrManagePairedPayload) => void
+): Promise<() => void> {
+  if (!Capacitor.isNativePlatform()) {
+    return () => {};
+  }
+  try {
+    const handle = await TvSystemSettings.addListener('qrLibraryManagePaired', onPaired);
+    return () => {
+      void handle.remove();
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export async function addAndroidQrManageFinishedListener(
+  onFinished: (payload: QrManageFinishedPayload) => void
+): Promise<() => void> {
+  if (!Capacitor.isNativePlatform()) {
+    return () => {};
+  }
+  try {
+    const handle = await TvSystemSettings.addListener('qrLibraryManageFinished', onFinished);
     return () => {
       void handle.remove();
     };
