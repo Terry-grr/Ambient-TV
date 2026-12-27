@@ -560,6 +560,9 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 return;
             }
             if (Intent.ACTION_DREAMING_STARTED.equals(action)) {
+                if (AmbientDreamService.isRunning()) {
+                    return;
+                }
                 if (!isInterceptEnabled(HomeButtonAccessibilityService.this)
                     || !isPreventStockAmbientEnabled(HomeButtonAccessibilityService.this)) {
                     return;
@@ -822,9 +825,31 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    public static void wakeScreenForDreamExit(Context ctx) {
+        if (ctx == null || !isDeviceInteractive(ctx)) {
+            return;
+        }
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) {
+                return;
+            }
+            int flags = PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP;
+            PowerManager.WakeLock wl = pm.newWakeLock(flags, "ambienttv:dream_exit");
+            wl.setReferenceCounted(false);
+            wl.acquire(1200L);
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Best-effort dream exit wake lock failed", ex);
+        }
+    }
+
     public static boolean startAmbientModeFromDream(Context ctx) {
         if (ctx == null) return false;
         try {
+            if (!AmbientDreamService.isRunning()) {
+                wakeScreenForDreamExit(ctx);
+            }
             Intent intent = new Intent(ctx, MainActivity.class);
             intent.setAction(Intent.ACTION_MAIN);
             intent.addCategory(Intent.CATEGORY_HOME);
@@ -833,7 +858,6 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                     | Intent.FLAG_ACTIVITY_SINGLE_TOP
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_NO_ANIMATION
             );
             intent.putExtra(MainActivity.EXTRA_ENTER_AMBIENT_MODE, true);
             ctx.startActivity(intent);

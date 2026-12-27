@@ -364,12 +364,17 @@ export default function App() {
       forcedBackground = false;
       syncVisibility();
     };
+    const onEnterAmbientVisible = () => {
+      forcedBackground = false;
+      applyVisibleState(true);
+    };
     syncVisibility();
     document.addEventListener('visibilitychange', syncVisibility);
     window.addEventListener('pagehide', onBackground);
     window.addEventListener('pageshow', onForeground);
     window.addEventListener('tv-app-background', onBackground);
     window.addEventListener('tv-app-foreground', onForeground);
+    window.addEventListener('tv-enter-ambient', onEnterAmbientVisible);
     return () => {
       document.documentElement.classList.remove('tv-backgrounded');
       document.removeEventListener('visibilitychange', syncVisibility);
@@ -377,6 +382,7 @@ export default function App() {
       window.removeEventListener('pageshow', onForeground);
       window.removeEventListener('tv-app-background', onBackground);
       window.removeEventListener('tv-app-foreground', onForeground);
+      window.removeEventListener('tv-enter-ambient', onEnterAmbientVisible);
     };
   }, []);
 
@@ -3896,6 +3902,8 @@ export default function App() {
     };
 
     const onEnterAmbient = () => {
+      document.documentElement.classList.remove('tv-launching', 'tv-backgrounded');
+      setWebviewVisible(true);
       setModal(null);
       enterAmbientModeRef.current();
     };

@@ -61,6 +61,9 @@ public class MainActivity extends BridgeActivity {
     private static final String WEBVIEW_CONSOLE_TAG = "AmbientTVWebView";
     private static final String PREFS_NAME = "ambient_tv_prefs";
     private static final String KEY_PREVENT_STOCK_AMBIENT = "prevent_stock_ambient_mode";
+    private static final String KEY_PENDING_ENTER_AMBIENT_UNTIL_MS = "pending_enter_ambient_until_ms";
+    private static final long PENDING_ENTER_AMBIENT_TTL_MS = 30000L;
+    private static final long DREAM_DISMISS_AFTER_JS_DELAY_MS = 180L;
     public static final String EXTRA_ENTER_AMBIENT_MODE = "ambient_enter_ambient_mode";
     private static final int LAUNCHER_BG_COLOR = 0xFF050608;
     private static final long OK_LONG_PRESS_MS = 420L;
@@ -228,6 +231,7 @@ public class MainActivity extends BridgeActivity {
             true
         );
         dismissNativeSplash(true);
+        AmbientDreamService.dismissActiveDream(true);
         showNativeHomeFallback(
             "Launcher took too long to resume",
             "Safe Home kept your TV responsive. Select Reload to restart the launcher."
@@ -640,14 +644,71 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void markPendingEnterAmbient() {
+        pendingEnterAmbientMode = true;
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            prefs.edit()
+                .putLong(KEY_PENDING_ENTER_AMBIENT_UNTIL_MS, System.currentTimeMillis() + PENDING_ENTER_AMBIENT_TTL_MS)
+                .apply();
+        } catch (Throwable ignored) {
+            // In-memory flag remains set
+        }
+    }
+
+    private boolean hasPendingEnterAmbient() {
+        if (pendingEnterAmbientMode) {
+            return true;
+        }
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            long untilMs = prefs.getLong(KEY_PENDING_ENTER_AMBIENT_UNTIL_MS, 0L);
+            if (untilMs > System.currentTimeMillis()) {
+                pendingEnterAmbientMode = true;
+                return true;
+            }
+            if (untilMs > 0L) {
+                prefs.edit().remove(KEY_PENDING_ENTER_AMBIENT_UNTIL_MS).apply();
+            }
+        } catch (Throwable ignored) {
+            // Ignore prefs error
+        }
+        return false;
+    }
+
+    private void clearPendingEnterAmbient() {
+        pendingEnterAmbientMode = false;
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            prefs.edit().remove(KEY_PENDING_ENTER_AMBIENT_UNTIL_MS).apply();
+        } catch (Throwable ignored) {
+            // Ignore prefs error
+        }
+    }
+
+    private void scheduleDismissDreamAfterPaint() {
+        if (!AmbientDreamService.isRunning()) {
+            return;
+        }
+        bootHandler.postDelayed(() -> AmbientDreamService.dismissActiveDream(true), DREAM_DISMISS_AFTER_JS_DELAY_MS);
+    }
+
     private void requestWakeFromDreamIfNeeded() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(true);
                 setTurnScreenOn(true);
             } else if (getWindow() != null) {
                 @SuppressWarnings("deprecation")
-                int flag = WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
-                getWindow().addFlags(flag);
+                int flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
+                getWindow().addFlags(flags);
+            }
+            if (getWindow() != null) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+            if (!AmbientDreamService.isRunning()) {
+                HomeButtonAccessibilityService.wakeScreenForDreamExit(this);
             }
         } catch (Throwable ignored) {
             // Best-effort dream dismissal across Android TV builds
@@ -657,30 +718,42 @@ public class MainActivity extends BridgeActivity {
     private void consumeEnterAmbientExtra(Intent intent) {
         if (intent != null && intent.getBooleanExtra(EXTRA_ENTER_AMBIENT_MODE, false)) {
             intent.removeExtra(EXTRA_ENTER_AMBIENT_MODE);
-            pendingEnterAmbientMode = true;
+            markPendingEnterAmbient();
             requestWakeFromDreamIfNeeded();
         }
     }
 
     private void flushPendingEnterAmbientModeToJs() {
-        if (!pendingEnterAmbientMode || !reactReady || rendererEvictedInBackground || nativeFallbackView != null) {
+        if (!hasPendingEnterAmbient() || !reactReady || rendererEvictedInBackground || nativeFallbackView != null) {
             return;
         }
         final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
         if (wv == null) {
             return;
         }
-        pendingEnterAmbientMode = false;
+        if (isNativeUiMounted() && splashOverlay != null) {
+            revealWebViewAndDismissSplash(false, true);
+        }
+        clearPendingEnterAmbient();
+        AmbientDiagnosticsLog.logNative(
+            this,
+            "info",
+            "native",
+            "dream_handoff_js",
+            "dreamRunning=" + AmbientDreamService.isRunning(),
+            false
+        );
         wv.post(() -> {
             try {
                 wv.evaluateJavascript(
-                    "window.dispatchEvent(new CustomEvent('tv-enter-ambient'));",
+                    "window.dispatchEvent(new CustomEvent('tv-app-foreground'));window.dispatchEvent(new CustomEvent('tv-enter-ambient'));",
                     null
                 );
             } catch (Throwable ignored) {
                 // Best-effort Ambient Mode handoff
             }
         });
+        scheduleDismissDreamAfterPaint();
     }
 
     private void showBootTimeoutSafeHome() {
@@ -700,6 +773,7 @@ public class MainActivity extends BridgeActivity {
             true
         );
         dismissNativeSplash(true);
+        AmbientDreamService.dismissActiveDream(true);
         showNativeHomeFallback("WebView failed to load", detail);
     }
 
@@ -1489,6 +1563,9 @@ public class MainActivity extends BridgeActivity {
             buildSplashAndWebViewHost();
         }
         consumeEnterAmbientExtra(getIntent());
+        if (hasPendingEnterAmbient()) {
+            requestWakeFromDreamIfNeeded();
+        }
         applyImmersiveFullscreenMode();
         applyKeepScreenOnPreference();
         registerSmartCleanupScreenOffReceiver();
@@ -1806,6 +1883,9 @@ public class MainActivity extends BridgeActivity {
         }
         applyKeepScreenOnPreference();
         flushPendingEnterAmbientModeToJs();
+        if (AmbientDreamService.isRunning() && isNativeUiMounted() && !hasPendingEnterAmbient()) {
+            scheduleDismissDreamAfterPaint();
+        }
         scheduleActiveUiHeartbeatIfNeeded();
     }
 
@@ -1841,9 +1921,10 @@ public class MainActivity extends BridgeActivity {
         disarmForegroundFreezeWatchdog("onStop");
         dispatchLifecycleEventToJs("tv-app-background");
         pauseWebViewIfActive();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && !hasPendingEnterAmbient()) {
             try {
                 setTurnScreenOn(false);
+                setShowWhenLocked(false);
             } catch (Throwable ignored) {
                 // Ignore
             }
@@ -1902,6 +1983,10 @@ public class MainActivity extends BridgeActivity {
             if (isNativeUiMounted() && !rendererEvictedInBackground && !recreatePostedAfterEviction && splashOverlay != null) {
                 revealWebViewAndDismissSplash(false, true);
             }
+            if (!rendererEvictedInBackground && !activityStopped) {
+                dispatchLifecycleEventToJs("tv-app-foreground");
+                flushPendingEnterAmbientModeToJs();
+            }
             applyImmersiveFullscreenMode();
             applyKeepScreenOnPreference();
             ensureWebViewFocus();
@@ -1954,6 +2039,7 @@ public class MainActivity extends BridgeActivity {
                 rootHost.post(this::ensureWebViewFocus);
             }
             if (enterAmbient) {
+                dispatchLifecycleEventToJs("tv-app-foreground");
                 flushPendingEnterAmbientModeToJs();
             } else {
                 boolean isHomeIntent = intent == null
