@@ -21,6 +21,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -42,11 +43,14 @@ public final class AmbientDiagnosticsLog {
 
     public static final int MAX_ENTRIES = 500;
     public static final int MAX_BYTES = 262144; // 256 KB
+    public static final int MAX_LOG_FILES = 5;
     public static final long FREEZE_WINDOW_MS = 120000L; // 2 minutes
     public static final int MAX_AUTO_RESTARTS_IN_WINDOW = 2; // 3rd freeze in 2m -> Safe Home
 
     private static final String LOG_DIR_NAME = "logs";
-    private static final String LOG_FILE_NAME = "ambient-tv-events.log";
+    private static final String LOG_FILE_PREFIX = "ambient-tv-events-";
+    private static final String LOG_FILE_EXT = ".log";
+    private static final String LEGACY_LOG_FILE_NAME = "ambient-tv-events.log";
     private static final String MIRROR_SUBDIR = "AmbientTV";
     private static final String MIRROR_RELATIVE_PATH = Environment.DIRECTORY_DOWNLOADS + "/" + MIRROR_SUBDIR;
 
@@ -56,6 +60,8 @@ public final class AmbientDiagnosticsLog {
         t.setDaemon(true);
         return t;
     });
+    private static volatile String activeSessionFileName = null;
+    private static volatile String cachedMirrorFileName = null;
     private static volatile Uri cachedMirrorUri = null;
 
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s\"'<>]+", Pattern.CASE_INSENSITIVE);
@@ -212,6 +218,34 @@ public final class AmbientDiagnosticsLog {
         return sdf.format(new Date(epochMs));
     }
 
+    private static String formatSessionStampLocal(long epochMs) {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US);
+        return sdf.format(new Date(epochMs));
+    }
+
+    private static boolean isDiagnosticLogFileName(String name) {
+        if (name == null) return false;
+        if (LEGACY_LOG_FILE_NAME.equals(name)) return true;
+        return name.startsWith(LOG_FILE_PREFIX) && name.endsWith(LOG_FILE_EXT);
+    }
+
+    private static String getOrCreateSessionFileNameLocked(File dir) {
+        if (activeSessionFileName != null) {
+            return activeSessionFileName;
+        }
+        String baseStamp = formatSessionStampLocal(System.currentTimeMillis());
+        String candidate = LOG_FILE_PREFIX + baseStamp + LOG_FILE_EXT;
+        if (dir != null) {
+            int suffix = 2;
+            while (new File(dir, candidate).exists() && suffix < 50) {
+                candidate = LOG_FILE_PREFIX + baseStamp + "-" + suffix + LOG_FILE_EXT;
+                suffix++;
+            }
+        }
+        activeSessionFileName = candidate;
+        return candidate;
+    }
+
     public static String formatLine(String isoTs, String level, String source, String event, String detail) {
         String ts = (isoTs != null && !isoTs.trim().isEmpty())
             ? sanitizeIdentifier(isoTs.trim(), formatIsoUtc(System.currentTimeMillis()), 32)
@@ -230,7 +264,7 @@ public final class AmbientDiagnosticsLog {
             : (ts + " | " + lvl + " | " + src + " | " + evt + " | " + det);
     }
 
-    public static File getPrimaryLogFile(Context ctx) {
+    private static File getLogDirectory(Context ctx) {
         Context appCtx = ctx.getApplicationContext();
         File base = null;
         try {
@@ -245,23 +279,71 @@ public final class AmbientDiagnosticsLog {
             //noinspection ResultOfMethodCallIgnored
             base.mkdirs();
         }
-        return new File(base, LOG_FILE_NAME);
+        return base;
+    }
+
+    private static List<File> listPrimaryLogFilesNewestFirstLocked(File dir) {
+        List<File> out = new ArrayList<>();
+        if (dir == null || !dir.exists()) return out;
+        File[] files = dir.listFiles();
+        if (files == null || files.length == 0) return out;
+        for (File f : files) {
+            if (f != null && f.isFile() && isDiagnosticLogFileName(f.getName())) {
+                out.add(f);
+            }
+        }
+        Collections.sort(out, (a, b) -> {
+            int cmpTime = Long.compare(b.lastModified(), a.lastModified());
+            if (cmpTime != 0) return cmpTime;
+            return b.getName().compareTo(a.getName());
+        });
+        return out;
+    }
+
+    private static void pruneOldPrimaryLogsLocked(File dir) {
+        List<File> files = listPrimaryLogFilesNewestFirstLocked(dir);
+        for (int i = MAX_LOG_FILES; i < files.size(); i++) {
+            File old = files.get(i);
+            try {
+                //noinspection ResultOfMethodCallIgnored
+                old.delete();
+            } catch (Throwable ignored) {
+                // Best-effort cleanup
+            }
+        }
+    }
+
+    public static File getPrimaryLogFile(Context ctx) {
+        File dir = getLogDirectory(ctx);
+        synchronized (FILE_LOCK) {
+            return new File(dir, getOrCreateSessionFileNameLocked(dir));
+        }
     }
 
     private static boolean usesDownloadsMirror() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
     }
 
+    public static String getMirrorDisplayPath(Context ctx) {
+        String name;
+        synchronized (FILE_LOCK) {
+            File dir = ctx != null ? getLogDirectory(ctx) : null;
+            name = getOrCreateSessionFileNameLocked(dir);
+        }
+        return "Download/" + MIRROR_SUBDIR + "/" + name;
+    }
+
     public static String getMirrorDisplayPath() {
-        return "Download/" + MIRROR_SUBDIR + "/" + LOG_FILE_NAME;
+        String name = activeSessionFileName != null ? activeSessionFileName : (LOG_FILE_PREFIX + "YYYY-MM-DD_HH-mm-ss" + LOG_FILE_EXT);
+        return "Download/" + MIRROR_SUBDIR + "/" + name;
     }
 
     public static String getDisplaySavePath(Context ctx) {
         String primaryPath = getPrimaryLogFile(ctx).getAbsolutePath();
         if (usesDownloadsMirror()) {
-            return getMirrorDisplayPath() + " (app folder: " + primaryPath + ")";
+            return getMirrorDisplayPath(ctx) + " (keeps last " + MAX_LOG_FILES + ")";
         }
-        return primaryPath;
+        return primaryPath + " (keeps last " + MAX_LOG_FILES + ")";
     }
 
     public static void logNative(Context ctx, String level, String source, String event, String detail, boolean syncFlush) {
@@ -274,9 +356,12 @@ public final class AmbientDiagnosticsLog {
 
     public static void appendFormattedLines(Context ctx, List<String> newLines, boolean syncMirrorWait) {
         if (ctx == null || newLines == null || newLines.isEmpty() || !isEnabled(ctx)) return;
+        final String sessionFileName;
         final String fullSnapshotText;
         synchronized (FILE_LOCK) {
-            File primary = getPrimaryLogFile(ctx);
+            File dir = getLogDirectory(ctx);
+            sessionFileName = getOrCreateSessionFileNameLocked(dir);
+            File primary = new File(dir, sessionFileName);
             List<String> lines = readLinesLocked(primary);
             for (String raw : newLines) {
                 if (raw == null) continue;
@@ -287,14 +372,15 @@ public final class AmbientDiagnosticsLog {
             }
             trimRollingLinesLocked(lines);
             fullSnapshotText = joinLines(lines);
-            writePrimaryLocked(primary, fullSnapshotText);
+            writePrimaryLocked(primary, fullSnapshotText, sessionFileName);
+            pruneOldPrimaryLogsLocked(dir);
         }
 
         if (usesDownloadsMirror()) {
-            Future<?> fut = MIRROR_EXECUTOR.submit(() -> writeDownloadsMirror(ctx.getApplicationContext(), fullSnapshotText));
+            Future<?> fut = MIRROR_EXECUTOR.submit(() -> writeDownloadsMirror(ctx.getApplicationContext(), sessionFileName, fullSnapshotText));
             if (syncMirrorWait) {
                 try {
-                    fut.get(250L, TimeUnit.MILLISECONDS);
+                    fut.get(300L, TimeUnit.MILLISECONDS);
                 } catch (Throwable ignored) {
                     // Primary external-files log is already flushed synchronously
                 }
@@ -305,16 +391,24 @@ public final class AmbientDiagnosticsLog {
     public static void clearLog(Context ctx) {
         if (ctx == null) return;
         synchronized (FILE_LOCK) {
-            File primary = getPrimaryLogFile(ctx);
-            if (primary.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                primary.delete();
+            File dir = getLogDirectory(ctx);
+            List<File> files = listPrimaryLogFilesNewestFirstLocked(dir);
+            for (File f : files) {
+                try {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                } catch (Throwable ignored) {
+                    // Best-effort deletion
+                }
             }
+            activeSessionFileName = null;
+            cachedMirrorFileName = null;
+            cachedMirrorUri = null;
         }
         if (usesDownloadsMirror()) {
-            Future<?> fut = MIRROR_EXECUTOR.submit(() -> deleteDownloadsMirror(ctx.getApplicationContext()));
+            Future<?> fut = MIRROR_EXECUTOR.submit(() -> deleteAllDownloadsMirrors(ctx.getApplicationContext()));
             try {
-                fut.get(300L, TimeUnit.MILLISECONDS);
+                fut.get(400L, TimeUnit.MILLISECONDS);
             } catch (Throwable ignored) {
                 // Best-effort synchronous mirror clear
             }
@@ -325,11 +419,20 @@ public final class AmbientDiagnosticsLog {
         JSONObject obj = new JSONObject();
         int entryCount = 0;
         long sizeBytes = 0L;
-        File primary = getPrimaryLogFile(ctx);
+        int logFileCount = 0;
+        File activeFile;
         synchronized (FILE_LOCK) {
-            if (primary.exists()) {
-                sizeBytes = primary.length();
-                entryCount = readLinesLocked(primary).size();
+            File dir = getLogDirectory(ctx);
+            List<File> retained = listPrimaryLogFilesNewestFirstLocked(dir);
+            logFileCount = Math.min(MAX_LOG_FILES, retained.size());
+            activeFile = new File(dir, getOrCreateSessionFileNameLocked(dir));
+            if (activeFile.exists()) {
+                sizeBytes = activeFile.length();
+                entryCount = readLinesLocked(activeFile).size();
+            } else if (!retained.isEmpty()) {
+                File latest = retained.get(0);
+                sizeBytes = latest.length();
+                entryCount = readLinesLocked(latest).size();
             }
         }
         try {
@@ -338,8 +441,10 @@ public final class AmbientDiagnosticsLog {
             obj.put("maxEntries", MAX_ENTRIES);
             obj.put("sizeBytes", sizeBytes);
             obj.put("maxBytes", MAX_BYTES);
-            obj.put("primaryPath", primary.getAbsolutePath());
-            obj.put("mirrorPath", usesDownloadsMirror() ? getMirrorDisplayPath() : "");
+            obj.put("maxLogFiles", MAX_LOG_FILES);
+            obj.put("logFileCount", logFileCount);
+            obj.put("primaryPath", activeFile.getAbsolutePath());
+            obj.put("mirrorPath", usesDownloadsMirror() ? getMirrorDisplayPath(ctx) : "");
             obj.put("isMirroredToDownloads", usesDownloadsMirror());
             obj.put("savePath", getDisplaySavePath(ctx));
         } catch (Throwable ignored) {
@@ -350,31 +455,48 @@ public final class AmbientDiagnosticsLog {
 
     public static JSONObject readEventsJson(Context ctx, int limit) {
         int safeLimit = Math.max(1, Math.min(MAX_ENTRIES, limit));
-        List<String> lines;
+        List<String> combinedNewestFirst = new ArrayList<>();
         long sizeBytes = 0L;
-        File primary = getPrimaryLogFile(ctx);
+        int totalEntriesAcrossActive = 0;
+        int logFileCount = 0;
+        File activeFile;
         synchronized (FILE_LOCK) {
-            if (primary.exists()) {
-                sizeBytes = primary.length();
+            File dir = getLogDirectory(ctx);
+            List<File> retained = listPrimaryLogFilesNewestFirstLocked(dir);
+            logFileCount = Math.min(MAX_LOG_FILES, retained.size());
+            activeFile = new File(dir, getOrCreateSessionFileNameLocked(dir));
+            if (activeFile.exists()) {
+                sizeBytes = activeFile.length();
+                totalEntriesAcrossActive = readLinesLocked(activeFile).size();
+            } else if (!retained.isEmpty()) {
+                sizeBytes = retained.get(0).length();
+                totalEntriesAcrossActive = readLinesLocked(retained.get(0)).size();
             }
-            lines = readLinesLocked(primary);
+            // Read newest-first across retained files (up to MAX_LOG_FILES) so recent crash/relaunch events stay visible
+            for (int fIdx = 0; fIdx < Math.min(MAX_LOG_FILES, retained.size()) && combinedNewestFirst.size() < safeLimit; fIdx++) {
+                List<String> lines = readLinesLocked(retained.get(fIdx));
+                for (int i = lines.size() - 1; i >= 0 && combinedNewestFirst.size() < safeLimit; i--) {
+                    combinedNewestFirst.add(lines.get(i));
+                }
+            }
         }
 
         JSONArray eventsArr = new JSONArray();
-        int start = Math.max(0, lines.size() - safeLimit);
-        for (int i = lines.size() - 1; i >= start; i--) {
-            eventsArr.put(parseLineToJson(lines.get(i)));
+        for (String line : combinedNewestFirst) {
+            eventsArr.put(parseLineToJson(line));
         }
 
         JSONObject status = new JSONObject();
         try {
             status.put("enabled", isEnabled(ctx));
-            status.put("entryCount", lines.size());
+            status.put("entryCount", totalEntriesAcrossActive);
             status.put("maxEntries", MAX_ENTRIES);
             status.put("sizeBytes", sizeBytes);
             status.put("maxBytes", MAX_BYTES);
-            status.put("primaryPath", primary.getAbsolutePath());
-            status.put("mirrorPath", usesDownloadsMirror() ? getMirrorDisplayPath() : "");
+            status.put("maxLogFiles", MAX_LOG_FILES);
+            status.put("logFileCount", logFileCount);
+            status.put("primaryPath", activeFile.getAbsolutePath());
+            status.put("mirrorPath", usesDownloadsMirror() ? getMirrorDisplayPath(ctx) : "");
             status.put("isMirroredToDownloads", usesDownloadsMirror());
             status.put("savePath", getDisplaySavePath(ctx));
         } catch (Throwable ignored) {
@@ -467,13 +589,13 @@ public final class AmbientDiagnosticsLog {
         return sb.toString();
     }
 
-    private static void writePrimaryLocked(File primary, String content) {
+    private static void writePrimaryLocked(File primary, String content, String fileName) {
         File parent = primary.getParentFile();
         if (parent != null && !parent.exists()) {
             //noinspection ResultOfMethodCallIgnored
             parent.mkdirs();
         }
-        File tmp = new File(parent, LOG_FILE_NAME + ".tmp");
+        File tmp = new File(parent, fileName + ".tmp");
         try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
             fos.write(content.getBytes(StandardCharsets.UTF_8));
             fos.getFD().sync();
@@ -497,15 +619,15 @@ public final class AmbientDiagnosticsLog {
         }
     }
 
-    private static Uri findExistingDownloadsMirrorUri(ContentResolver resolver) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
-        if (cachedMirrorUri != null) {
+    private static Uri findExistingDownloadsMirrorUri(ContentResolver resolver, String fileName) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || fileName == null) return null;
+        if (cachedMirrorUri != null && fileName.equals(cachedMirrorFileName)) {
             return cachedMirrorUri;
         }
         String[] projection = new String[] { MediaStore.MediaColumns._ID };
         String selection = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " +
             MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?";
-        String[] args = new String[] { LOG_FILE_NAME, MIRROR_RELATIVE_PATH + "%" };
+        String[] args = new String[] { fileName, MIRROR_RELATIVE_PATH + "%" };
         try (Cursor cursor = resolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             projection,
@@ -515,6 +637,7 @@ public final class AmbientDiagnosticsLog {
         )) {
             if (cursor != null && cursor.moveToFirst()) {
                 long id = cursor.getLong(0);
+                cachedMirrorFileName = fileName;
                 cachedMirrorUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
                 return cachedMirrorUri;
             }
@@ -524,35 +647,88 @@ public final class AmbientDiagnosticsLog {
         return null;
     }
 
-    private static void writeDownloadsMirror(Context ctx, String content) {
+    private static void pruneOldDownloadsMirrors(ContentResolver resolver) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        String[] projection = new String[] {
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        };
+        String selection = MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? AND " +
+            MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?";
+        String[] args = new String[] { "ambient-tv-events%.log", MIRROR_RELATIVE_PATH + "%" };
+        String sortOrder = MediaStore.MediaColumns.DATE_MODIFIED + " DESC, " + MediaStore.MediaColumns.DISPLAY_NAME + " DESC";
+        List<Uri> staleUris = new ArrayList<>();
+        try (Cursor cursor = resolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            args,
+            sortOrder
+        )) {
+            if (cursor != null) {
+                int kept = 0;
+                while (cursor.moveToNext()) {
+                    long id = cursor.getLong(0);
+                    String name = cursor.getString(1);
+                    if (!isDiagnosticLogFileName(name)) {
+                        continue;
+                    }
+                    kept++;
+                    if (kept > MAX_LOG_FILES) {
+                        staleUris.add(ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id));
+                    }
+                }
+            }
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "Failed querying Downloads mirrors for pruning", ex);
+            return;
+        }
+        for (Uri stale : staleUris) {
+            try {
+                if (stale.equals(cachedMirrorUri)) {
+                    cachedMirrorUri = null;
+                    cachedMirrorFileName = null;
+                }
+                resolver.delete(stale, null, null);
+            } catch (Throwable ignored) {
+                // Best-effort cleanup
+            }
+        }
+    }
+
+    private static void writeDownloadsMirror(Context ctx, String fileName, String content) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || fileName == null) return;
         ContentResolver resolver = ctx.getContentResolver();
         if (resolver == null) return;
         byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
 
-        Uri target = findExistingDownloadsMirrorUri(resolver);
+        Uri target = findExistingDownloadsMirrorUri(resolver, fileName);
         if (target != null) {
             try (OutputStream os = resolver.openOutputStream(target, "wt")) {
                 if (os != null) {
                     os.write(bytes);
                     os.flush();
+                    pruneOldDownloadsMirrors(resolver);
                     return;
                 }
             } catch (Throwable ex) {
                 // Target may have been deleted externally via TV file explorer; clear cache & recreate
                 cachedMirrorUri = null;
+                cachedMirrorFileName = null;
             }
         }
 
         try {
             ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, LOG_FILE_NAME);
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
             values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
             values.put(MediaStore.MediaColumns.RELATIVE_PATH, MIRROR_RELATIVE_PATH);
             values.put(MediaStore.MediaColumns.IS_PENDING, 1);
 
             Uri created = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
             if (created == null) return;
+            cachedMirrorFileName = fileName;
             cachedMirrorUri = created;
             try (OutputStream os = resolver.openOutputStream(created, "w")) {
                 if (os != null) {
@@ -563,28 +739,22 @@ public final class AmbientDiagnosticsLog {
             ContentValues done = new ContentValues();
             done.put(MediaStore.MediaColumns.IS_PENDING, 0);
             resolver.update(created, done, null, null);
+            pruneOldDownloadsMirrors(resolver);
         } catch (Throwable ex) {
             Log.w(LOG_TAG, "Failed mirroring diagnostic log to Downloads", ex);
         }
     }
 
-    private static void deleteDownloadsMirror(Context ctx) {
+    private static void deleteAllDownloadsMirrors(Context ctx) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
         ContentResolver resolver = ctx.getContentResolver();
         if (resolver == null) return;
-        Uri existing = findExistingDownloadsMirrorUri(resolver);
         cachedMirrorUri = null;
-        if (existing != null) {
-            try {
-                resolver.delete(existing, null, null);
-            } catch (Throwable ignored) {
-                // Best-effort deletion
-            }
-        }
+        cachedMirrorFileName = null;
         try {
-            String selection = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " +
+            String selection = MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? AND " +
                 MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?";
-            String[] args = new String[] { LOG_FILE_NAME, MIRROR_RELATIVE_PATH + "%" };
+            String[] args = new String[] { "ambient-tv-events%.log", MIRROR_RELATIVE_PATH + "%" };
             resolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, selection, args);
         } catch (Throwable ignored) {
             // Best-effort cleanup

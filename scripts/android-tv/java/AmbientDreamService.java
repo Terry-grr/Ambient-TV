@@ -1,6 +1,7 @@
 package com.ambient.tvlauncher;
 
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.service.dreams.DreamService;
@@ -16,7 +17,8 @@ import java.util.Date;
 
 public class AmbientDreamService extends DreamService {
     private static final String LOG_TAG = "AmbientDream";
-    private static final long HANDOFF_FAILSAFE_MS = 4000L;
+    // Constrained Android 11 TVs routinely take 5–8s to cold boot after background WebView eviction.
+    private static final long HANDOFF_FAILSAFE_MS = 9000L;
     private static final long FAILED_LAUNCH_WAKE_MS = 120L;
     private static final long CLOCK_REFRESH_MS = 15000L;
 
@@ -36,7 +38,7 @@ public class AmbientDreamService extends DreamService {
             "native",
             "dream_handoff_timeout",
             "failsafeMs=" + HANDOFF_FAILSAFE_MS,
-            false
+            true
         );
         finishOrWake(true);
     };
@@ -93,7 +95,11 @@ public class AmbientDreamService extends DreamService {
 
     private View buildHandoffView() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF050608);
+        GradientDrawable bg = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] { 0xFF0F172A, 0xFF1E293B, 0xFF0B1120 }
+        );
+        root.setBackground(bg);
 
         LinearLayout center = new LinearLayout(this);
         center.setOrientation(LinearLayout.VERTICAL);
@@ -110,8 +116,8 @@ public class AmbientDreamService extends DreamService {
         }
 
         TextView time = new TextView(this);
-        time.setTextColor(0xEBF8FAFC);
-        time.setTextSize(TypedValue.COMPLEX_UNIT_SP, 42);
+        time.setTextColor(0xF5F8FAFC);
+        time.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44);
         time.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
         time.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(
@@ -125,7 +131,7 @@ public class AmbientDreamService extends DreamService {
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Starting Ambient TV Mode...");
-        subtitle.setTextColor(0x99F8FAFC);
+        subtitle.setTextColor(0xCCF8FAFC);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         subtitle.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(
@@ -173,11 +179,21 @@ public class AmbientDreamService extends DreamService {
     @Override
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
+        activeDream = this;
+        dreaming = true;
         handoffDismissed = false;
         setInteractive(false);
         setFullscreen(true);
         setScreenBright(true);
         setContentView(buildHandoffView());
+        AmbientDiagnosticsLog.logNative(
+            this,
+            "info",
+            "native",
+            "dream_service_attached",
+            "availMemMb=" + AmbientDiagnosticsLog.getAvailMemMb(this),
+            true
+        );
     }
 
     @Override
@@ -198,8 +214,8 @@ public class AmbientDreamService extends DreamService {
             launched ? "info" : "warn",
             "native",
             "dream_service_divert",
-            "launched=" + launched,
-            false
+            "launched=" + launched + " viaA11y=" + HomeButtonAccessibilityService.isAccessibilityServiceActive(this),
+            true
         );
 
         handler.removeCallbacks(failsafeWakeRunnable);
@@ -212,6 +228,14 @@ public class AmbientDreamService extends DreamService {
 
     @Override
     public void onDreamingStopped() {
+        AmbientDiagnosticsLog.logNative(
+            this,
+            "info",
+            "native",
+            "dream_service_stopped",
+            "dismissed=" + handoffDismissed,
+            true
+        );
         dreaming = false;
         if (activeDream == this) {
             activeDream = null;

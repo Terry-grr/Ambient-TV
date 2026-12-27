@@ -2623,7 +2623,7 @@ export const FullSettingsModal = forwardRef<
                   <div className="mt-0.5 break-all font-mono text-[11px] text-white/80 select-all">
                     {diagStatus?.savePath ||
                       (isNativeAndroid
-                        ? 'Download/AmbientTV/ambient-tv-events.log'
+                        ? 'Download/AmbientTV/ambient-tv-events-YYYY-MM-DD_HH-mm-ss.log (keeps last 5)'
                         : 'Browser localStorage (web preview)')}
                   </div>
                 </div>

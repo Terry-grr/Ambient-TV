@@ -210,6 +210,96 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     };
 
     private final List<Runnable> activeWakeStageRunnables = new java.util.ArrayList<>();
+    private Runnable pendingDreamBackRunnable = null;
+    private Runnable pendingDreamHomeRunnable = null;
+    private Runnable pendingDreamRelaunchRunnable = null;
+    private static volatile long lastStockDreamExitAtUptimeMs = 0L;
+
+    private void cancelStockDreamExitSequence() {
+        if (pendingDreamBackRunnable != null) {
+            wakeHandler.removeCallbacks(pendingDreamBackRunnable);
+            pendingDreamBackRunnable = null;
+        }
+        if (pendingDreamHomeRunnable != null) {
+            wakeHandler.removeCallbacks(pendingDreamHomeRunnable);
+            pendingDreamHomeRunnable = null;
+        }
+        if (pendingDreamRelaunchRunnable != null) {
+            wakeHandler.removeCallbacks(pendingDreamRelaunchRunnable);
+            pendingDreamRelaunchRunnable = null;
+        }
+    }
+
+    public static void requestExitStockDream(Context ctx) {
+        final HomeButtonAccessibilityService instance = activeInstance;
+        if (instance == null || AmbientDreamService.isRunning() || !isDeviceInteractive(ctx)) {
+            return;
+        }
+        long nowUptime = SystemClock.uptimeMillis();
+        if (lastStockDreamExitAtUptimeMs > 0L && (nowUptime - lastStockDreamExitAtUptimeMs) < 8000L) {
+            return;
+        }
+        lastStockDreamExitAtUptimeMs = nowUptime;
+        instance.wakeHandler.post(() -> {
+            instance.cancelStockDreamExitSequence();
+            if (AmbientDreamService.isRunning() || !instance.isScreenInteractive() || mainActivityWindowFocused) {
+                return;
+            }
+            instance.pendingDreamBackRunnable = () -> {
+                instance.pendingDreamBackRunnable = null;
+                if (AmbientDreamService.isRunning() || !instance.isScreenInteractive() || mainActivityWindowFocused) {
+                    return;
+                }
+                MainActivity.suppressBackForDreamExit(1100L);
+                boolean backOk = false;
+                try {
+                    backOk = instance.performGlobalAction(GLOBAL_ACTION_BACK);
+                } catch (Throwable ex) {
+                    Log.w(LOG_TAG, "GLOBAL_ACTION_BACK for stock dream exit failed", ex);
+                }
+                AmbientDiagnosticsLog.logNative(
+                    instance,
+                    backOk ? "info" : "warn",
+                    "native",
+                    "dream_awaken_step",
+                    "step=back ok=" + backOk + " focus=" + mainActivityWindowFocused,
+                    true
+                );
+            };
+            instance.pendingDreamHomeRunnable = () -> {
+                instance.pendingDreamHomeRunnable = null;
+                if (AmbientDreamService.isRunning() || !instance.isScreenInteractive() || mainActivityWindowFocused) {
+                    return;
+                }
+                boolean homeOk = false;
+                try {
+                    homeOk = instance.performGlobalAction(GLOBAL_ACTION_HOME);
+                } catch (Throwable ex) {
+                    Log.w(LOG_TAG, "GLOBAL_ACTION_HOME for stock dream exit failed", ex);
+                }
+                AmbientDiagnosticsLog.logNative(
+                    instance,
+                    homeOk ? "info" : "warn",
+                    "native",
+                    "dream_awaken_step",
+                    "step=home ok=" + homeOk + " focus=" + mainActivityWindowFocused,
+                    true
+                );
+                instance.pendingDreamRelaunchRunnable = () -> {
+                    instance.pendingDreamRelaunchRunnable = null;
+                    if (!instance.isScreenInteractive()) {
+                        return;
+                    }
+                    if (!mainActivityWindowFocused || !mainActivityInForeground) {
+                        startAmbientModeFromDream(instance);
+                    }
+                };
+                instance.wakeHandler.postDelayed(instance.pendingDreamRelaunchRunnable, 260L);
+            };
+            instance.wakeHandler.postDelayed(instance.pendingDreamBackRunnable, 180L);
+            instance.wakeHandler.postDelayed(instance.pendingDreamHomeRunnable, 1150L);
+        });
+    }
 
     private int dp(int value) {
         return Math.round(
@@ -556,18 +646,53 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 wakeUserOpenedOtherApp = false;
                 wakeConfirmedAmbientOnce = false;
                 setKeyFilterSuspended(false, "screen_off");
+                cancelStockDreamExitSequence();
                 stopWakeSequence(true, "screen_off");
                 return;
             }
             if (Intent.ACTION_DREAMING_STARTED.equals(action)) {
                 if (AmbientDreamService.isRunning()) {
+                    AmbientDiagnosticsLog.logNative(
+                        HomeButtonAccessibilityService.this,
+                        "info",
+                        "native",
+                        "dream_broadcast_skipped",
+                        "reason=dream_service_running",
+                        false
+                    );
                     return;
                 }
-                if (!isInterceptEnabled(HomeButtonAccessibilityService.this)
-                    || !isPreventStockAmbientEnabled(HomeButtonAccessibilityService.this)) {
+                if (!isInterceptEnabled(HomeButtonAccessibilityService.this)) {
+                    AmbientDiagnosticsLog.logNative(
+                        HomeButtonAccessibilityService.this,
+                        "info",
+                        "native",
+                        "dream_broadcast_skipped",
+                        "reason=intercept_off",
+                        false
+                    );
+                    return;
+                }
+                if (!isPreventStockAmbientEnabled(HomeButtonAccessibilityService.this)) {
+                    AmbientDiagnosticsLog.logNative(
+                        HomeButtonAccessibilityService.this,
+                        "info",
+                        "native",
+                        "dream_broadcast_skipped",
+                        "reason=prevent_stock_ambient_off",
+                        false
+                    );
                     return;
                 }
                 if (!isDeviceInteractive(HomeButtonAccessibilityService.this)) {
+                    AmbientDiagnosticsLog.logNative(
+                        HomeButtonAccessibilityService.this,
+                        "info",
+                        "native",
+                        "dream_broadcast_skipped",
+                        "reason=non_interactive",
+                        false
+                    );
                     return;
                 }
                 long nowUptime = SystemClock.uptimeMillis();
@@ -590,8 +715,10 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     launched ? "info" : "warn",
                     "native",
                     "dream_broadcast_divert",
-                    "launched=" + launched + " prevPkg=" + (lastForegroundPackage.isEmpty() ? "none" : lastForegroundPackage),
-                    false
+                    "launched=" + launched
+                        + " viaA11y=" + (activeInstance != null)
+                        + " prevPkg=" + (lastForegroundPackage.isEmpty() ? "none" : lastForegroundPackage),
+                    true
                 );
                 return;
             }
@@ -701,6 +828,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         final HomeButtonAccessibilityService instance = activeInstance;
         if (instance != null) {
             instance.wakeHandler.post(() -> {
+                instance.cancelStockDreamExitSequence();
                 if (!mainActivityInForeground || !mainActivityWindowFocused || !instance.isScreenInteractive()) {
                     return;
                 }
@@ -846,11 +974,12 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
 
     public static boolean startAmbientModeFromDream(Context ctx) {
         if (ctx == null) return false;
+        Context launchCtx = activeInstance != null ? activeInstance : ctx;
         try {
             if (!AmbientDreamService.isRunning()) {
-                wakeScreenForDreamExit(ctx);
+                wakeScreenForDreamExit(launchCtx);
             }
-            Intent intent = new Intent(ctx, MainActivity.class);
+            Intent intent = new Intent(launchCtx, MainActivity.class);
             intent.setAction(Intent.ACTION_MAIN);
             intent.addCategory(Intent.CATEGORY_HOME);
             intent.addFlags(
@@ -860,7 +989,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
             );
             intent.putExtra(MainActivity.EXTRA_ENTER_AMBIENT_MODE, true);
-            ctx.startActivity(intent);
+            launchCtx.startActivity(intent);
             return true;
         } catch (Throwable ex) {
             Log.e(LOG_TAG, "Failed to launch Ambient TV Mode from screensaver trigger", ex);

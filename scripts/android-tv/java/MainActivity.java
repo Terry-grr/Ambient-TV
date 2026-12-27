@@ -64,7 +64,12 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_PENDING_ENTER_AMBIENT_UNTIL_MS = "pending_enter_ambient_until_ms";
     private static final long PENDING_ENTER_AMBIENT_TTL_MS = 30000L;
     private static final long DREAM_DISMISS_AFTER_JS_DELAY_MS = 180L;
+    private static volatile long suppressBackUntilUptimeMs = 0L;
     public static final String EXTRA_ENTER_AMBIENT_MODE = "ambient_enter_ambient_mode";
+
+    public static void suppressBackForDreamExit(long durationMs) {
+        suppressBackUntilUptimeMs = SystemClock.uptimeMillis() + Math.max(0L, durationMs);
+    }
     private static final int LAUNCHER_BG_COLOR = 0xFF050608;
     private static final long OK_LONG_PRESS_MS = 420L;
     private static final long DPAD_INITIAL_REPEAT_MS = 260L;
@@ -719,6 +724,14 @@ public class MainActivity extends BridgeActivity {
         if (intent != null && intent.getBooleanExtra(EXTRA_ENTER_AMBIENT_MODE, false)) {
             intent.removeExtra(EXTRA_ENTER_AMBIENT_MODE);
             markPendingEnterAmbient();
+            AmbientDiagnosticsLog.logNative(
+                this,
+                "info",
+                "native",
+                "dream_intent_received",
+                "evicted=" + rendererEvictedInBackground + " reactReady=" + reactReady + " dreamRunning=" + AmbientDreamService.isRunning(),
+                true
+            );
             requestWakeFromDreamIfNeeded();
         }
     }
@@ -731,17 +744,25 @@ public class MainActivity extends BridgeActivity {
         if (wv == null) {
             return;
         }
+        if (webViewHost != null) {
+            webViewHost.setAlpha(1f);
+        }
         if (isNativeUiMounted() && splashOverlay != null) {
             revealWebViewAndDismissSplash(false, true);
         }
         clearPendingEnterAmbient();
+        final boolean dreamRunning = AmbientDreamService.isRunning();
+        final float webAlpha = webViewHost != null ? webViewHost.getAlpha() : -1f;
         AmbientDiagnosticsLog.logNative(
             this,
             "info",
             "native",
             "dream_handoff_js",
-            "dreamRunning=" + AmbientDreamService.isRunning(),
-            false
+            "dreamRunning=" + dreamRunning
+                + " hasFocus=" + windowHasFocus
+                + " splash=" + (splashOverlay != null)
+                + " webAlpha=" + webAlpha,
+            true
         );
         wv.post(() -> {
             try {
@@ -753,7 +774,11 @@ public class MainActivity extends BridgeActivity {
                 // Best-effort Ambient Mode handoff
             }
         });
-        scheduleDismissDreamAfterPaint();
+        if (dreamRunning) {
+            scheduleDismissDreamAfterPaint();
+        } else if (!windowHasFocus) {
+            HomeButtonAccessibilityService.requestExitStockDream(this);
+        }
     }
 
     private void showBootTimeoutSafeHome() {
@@ -1574,6 +1599,9 @@ public class MainActivity extends BridgeActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (SystemClock.uptimeMillis() < suppressBackUntilUptimeMs) {
+                    return;
+                }
                 if (nativeFallbackView != null || splashOverlay != null) {
                     return;
                 }
@@ -1614,7 +1642,8 @@ public class MainActivity extends BridgeActivity {
             "native_boot",
             "sdk=" + Build.VERSION.SDK_INT
                 + " availMemMb=" + AmbientDiagnosticsLog.getAvailMemMb(this)
-                + " lowMem=" + AmbientDiagnosticsLog.isLowMemory(this),
+                + " lowMem=" + AmbientDiagnosticsLog.isLowMemory(this)
+                + " pendingAmbient=" + hasPendingEnterAmbient(),
             false
         );
 
@@ -2100,6 +2129,9 @@ public class MainActivity extends BridgeActivity {
             return true;
         }
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (SystemClock.uptimeMillis() < suppressBackUntilUptimeMs) {
+                return true;
+            }
             int action = event.getAction();
             if (jsGameModalActive && reactReady && !jsFallbackActive && !jsTextInputPassthrough && wv != null) {
                 if (action == KeyEvent.ACTION_DOWN) {
