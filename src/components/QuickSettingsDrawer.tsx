@@ -509,7 +509,7 @@ export const QuickSettingsDrawer = forwardRef<
       {
         id: 'qs-albums',
         label: 'Background Albums',
-        sub: 'Images, slideshow & custom sources',
+        sub: 'Manage images and custom sources.',
         icon: ImageIcon,
         action: onOpenAlbumPicker,
       },

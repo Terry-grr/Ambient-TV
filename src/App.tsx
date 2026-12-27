@@ -4517,19 +4517,9 @@ export default function App() {
           localWallpapers={localWallpapers}
           customUrlWallpapers={customUrlWallpapers}
           activeWallpaperId={activeWallpaper.id}
-          slideshowIntervalSec={settings.slideshowIntervalSec}
-          autoStartAmbientMode={settings.autoStartAmbientMode}
-          preventStockAmbientMode={settings.preventStockAmbientMode}
-          ambientInactivitySec={settings.ambientInactivitySec}
-          ambientSlideshowIntervalSec={settings.ambientSlideshowIntervalSec}
-          ambientUiHideSec={settings.ambientUiHideSec}
-          slideshowPools={settings.slideshowPools}
-          customAlbumPools={settings.customAlbumPools}
-          syncBackgroundToWeather={settings.syncBackgroundToWeather}
           activeWeatherTag={activeWeatherTag}
           weatherTagsMap={settings.wallpaperWeatherTags}
           activePoolCount={activeSlideshowPool.length}
-          usedWeatherFallback={usedWeatherFallback}
           refreshingCatalog={refreshingCatalog}
           removedCuratedCount={restorableWallpapers.length}
           restorableWallpapers={restorableWallpapers}
@@ -4580,47 +4570,6 @@ export default function App() {
             }
             void clearDeviceImageCaches();
           }}
-          onToggleSlideshowPool={(poolKey: SlideshowPoolKey) =>
-            setSettings((s) => ({
-              ...s,
-              slideshowPools: {
-                ...s.slideshowPools,
-                [poolKey]: !s.slideshowPools[poolKey],
-              },
-            }))
-          }
-          onToggleCustomAlbumPool={(albumKey: string) =>
-            setSettings((s) => ({
-              ...s,
-              customAlbumPools: {
-                ...s.customAlbumPools,
-                [albumKey]: s.customAlbumPools[albumKey] === false,
-              },
-            }))
-          }
-          onSetAllSlideshowPools={(enabled, albumKeys) =>
-            setSettings((s) => {
-              const nextPools = { ...s.slideshowPools };
-              (Object.keys(SLIDESHOW_POOL_LABELS) as SlideshowPoolKey[]).forEach((k) => {
-                nextPools[k] = enabled;
-              });
-              const nextCustomAlbums = { ...s.customAlbumPools };
-              albumKeys.forEach((ak) => {
-                nextCustomAlbums[ak] = enabled;
-              });
-              return {
-                ...s,
-                slideshowPools: nextPools,
-                customAlbumPools: nextCustomAlbums,
-              };
-            })
-          }
-          onToggleSyncWeather={() =>
-            setSettings((s) => ({
-              ...s,
-              syncBackgroundToWeather: !s.syncBackgroundToWeather,
-            }))
-          }
           onToggleImageWeatherTag={handleToggleImageWeatherTag}
           onRefreshCatalog={handleRefreshCatalog}
           onRestoreSelectedWallpapers={(idsToRestore) => {
@@ -5004,44 +4953,6 @@ export default function App() {
               }
             }
           }}
-          onChangeSlideshowInterval={(sec) => {
-            const normalized = sec <= 0 ? 0 : sec;
-            setSettings((s) => ({
-              ...s,
-              slideshowIntervalSec: normalized,
-              ...(normalized === 0 ? { pinnedWallpaperId: activeWallpaper.id } : {}),
-            }));
-          }}
-          onToggleAutoStartAmbient={() =>
-            setSettings((s) => ({
-              ...s,
-              autoStartAmbientMode: !s.autoStartAmbientMode,
-            }))
-          }
-          onTogglePreventStockAmbient={() =>
-            setSettings((s) => ({
-              ...s,
-              preventStockAmbientMode: !s.preventStockAmbientMode,
-            }))
-          }
-          onChangeAmbientInactivity={(sec) =>
-            setSettings((s) => ({
-              ...s,
-              ambientInactivitySec: Math.min(86400, Math.max(10, Math.round(sec))),
-            }))
-          }
-          onChangeAmbientSlideshowInterval={(sec) =>
-            setSettings((s) => ({
-              ...s,
-              ambientSlideshowIntervalSec: Math.max(0, Math.round(sec)),
-            }))
-          }
-          onChangeAmbientUiHide={(sec) =>
-            setSettings((s) => ({
-              ...s,
-              ambientUiHideSec: Math.min(3600, Math.max(1, Math.round(sec))),
-            }))
-          }
           onUpdateWallpaperMeta={(id, title, creator, album, extra?: LocalPhotoExtraMeta) => {
             const cleanTitle = sanitizeWallpaperText(title, 80);
             const cleanCreator = sanitizeWallpaperText(creator, 64);
@@ -5187,6 +5098,12 @@ export default function App() {
           apps={apps}
           activeWallpaper={activeWallpaper}
           pinnedWallpaper={pinnedWallpaper}
+          curatedWallpapers={visibleCuratedWallpapers}
+          localWallpapers={localWallpapers}
+          customUrlWallpapers={customUrlWallpapers}
+          activeWeatherTag={activeWeatherTag}
+          activePoolCount={activeSlideshowPool.length}
+          usedWeatherFallback={usedWeatherFallback}
           onUpdateSettings={(patch) => {
             if (patch.showTouchRemote) setTouchRemoteSuppressed(false);
             setSettings((s) => ({ ...s, ...patch }));
@@ -5203,6 +5120,49 @@ export default function App() {
             setScreen('weather');
           }}
           onOpenAlbumPicker={() => setModal({ type: 'album-picker' })}
+          onToggleSlideshowPool={(poolKey: SlideshowPoolKey) =>
+            setSettings((s) => ({
+              ...s,
+              slideshowPools: {
+                ...s.slideshowPools,
+                [poolKey]: !s.slideshowPools[poolKey],
+              },
+            }))
+          }
+          onToggleCustomAlbumPool={(albumKey: string) =>
+            setSettings((s) => ({
+              ...s,
+              customAlbumPools: {
+                ...s.customAlbumPools,
+                [albumKey]: s.customAlbumPools[albumKey] === false,
+              },
+            }))
+          }
+          onSetAllSlideshowPools={(enabled, albumKeys) =>
+            setSettings((s) => {
+              const nextPools = { ...s.slideshowPools };
+              (Object.keys(SLIDESHOW_POOL_LABELS) as SlideshowPoolKey[]).forEach((k) => {
+                nextPools[k] = enabled;
+              });
+              const nextCustomAlbums = { ...s.customAlbumPools };
+              albumKeys.forEach((ak) => {
+                nextCustomAlbums[ak] = enabled;
+              });
+              return {
+                ...s,
+                slideshowPools: nextPools,
+                customAlbumPools: nextCustomAlbums,
+              };
+            })
+          }
+          onChangeSlideshowInterval={(sec) => {
+            const normalized = sec <= 0 ? 0 : sec;
+            setSettings((s) => ({
+              ...s,
+              slideshowIntervalSec: normalized,
+              ...(normalized === 0 ? { pinnedWallpaperId: activeWallpaper.id } : {}),
+            }));
+          }}
           onOpenAppsEditMode={() => {
             setModal(null);
             setSortDrawerOpen(false);

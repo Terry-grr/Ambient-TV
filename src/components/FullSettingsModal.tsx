@@ -21,6 +21,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sliders,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Tv,
@@ -34,6 +35,7 @@ import {
   AppItem,
   FerrofluidIntensity,
   LauncherSettings,
+  SlideshowPoolKey,
   WallpaperItem,
   WeatherState,
   WeatherTag,
@@ -91,10 +93,18 @@ import {
   SmartCleanupResult,
 } from '../services/smartCleanup';
 
+import {
+  computeSlideshowPoolSummary,
+  getSlideshowTabNavigationRows,
+  SlideshowSettingsTab,
+} from './SlideshowSettingsTab';
+import { StockAmbientInfoModal } from './StockAmbientInfoModal';
+
 export type FullSettingsTab =
   | 'display'
   | 'weather'
   | 'albums'
+  | 'slideshow'
   | 'apps'
   | 'cleanup'
   | 'github';
@@ -112,10 +122,20 @@ interface FullSettingsModalProps {
   apps: AppItem[];
   activeWallpaper: WallpaperItem;
   pinnedWallpaper?: WallpaperItem | null;
+  curatedWallpapers: WallpaperItem[];
+  localWallpapers: WallpaperItem[];
+  customUrlWallpapers: WallpaperItem[];
+  activeWeatherTag: WeatherTag | null;
+  activePoolCount: number;
+  usedWeatherFallback: boolean;
   onUpdateSettings: (patch: Partial<LauncherSettings>) => void;
   onToggleWeather: () => void;
   onOpenWeatherModal: () => void;
   onOpenAlbumPicker: () => void;
+  onToggleSlideshowPool: (poolKey: SlideshowPoolKey) => void;
+  onToggleCustomAlbumPool: (albumKey: string) => void;
+  onSetAllSlideshowPools: (enabled: boolean, albumKeys: string[]) => void;
+  onChangeSlideshowInterval: (sec: number) => void;
   onOpenAppsEditMode: () => void;
   onRestoreDefaultApps: () => void;
   isNativeAndroid?: boolean;
@@ -387,10 +407,20 @@ export const FullSettingsModal = forwardRef<
       apps,
       activeWallpaper,
       pinnedWallpaper = null,
+      curatedWallpapers,
+      localWallpapers,
+      customUrlWallpapers,
+      activeWeatherTag,
+      activePoolCount,
+      usedWeatherFallback,
       onUpdateSettings,
       onToggleWeather,
       onOpenWeatherModal,
       onOpenAlbumPicker,
+      onToggleSlideshowPool,
+      onToggleCustomAlbumPool,
+      onSetAllSlideshowPools,
+      onChangeSlideshowInterval,
       onOpenAppsEditMode,
       onRestoreDefaultApps,
       isNativeAndroid = false,
@@ -471,6 +501,30 @@ export const FullSettingsModal = forwardRef<
     const [homeInterceptNote, setHomeInterceptNote] = useState<string | null>(null);
     const [wakeCoverBusy, setWakeCoverBusy] = useState(false);
     const [wakeCoverNote, setWakeCoverNote] = useState<string | null>(null);
+    const [showStockAmbientInfoModal, setShowStockAmbientInfoModal] = useState(false);
+    const stockAmbientInfoBtnRef = useRef<HTMLButtonElement | null>(null);
+    const stockAmbientInfoCloseRef = useRef<HTMLButtonElement | null>(null);
+    const [slideshowGridCols, setSlideshowGridCols] = useState<number>(() =>
+      typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2
+    );
+
+    useEffect(() => {
+      const onResize = () => {
+        setSlideshowGridCols(window.innerWidth >= 640 ? 3 : 2);
+      };
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }, []);
+
+    const { namedAlbums, poolCounts } = useMemo(
+      () =>
+        computeSlideshowPoolSummary(
+          curatedWallpapers,
+          localWallpapers,
+          customUrlWallpapers
+        ),
+      [curatedWallpapers, localWallpapers, customUrlWallpapers]
+    );
 
     const refreshDiagnosticsStatus = useCallback(async () => {
       const snap = await getDiagnosticsStatusSnapshot();
@@ -529,6 +583,7 @@ export const FullSettingsModal = forwardRef<
       { id: 'display', label: 'Display', icon: Sliders },
       { id: 'weather', label: 'Weather', icon: CloudSun },
       { id: 'albums', label: 'Background', icon: ImageIcon },
+      { id: 'slideshow', label: 'Slideshow', icon: SlidersHorizontal },
       { id: 'apps', label: 'Apps', icon: Tv },
       { id: 'cleanup', label: 'Cleanup', icon: Sparkles },
       { id: 'github', label: 'GitHub', icon: GitBranch },
@@ -804,6 +859,7 @@ export const FullSettingsModal = forwardRef<
         'fs-tab-display',
         'fs-tab-weather',
         'fs-tab-albums',
+        'fs-tab-slideshow',
         'fs-tab-apps',
         'fs-tab-cleanup',
         'fs-tab-github',
@@ -835,6 +891,8 @@ export const FullSettingsModal = forwardRef<
     } else if (tab === 'albums') {
       rows.push(['fs-albums-manage']);
       rows.push(['fs-albums-sync']);
+    } else if (tab === 'slideshow') {
+      rows.push(...getSlideshowTabNavigationRows(namedAlbums, slideshowGridCols));
     } else if (tab === 'apps') {
       const appsRow = ['fs-apps-drawer'];
       if (isNativeAndroid) {
@@ -901,6 +959,8 @@ export const FullSettingsModal = forwardRef<
     capFeedInput,
     isNativeAndroid,
     apps,
+    namedAlbums,
+    slideshowGridCols,
     onRefreshNativeApps,
     homeInterceptStatus?.supported,
     homeInterceptStatus?.wakeCoverEnabled,
@@ -918,7 +978,22 @@ export const FullSettingsModal = forwardRef<
   }, []);
 
   useEffect(() => {
-    if (showCapQrModal || showDiagLogModal) return;
+    if (!showStockAmbientInfoModal) return;
+    const onSubBack = (e: Event) => {
+      if (showCapQrModal || showDiagLogModal) return;
+      e.preventDefault();
+      setShowStockAmbientInfoModal(false);
+      setFocus('fs-slide-ambient-prevent-stock-info');
+      requestAnimationFrame(() =>
+        stockAmbientInfoBtnRef.current?.focus({ preventScroll: true })
+      );
+    };
+    window.addEventListener('tv-modal-subback', onSubBack);
+    return () => window.removeEventListener('tv-modal-subback', onSubBack);
+  }, [showStockAmbientInfoModal, showCapQrModal, showDiagLogModal, setFocus]);
+
+  useEffect(() => {
+    if (showCapQrModal || showDiagLogModal || showStockAmbientInfoModal) return;
     const allIds = navigationRows.flat();
     const targetId = allIds.includes(focusedId) ? focusedId : `fs-tab-${tab}`;
     if (targetId !== focusedId) {
@@ -962,13 +1037,13 @@ export const FullSettingsModal = forwardRef<
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusedId, tab, showCapQrModal, showDiagLogModal, navigationRows, isNativeAndroid]);
+  }, [focusedId, tab, showCapQrModal, showDiagLogModal, showStockAmbientInfoModal, navigationRows, isNativeAndroid]);
 
   useImperativeHandle(
     ref,
     () => ({
       moveFocus: (dir) => {
-        if (showCapQrModal || showDiagLogModal) return false;
+        if (showCapQrModal || showDiagLogModal || showStockAmbientInfoModal) return false;
         const rows = navigationRows;
         const curId = focusedIdRef.current;
 
@@ -1056,7 +1131,7 @@ export const FullSettingsModal = forwardRef<
         return true;
       },
       activateFocused: () => {
-        if (showCapQrModal || showDiagLogModal) return false;
+        if (showCapQrModal || showDiagLogModal || showStockAmbientInfoModal) return false;
         const el = controlRefs.current[focusedIdRef.current];
         if (!el) return false;
         if (el instanceof HTMLInputElement) {
@@ -1073,6 +1148,7 @@ export const FullSettingsModal = forwardRef<
     [
       showCapQrModal,
       showDiagLogModal,
+      showStockAmbientInfoModal,
       navigationRows,
       settings.animationQuality,
       settings.scrimOpacity,
@@ -1091,7 +1167,7 @@ export const FullSettingsModal = forwardRef<
       aria-label="Full Launcher Settings"
       data-react-focus-managed="true"
     >
-      <div className="tv-surface flex max-h-[93vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0F121A]/95 shadow-2xl backdrop-blur-2xl sm:rounded-3xl">
+      <div className="tv-surface flex max-h-[93vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0F121A]/95 shadow-2xl backdrop-blur-2xl sm:rounded-3xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 sm:px-5">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1106,7 +1182,7 @@ export const FullSettingsModal = forwardRef<
                 Launcher Settings
               </h2>
               <p className="truncate text-xs text-white/60">
-                Display, weather, background albums & GitHub updates
+                Display, weather, background, slideshow & GitHub updates
               </p>
             </div>
           </div>
@@ -1691,6 +1767,28 @@ export const FullSettingsModal = forwardRef<
             </div>
           );
           })()}
+
+          {tab === 'slideshow' && (
+            <SlideshowSettingsTab
+              settings={settings}
+              activeWeatherTag={activeWeatherTag}
+              activePoolCount={activePoolCount}
+              usedWeatherFallback={usedWeatherFallback}
+              namedAlbums={namedAlbums}
+              poolCounts={poolCounts}
+              focusedId={focusedId}
+              setFocus={setFocus}
+              setControlRef={setControlRef}
+              controlRefs={controlRefs}
+              stockAmbientInfoBtnRef={stockAmbientInfoBtnRef}
+              onOpenStockAmbientInfo={() => setShowStockAmbientInfoModal(true)}
+              onUpdateSettings={onUpdateSettings}
+              onChangeSlideshowInterval={onChangeSlideshowInterval}
+              onToggleSlideshowPool={onToggleSlideshowPool}
+              onToggleCustomAlbumPool={onToggleCustomAlbumPool}
+              onSetAllSlideshowPools={onSetAllSlideshowPools}
+            />
+          )}
 
           {tab === 'apps' && (
             <div className="space-y-2">
@@ -2720,6 +2818,19 @@ export const FullSettingsModal = forwardRef<
             requestAnimationFrame(() => {
               diagViewBtnRef.current?.focus({ preventScroll: true });
             });
+          }}
+        />
+      )}
+
+      {showStockAmbientInfoModal && (
+        <StockAmbientInfoModal
+          closeBtnRef={stockAmbientInfoCloseRef}
+          onClose={() => {
+            setShowStockAmbientInfoModal(false);
+            setFocus('fs-slide-ambient-prevent-stock-info');
+            requestAnimationFrame(() =>
+              stockAmbientInfoBtnRef.current?.focus({ preventScroll: true })
+            );
           }}
         />
       )}
