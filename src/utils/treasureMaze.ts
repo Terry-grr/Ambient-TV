@@ -118,10 +118,13 @@ export interface TreasureHuntSaveState {
   brokenWalls?: BrokenWallRecord[];
   vaultWalls?: GridPoint[];
   pickaxe?: MazePickaxe | null;
+  extraPickaxes?: MazePickaxe[];
   hasPickaxe?: boolean;
+  pickaxeUses?: number;
   updatedAt: number;
 }
 
+export const PICKAXE_MAX_USES = 5;
 export const TREASURE_SAVE_STORAGE_KEY = 'ambient_tv_treasure_save';
 export const TREASURE_SAVES_MAP_STORAGE_KEY = 'ambient_tv_treasure_saves';
 export const TREASURE_AVATARS_STORAGE_KEY = 'ambient_tv_treasure_avatars';
@@ -952,8 +955,10 @@ function attemptGenerateLevel(
     }
   }
 
-  // Place Pickaxe pickup (Level 10+) strictly on a reachable main-maze tile outside the vault
+  // Place Pickaxe pickup (Level 10+) strictly on a reachable main-maze tile outside the vault.
+  // One pickaxe per level until the map reaches the larger tier (Level 21+), which allows a second.
   let pickaxe: MazePickaxe | null = null;
+  const extraPickaxes: MazePickaxe[] = [];
   if (safeLevel >= 10) {
     const pickaxeCandidates: { pt: GridPoint; dist: number }[] = [];
     for (const [k, d] of reachableMainDist.entries()) {
@@ -970,6 +975,27 @@ function attemptGenerateLevel(
       const picked = pickPool[Math.floor(Math.random() * pickPool.length)].pt;
       pickaxe = { pos: picked, collected: false };
       occupied.add(pointKey(picked.x, picked.y));
+
+      if (safeLevel >= 21 && size >= MAX_MAZE_SIZE) {
+        const minSeparation = Math.max(5, Math.floor(size * 0.35));
+        const secondCandidates = pickaxeCandidates.filter(
+          (c) =>
+            !occupied.has(pointKey(c.pt.x, c.pt.y)) &&
+            Math.abs(c.pt.x - picked.x) + Math.abs(c.pt.y - picked.y) >= minSeparation
+        );
+        if (secondCandidates.length > 0) {
+          const secondPool = secondCandidates.sort(
+            (a, b) =>
+              Math.abs(b.pt.x - picked.x) +
+              Math.abs(b.pt.y - picked.y) -
+              (Math.abs(a.pt.x - picked.x) + Math.abs(a.pt.y - picked.y))
+          );
+          const chosen = secondPool.slice(0, Math.min(secondPool.length, 8));
+          const secondPicked = chosen[Math.floor(Math.random() * chosen.length)].pt;
+          extraPickaxes.push({ pos: secondPicked, collected: false });
+          occupied.add(pointKey(secondPicked.x, secondPicked.y));
+        }
+      }
     }
   }
 
@@ -1053,7 +1079,9 @@ function attemptGenerateLevel(
     brokenWalls: [],
     vaultWalls,
     pickaxe,
+    extraPickaxes,
     hasPickaxe: false,
+    pickaxeUses: 0,
     updatedAt: Date.now(),
   };
 
@@ -1149,6 +1177,18 @@ function buildGuaranteedFallbackLevel(
     safeLevel >= 10 && grid[1][2] === 1
       ? { pos: { x: 2, y: 1 }, collected: false }
       : null;
+  const extraPickaxes: MazePickaxe[] = [];
+  if (
+    pickaxe &&
+    safeLevel >= 21 &&
+    size >= MAX_MAZE_SIZE &&
+    grid[size - 2]?.[2] === 1 &&
+    !(treasurePos.x === 2 && treasurePos.y === size - 2) &&
+    !(entrance.door.x === 2 && entrance.door.y === size - 2) &&
+    !(exit.door.x === 2 && exit.door.y === size - 2)
+  ) {
+    extraPickaxes.push({ pos: { x: 2, y: size - 2 }, collected: false });
+  }
 
   const playerPos = { x: entrance.door.x, y: entrance.door.y };
   return {
@@ -1175,7 +1215,9 @@ function buildGuaranteedFallbackLevel(
     brokenWalls: [],
     vaultWalls,
     pickaxe,
+    extraPickaxes,
     hasPickaxe: false,
+    pickaxeUses: 0,
     updatedAt: Date.now(),
   };
 }
@@ -1437,6 +1479,32 @@ function parseTreasureHuntSaveObject(parsed: unknown): TreasureHuntSaveState | n
       }
     }
 
+    const extraPickaxes: MazePickaxe[] = [];
+    if (Array.isArray(obj.extraPickaxes)) {
+      for (const item of obj.extraPickaxes) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const rec = item as Record<string, unknown>;
+          if (isValidPoint(rec.pos, size)) {
+            extraPickaxes.push({
+              pos: { x: rec.pos.x, y: rec.pos.y },
+              collected: Boolean(rec.collected),
+            });
+          }
+        }
+      }
+    }
+
+    const rawHasPickaxe = Boolean(obj.hasPickaxe);
+    const pickaxeUses =
+      typeof obj.pickaxeUses === 'number' &&
+      Number.isFinite(obj.pickaxeUses) &&
+      obj.pickaxeUses >= 0
+        ? Math.floor(obj.pickaxeUses)
+        : rawHasPickaxe
+        ? PICKAXE_MAX_USES
+        : 0;
+    const hasPickaxe = rawHasPickaxe && pickaxeUses > 0;
+
     const rawCam = obj.camera as Record<string, unknown> | undefined;
     const camera =
       rawCam && typeof rawCam.x === 'number' && typeof rawCam.y === 'number'
@@ -1475,7 +1543,9 @@ function parseTreasureHuntSaveObject(parsed: unknown): TreasureHuntSaveState | n
       brokenWalls,
       vaultWalls,
       pickaxe,
-      hasPickaxe: Boolean(obj.hasPickaxe),
+      extraPickaxes,
+      hasPickaxe,
+      pickaxeUses,
       ...(typeof obj.playerName === 'string' && obj.playerName.trim().length > 0
         ? { playerName: obj.playerName.trim().slice(0, 16) }
         : {}),

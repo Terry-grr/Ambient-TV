@@ -43,7 +43,7 @@ interface PuzzlePalsOverlayProps {
 
 type GamePhase = 'START' | 'PLAYING' | 'COMPLETE';
 type FocusRegion = 'board' | 'tray';
-type StartZone = 'size' | 'mode' | 'settings' | 'actions';
+type StartRow = 0 | 1 | 2;
 type StartAction = 'continue' | 'new' | 'back';
 type CompleteAction = 'next' | 'size-up' | 'menu';
 
@@ -214,9 +214,12 @@ export const PuzzlePalsOverlay = forwardRef<
   const [showTrayPreview, setShowTrayPreview] = useState<boolean>(
     initialStore.showTrayPreview
   );
-  const [startZone, setStartZone] = useState<StartZone>('actions');
-  const [startSettingIdx, setStartSettingIdx] = useState<0 | 1>(0);
-  const [startActionIdx, setStartActionIdx] = useState<number>(0);
+  // 2D focus grid for the Setup menu:
+  // Row 0: [Easy, Medium, 2P Co-op, Solo]
+  // Row 1: [Hard, Expert, Board BG, Tray Preview]
+  // Row 2: [...startActions]
+  const [startRow, setStartRow] = useState<StartRow>(2);
+  const [startCol, setStartCol] = useState<number>(0);
 
   // Active puzzle state
   const [size, setSize] = useState<PuzzlePalsSize>(
@@ -277,12 +280,10 @@ export const PuzzlePalsOverlay = forwardRef<
   showBoardBgRef.current = showBoardBackground;
   const showTrayPreviewRef = useRef<boolean>(showTrayPreview);
   showTrayPreviewRef.current = showTrayPreview;
-  const startZoneRef = useRef<StartZone>(startZone);
-  startZoneRef.current = startZone;
-  const startSettingIdxRef = useRef<0 | 1>(startSettingIdx);
-  startSettingIdxRef.current = startSettingIdx;
-  const startActionIdxRef = useRef<number>(startActionIdx);
-  startActionIdxRef.current = startActionIdx;
+  const startRowRef = useRef<StartRow>(startRow);
+  startRowRef.current = startRow;
+  const startColRef = useRef<number>(startCol);
+  startColRef.current = startCol;
 
   const sizeRef = useRef<PuzzlePalsSize>(size);
   sizeRef.current = size;
@@ -843,67 +844,57 @@ export const PuzzlePalsOverlay = forwardRef<
       }
 
       if (phaseRef.current === 'START') {
-        const zone = startZoneRef.current;
-        if (zone === 'size') {
-          const curIdx = SIZE_OPTIONS.findIndex((s) => s.size === selectedSizeRef.current);
-          if (dir === 'left') {
-            const next = SIZE_OPTIONS[(curIdx - 1 + SIZE_OPTIONS.length) % SIZE_OPTIONS.length].size;
-            selectedSizeRef.current = next;
-            setSelectedSize(next);
-            persistPreferences(next, selectedModeRef.current);
-          } else if (dir === 'right') {
-            const next = SIZE_OPTIONS[(curIdx + 1) % SIZE_OPTIONS.length].size;
-            selectedSizeRef.current = next;
-            setSelectedSize(next);
-            persistPreferences(next, selectedModeRef.current);
-          } else if (dir === 'down') {
-            startZoneRef.current = 'mode';
-            setStartZone('mode');
-          }
-          return;
-        }
-        if (zone === 'mode') {
-          if (dir === 'left' || dir === 'right') {
-            const next: PuzzlePalsMode = selectedModeRef.current === 'coop' ? 'solo' : 'coop';
-            selectedModeRef.current = next;
-            setSelectedMode(next);
-            persistPreferences(selectedSizeRef.current, next);
-          } else if (dir === 'up') {
-            startZoneRef.current = 'size';
-            setStartZone('size');
-          } else if (dir === 'down') {
-            startZoneRef.current = 'settings';
-            setStartZone('settings');
-          }
-          return;
-        }
-        if (zone === 'settings') {
-          if (dir === 'left' || dir === 'right') {
-            const next: 0 | 1 = startSettingIdxRef.current === 0 ? 1 : 0;
-            startSettingIdxRef.current = next;
-            setStartSettingIdx(next);
-          } else if (dir === 'up') {
-            startZoneRef.current = 'mode';
-            setStartZone('mode');
-          } else if (dir === 'down') {
-            startZoneRef.current = 'actions';
-            setStartZone('actions');
-          }
-          return;
-        }
-        // actions row
         const actions = getStartActions();
+        const row = startRowRef.current;
+        const col = startColRef.current;
+        const moveFocus = (nextRow: StartRow, nextCol: number) => {
+          startRowRef.current = nextRow;
+          startColRef.current = nextCol;
+          setStartRow(nextRow);
+          setStartCol(nextCol);
+        };
+
+        if (row === 0 || row === 1) {
+          if (dir === 'left') {
+            moveFocus(row, (col - 1 + 4) % 4);
+          } else if (dir === 'right') {
+            moveFocus(row, (col + 1) % 4);
+          } else if (dir === 'up') {
+            if (row === 1) moveFocus(0, col);
+          } else if (dir === 'down') {
+            if (row === 0) {
+              moveFocus(1, col);
+            } else {
+              const targetActionCol =
+                actions.length === 3
+                  ? col === 0
+                    ? 0
+                    : col <= 2
+                    ? 1
+                    : 2
+                  : col < 2
+                  ? 0
+                  : 1;
+              moveFocus(2, targetActionCol);
+            }
+          }
+          return;
+        }
+
+        // Row 2: primary action buttons
+        const clampedCol = Math.min(Math.max(col, 0), Math.max(0, actions.length - 1));
         if (dir === 'left') {
-          const next = (startActionIdxRef.current - 1 + actions.length) % actions.length;
-          startActionIdxRef.current = next;
-          setStartActionIdx(next);
+          moveFocus(2, (clampedCol - 1 + actions.length) % actions.length);
         } else if (dir === 'right') {
-          const next = (startActionIdxRef.current + 1) % actions.length;
-          startActionIdxRef.current = next;
-          setStartActionIdx(next);
+          moveFocus(2, (clampedCol + 1) % actions.length);
         } else if (dir === 'up') {
-          startZoneRef.current = 'settings';
-          setStartZone('settings');
+          const targetCol =
+            actions.length === 3
+              ? ([0, 1, 3][clampedCol] ?? 1)
+              : clampedCol === 0
+              ? 1
+              : 2;
+          moveFocus(1, targetCol);
         }
         return;
       }
@@ -1059,18 +1050,26 @@ export const PuzzlePalsOverlay = forwardRef<
     }
 
     if (phaseRef.current === 'START') {
-      if (startZoneRef.current === 'size') {
-        startZoneRef.current = 'mode';
-        setStartZone('mode');
-        return;
-      }
-      if (startZoneRef.current === 'mode') {
-        startZoneRef.current = 'settings';
-        setStartZone('settings');
-        return;
-      }
-      if (startZoneRef.current === 'settings') {
-        if (startSettingIdxRef.current === 0) {
+      const row = startRowRef.current;
+      const col = startColRef.current;
+      if (row === 0 || row === 1) {
+        if (col === 0 || col === 1) {
+          const sizeOpt = SIZE_OPTIONS[row * 2 + col];
+          if (sizeOpt) {
+            selectedSizeRef.current = sizeOpt.size;
+            setSelectedSize(sizeOpt.size);
+            persistPreferences(sizeOpt.size, selectedModeRef.current);
+          }
+          return;
+        }
+        if (row === 0) {
+          const nextMode: PuzzlePalsMode = col === 2 ? 'coop' : 'solo';
+          selectedModeRef.current = nextMode;
+          setSelectedMode(nextMode);
+          persistPreferences(selectedSizeRef.current, nextMode);
+          return;
+        }
+        if (col === 2) {
           toggleBoardBackground();
         } else {
           toggleTrayPreview();
@@ -1078,7 +1077,7 @@ export const PuzzlePalsOverlay = forwardRef<
         return;
       }
       const actions = getStartActions();
-      const chosen = actions[startActionIdxRef.current] ?? 'new';
+      const chosen = actions[Math.min(Math.max(col, 0), Math.max(0, actions.length - 1))] ?? 'new';
       if (chosen === 'continue') continueSavedPuzzle();
       else if (chosen === 'new') startNewPuzzle(selectedSizeRef.current, selectedModeRef.current);
       else exitToArcade();
@@ -1327,9 +1326,11 @@ export const PuzzlePalsOverlay = forwardRef<
                 Choose puzzle size
               </p>
               <div className="grid grid-cols-2 gap-2">
-                {SIZE_OPTIONS.map((opt) => {
+                {SIZE_OPTIONS.map((opt, idx) => {
+                  const optRow: StartRow = idx < 2 ? 0 : 1;
+                  const optCol = idx % 2;
                   const isSelected = selectedSize === opt.size;
-                  const isFocused = startZone === 'size' && isSelected;
+                  const isFocused = startRow === optRow && startCol === optCol;
                   return (
                     <button
                       key={opt.size}
@@ -1337,14 +1338,18 @@ export const PuzzlePalsOverlay = forwardRef<
                       tabIndex={-1}
                       onClick={() => {
                         selectedSizeRef.current = opt.size;
-                        startZoneRef.current = 'size';
+                        startRowRef.current = optRow;
+                        startColRef.current = optCol;
                         setSelectedSize(opt.size);
-                        setStartZone('size');
+                        setStartRow(optRow);
+                        setStartCol(optCol);
                         persistPreferences(opt.size, selectedModeRef.current);
                       }}
                       className={`flex min-h-[54px] flex-col items-center justify-center rounded-2xl border px-3 py-1.5 transition-transform focus:outline-none ${
                         isFocused
-                          ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
+                          ? isSelected
+                            ? 'scale-[1.03] border-sky-300 bg-amber-400/25 text-white ring-2 ring-sky-300/85'
+                            : 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/85'
                           : isSelected
                           ? 'border-amber-300/80 bg-amber-400/20 text-white'
                           : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
@@ -1371,16 +1376,20 @@ export const PuzzlePalsOverlay = forwardRef<
                   tabIndex={-1}
                   onClick={() => {
                     selectedModeRef.current = 'coop';
-                    startZoneRef.current = 'mode';
+                    startRowRef.current = 0;
+                    startColRef.current = 2;
                     setSelectedMode('coop');
-                    setStartZone('mode');
+                    setStartRow(0);
+                    setStartCol(2);
                     persistPreferences(selectedSizeRef.current, 'coop');
                   }}
                   className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors sm:text-sm ${
-                    selectedMode === 'coop'
-                      ? startZone === 'mode'
-                        ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/75'
-                        : 'border-white/30 bg-white/15 text-white'
+                    startRow === 0 && startCol === 2
+                      ? selectedMode === 'coop'
+                        ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/85'
+                        : 'border-sky-300 bg-sky-500/20 text-white ring-2 ring-sky-300/85'
+                      : selectedMode === 'coop'
+                      ? 'border-white/30 bg-white/15 text-white'
                       : 'border-transparent text-white/65 hover:text-white'
                   }`}
                 >
@@ -1393,16 +1402,20 @@ export const PuzzlePalsOverlay = forwardRef<
                   tabIndex={-1}
                   onClick={() => {
                     selectedModeRef.current = 'solo';
-                    startZoneRef.current = 'mode';
+                    startRowRef.current = 0;
+                    startColRef.current = 3;
                     setSelectedMode('solo');
-                    setStartZone('mode');
+                    setStartRow(0);
+                    setStartCol(3);
                     persistPreferences(selectedSizeRef.current, 'solo');
                   }}
                   className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors sm:text-sm ${
-                    selectedMode === 'solo'
-                      ? startZone === 'mode'
-                        ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/75'
-                        : 'border-white/30 bg-white/15 text-white'
+                    startRow === 0 && startCol === 3
+                      ? selectedMode === 'solo'
+                        ? 'border-sky-300 bg-sky-500/30 text-white ring-2 ring-sky-300/85'
+                        : 'border-sky-300 bg-sky-500/20 text-white ring-2 ring-sky-300/85'
+                      : selectedMode === 'solo'
+                      ? 'border-white/30 bg-white/15 text-white'
                       : 'border-transparent text-white/65 hover:text-white'
                   }`}
                 >
@@ -1417,15 +1430,15 @@ export const PuzzlePalsOverlay = forwardRef<
                   type="button"
                   tabIndex={-1}
                   onClick={() => {
-                    startZoneRef.current = 'settings';
-                    startSettingIdxRef.current = 0;
-                    setStartZone('settings');
-                    setStartSettingIdx(0);
+                    startRowRef.current = 1;
+                    startColRef.current = 2;
+                    setStartRow(1);
+                    setStartCol(2);
                     toggleBoardBackground();
                   }}
                   className={`flex min-h-[40px] items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition-transform ${
-                    startZone === 'settings' && startSettingIdx === 0
-                      ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
+                    startRow === 1 && startCol === 2
+                      ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/85'
                       : showBoardBackground
                       ? 'border-emerald-300/50 bg-emerald-500/15 text-emerald-100'
                       : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
@@ -1440,15 +1453,15 @@ export const PuzzlePalsOverlay = forwardRef<
                   type="button"
                   tabIndex={-1}
                   onClick={() => {
-                    startZoneRef.current = 'settings';
-                    startSettingIdxRef.current = 1;
-                    setStartZone('settings');
-                    setStartSettingIdx(1);
+                    startRowRef.current = 1;
+                    startColRef.current = 3;
+                    setStartRow(1);
+                    setStartCol(3);
                     toggleTrayPreview();
                   }}
                   className={`flex min-h-[40px] items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition-transform ${
-                    startZone === 'settings' && startSettingIdx === 1
-                      ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/80'
+                    startRow === 1 && startCol === 3
+                      ? 'scale-[1.03] border-sky-300 bg-sky-500/25 text-white ring-2 ring-sky-300/85'
                       : showTrayPreview
                       ? 'border-amber-300/55 bg-amber-400/15 text-amber-100'
                       : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/12'
@@ -1472,7 +1485,7 @@ export const PuzzlePalsOverlay = forwardRef<
           {/* Primary Actions — always visible */}
           <div className="flex shrink-0 flex-wrap items-center justify-center gap-2.5 border-t border-white/10 pt-2.5 sm:gap-3">
             {startActions.map((act, idx) => {
-              const isFocused = startZone === 'actions' && startActionIdx === idx;
+              const isFocused = startRow === 2 && startCol === idx;
               const label =
                 act === 'continue'
                   ? `Continue (${storeState.savedRun?.size}×${storeState.savedRun?.size})`
@@ -1485,10 +1498,10 @@ export const PuzzlePalsOverlay = forwardRef<
                   type="button"
                   tabIndex={-1}
                   onFocus={() => {
-                    startZoneRef.current = 'actions';
-                    startActionIdxRef.current = idx;
-                    setStartZone('actions');
-                    setStartActionIdx(idx);
+                    startRowRef.current = 2;
+                    startColRef.current = idx;
+                    setStartRow(2);
+                    setStartCol(idx);
                   }}
                   onClick={() => {
                     if (act === 'continue') continueSavedPuzzle();
