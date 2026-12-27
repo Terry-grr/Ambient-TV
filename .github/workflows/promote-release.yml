@@ -19,7 +19,7 @@ jobs:
       contents: write
 
     steps:
-      - name: Validate tag and promote release
+      - name: Validate tag exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -35,5 +35,185 @@ jobs:
             exit 1
           fi
 
-          gh release edit "$TAG" --repo="$REPO" --prerelease=false --latest
-          echo "Promoted $TAG to Stable (latest release) in $REPO."
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+
+      - name: Prepare release notes from CHANGELOG.md
+        id: changelog
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+
+          const tag = (process.env.TAG || '').trim();
+          const changelogPath = 'CHANGELOG.md';
+          const notesFile = '/tmp/promote-release-notes.md';
+          const archivedFile = '/tmp/CHANGELOG.archived.md';
+          const ghOutput = process.env.GITHUB_OUTPUT;
+
+          const writeOutput = (obj) => {
+            if (!ghOutput) return;
+            const lines = Object.entries(obj).map(([k, v]) => `${k}=${v}`);
+            fs.appendFileSync(ghOutput, `${lines.join('\n')}\n`, 'utf8');
+          };
+
+          const stripCommentsAndTrim = (text) =>
+            text
+              .replace(/<!--[\s\S]*?-->/g, '')
+              .replace(/^\s*\n+|\n+\s*$/g, '')
+              .trim();
+
+          const normalizeTag = (value) => value.trim().replace(/^\[|\]$/g, '').replace(/^v/i, '').toLowerCase();
+
+          const formatNotes = (rawBody, releaseTag) => {
+            const hasHeading = /^#{1,3}\s+What'?s Changed\b/i.test(rawBody);
+            const section = hasHeading ? rawBody : `### What's Changed\n\n${rawBody}`;
+            return [
+              section,
+              '',
+              '---',
+              `_Ambient TV Launcher ${releaseTag} · Stable release · GNU GPL-3.0_`,
+              '',
+            ].join('\n');
+          };
+
+          if (!fs.existsSync(changelogPath)) {
+            console.log('CHANGELOG.md not found; keeping existing GitHub Release notes.');
+            writeOutput({ has_notes: 'false', should_archive: 'false', notes_file: '' });
+            process.exit(0);
+          }
+
+          const content = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
+          const headingRegex = /^##\s+(.+)$/gm;
+          const sections = [];
+          let match;
+          while ((match = headingRegex.exec(content)) !== null) {
+            sections.push({
+              title: match[1].trim(),
+              headerStart: match.index,
+              bodyStart: match.index + match[0].length,
+            });
+          }
+
+          for (let i = 0; i < sections.length; i++) {
+            sections[i].bodyEnd = i + 1 < sections.length ? sections[i + 1].headerStart : content.length;
+            sections[i].body = content.slice(sections[i].bodyStart, sections[i].bodyEnd);
+          }
+
+          const unreleased = sections.find((s) => /^unreleased\b/i.test(s.title));
+          const unreleasedClean = unreleased ? stripCommentsAndTrim(unreleased.body) : '';
+          const today = new Date().toISOString().slice(0, 10);
+
+          if (unreleased && unreleasedClean.length > 0) {
+            fs.writeFileSync(notesFile, formatNotes(unreleasedClean, tag), 'utf8');
+
+            const targetNorm = normalizeTag(tag);
+            const existingTagSection = sections.find((s) => {
+              if (s === unreleased) return false;
+              const headToken = s.title.split(/\s+[—–-]\s+|\s+/)[0] || '';
+              return normalizeTag(headToken) === targetNorm;
+            });
+
+            const placeholderComment =
+              '<!-- Add concise user-facing bullets here as changes are made. Do not clear manually — the Promote release workflow moves these into the promoted tag section automatically. -->';
+            const resetUnreleased = `\n\n${placeholderComment}\n\n`;
+
+            let updated;
+            if (existingTagSection) {
+              const mergedBody = `${stripCommentsAndTrim(existingTagSection.body)}\n${unreleasedClean}`.trim();
+              const beforeUnreleased = content.slice(0, unreleased.bodyStart);
+              const between = content.slice(unreleased.bodyEnd, existingTagSection.bodyStart);
+              const afterTag = content.slice(existingTagSection.bodyEnd);
+              updated = `${beforeUnreleased}${resetUnreleased}${between}\n\n${mergedBody}\n\n${afterTag.replace(/^\n+/, '')}`;
+            } else {
+              const beforeUnreleased = content.slice(0, unreleased.bodyStart);
+              const afterUnreleased = content.slice(unreleased.bodyEnd).replace(/^\n+/, '');
+              const newSection = `## ${tag} — ${today}\n\n${unreleasedClean}\n`;
+              updated = `${beforeUnreleased}${resetUnreleased}${newSection}${afterUnreleased ? `\n${afterUnreleased}` : ''}`;
+            }
+
+            updated = updated.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+            fs.writeFileSync(archivedFile, updated, 'utf8');
+
+            console.log(`Prepared release notes from ## Unreleased and staged archive for ${tag}.`);
+            writeOutput({
+              has_notes: 'true',
+              should_archive: 'true',
+              notes_file: notesFile,
+            });
+            process.exit(0);
+          }
+
+          // Fallback: ## Unreleased is empty; check for a matching archived tag section
+          const targetNorm = normalizeTag(tag);
+          const matchingSection = sections.find((s) => {
+            if (/^unreleased\b/i.test(s.title)) return false;
+            const headToken = s.title.split(/\s+[—–-]\s+|\s+/)[0] || '';
+            return normalizeTag(headToken) === targetNorm;
+          });
+          const matchingClean = matchingSection ? stripCommentsAndTrim(matchingSection.body) : '';
+
+          if (matchingSection && matchingClean.length > 0) {
+            fs.writeFileSync(notesFile, formatNotes(matchingClean, tag), 'utf8');
+            console.log(`## Unreleased is empty; using archived section '${matchingSection.title}' for ${tag}.`);
+            writeOutput({
+              has_notes: 'true',
+              should_archive: 'false',
+              notes_file: notesFile,
+            });
+            process.exit(0);
+          }
+
+          console.log(`No matching notes found in CHANGELOG.md for ${tag}; preserving existing GitHub Release notes.`);
+          writeOutput({ has_notes: 'false', should_archive: 'false', notes_file: '' });
+          EOF
+
+      - name: Promote release to Stable & Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          HAS_NOTES: ${{ steps.changelog.outputs.has_notes }}
+          NOTES_FILE: ${{ steps.changelog.outputs.notes_file }}
+        run: |
+          if [ "$HAS_NOTES" = "true" ] && [ -n "$NOTES_FILE" ] && [ -f "$NOTES_FILE" ]; then
+            gh release edit "$TAG" \
+              --repo="$REPO" \
+              --notes-file="$NOTES_FILE" \
+              --prerelease=false \
+              --latest
+            echo "Promoted $TAG to Stable (latest release) with notes from CHANGELOG.md."
+          else
+            gh release edit "$TAG" \
+              --repo="$REPO" \
+              --prerelease=false \
+              --latest
+            echo "Promoted $TAG to Stable (latest release) keeping existing release notes."
+          fi
+
+      - name: Archive Unreleased notes in CHANGELOG.md
+        if: steps.changelog.outputs.should_archive == 'true'
+        env:
+          TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          cp /tmp/CHANGELOG.archived.md CHANGELOG.md
+          if git diff --quiet -- CHANGELOG.md; then
+            echo "CHANGELOG.md unchanged; skipping archive commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "chore(changelog): archive release notes for ${TAG} [skip ci]"
+
+          if git pull --rebase origin "$DEFAULT_BRANCH" && git push origin "HEAD:${DEFAULT_BRANCH}"; then
+            echo "Archived ## Unreleased notes under '${TAG}' in CHANGELOG.md."
+          else
+            echo "::warning::Release ${TAG} was promoted to Stable, but pushing the archived CHANGELOG.md commit to ${DEFAULT_BRANCH} failed (check branch protection rules). Please archive ## Unreleased manually."
+          fi

@@ -2070,8 +2070,45 @@ export default function App() {
       ? settings.ambientSlideshowIntervalSec
       : settings.slideshowIntervalSec;
 
+  const [ambientUpPaused, setAmbientUpPaused] = useState(false);
+  const ambientUpPauseTimerRef = useRef<number | null>(null);
+  const clearAmbientUpPause = useCallback(() => {
+    if (ambientUpPauseTimerRef.current !== null) {
+      window.clearTimeout(ambientUpPauseTimerRef.current);
+      ambientUpPauseTimerRef.current = null;
+    }
+    setAmbientUpPaused(false);
+  }, []);
+  const pauseAmbientForUpReveal = useCallback(() => {
+    if (ambientUpPauseTimerRef.current !== null) {
+      window.clearTimeout(ambientUpPauseTimerRef.current);
+    }
+    setAmbientUpPaused(true);
+    const delayMs = Math.max(1, Math.round(settings.ambientUiHideSec)) * 1000;
+    ambientUpPauseTimerRef.current = window.setTimeout(() => {
+      ambientUpPauseTimerRef.current = null;
+      setAmbientUpPaused(false);
+    }, delayMs);
+  }, [settings.ambientUiHideSec]);
+
   useEffect(() => {
-    if (!isPageVisible || effectiveSlideshowSec <= 0 || activeSlideshowPool.length <= 1) {
+    return () => {
+      if (ambientUpPauseTimerRef.current !== null) {
+        window.clearTimeout(ambientUpPauseTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isSlideshowPaused =
+    modal?.type === 'qr-detail' || (screen === 'ambient' && ambientUpPaused);
+
+  useEffect(() => {
+    if (
+      !isPageVisible ||
+      isSlideshowPaused ||
+      effectiveSlideshowSec <= 0 ||
+      activeSlideshowPool.length <= 1
+    ) {
       return;
     }
     const timer = window.setInterval(() => {
@@ -2080,7 +2117,13 @@ export default function App() {
       }
     }, effectiveSlideshowSec * 1000);
     return () => window.clearInterval(timer);
-  }, [isPageVisible, effectiveSlideshowSec, activeSlideshowPool.length, handleNextWallpaper]);
+  }, [
+    isPageVisible,
+    isSlideshowPaused,
+    effectiveSlideshowSec,
+    activeSlideshowPool.length,
+    handleNextWallpaper,
+  ]);
 
   // Enter / Exit Ambient Mode (restoring pinned background if Main Auto-Advance is Off)
   const preAmbientWallpaperIdRef = useRef<string | null>(null);
@@ -2093,6 +2136,7 @@ export default function App() {
 
   const enterAmbientMode = useCallback(() => {
     if (screen === 'ambient') return;
+    clearAmbientUpPause();
     const mainId =
       slideshowIntervalSecRef.current <= 0
         ? pinnedWallpaperRef.current.id
@@ -2100,12 +2144,13 @@ export default function App() {
     preAmbientWallpaperIdRef.current = mainId;
     setAmbientRevealSignal((n) => n + 1);
     setScreen('ambient');
-  }, [screen]);
+  }, [screen, clearAmbientUpPause]);
 
   const enterAmbientModeRef = useRef(enterAmbientMode);
   enterAmbientModeRef.current = enterAmbientMode;
 
   const exitAmbientMode = useCallback(() => {
+    clearAmbientUpPause();
     if (slideshowIntervalSecRef.current <= 0) {
       const restoreId =
         settings.pinnedWallpaperId ?? preAmbientWallpaperIdRef.current;
@@ -2115,7 +2160,7 @@ export default function App() {
     }
     preAmbientWallpaperIdRef.current = null;
     setScreen('default');
-  }, [allWallpapers, settings.pinnedWallpaperId]);
+  }, [allWallpapers, settings.pinnedWallpaperId, clearAmbientUpPause]);
   const exitAmbientModeRef = useRef(exitAmbientMode);
   exitAmbientModeRef.current = exitAmbientMode;
   const screenRef = useRef(screen);
@@ -2916,9 +2961,12 @@ export default function App() {
           exitAmbientMode();
         } else if (dir === 'up') {
           setAmbientRevealSignal((n) => n + 1);
+          pauseAmbientForUpReveal();
         } else if (dir === 'right') {
+          clearAmbientUpPause();
           handleNextWallpaper();
         } else if (dir === 'left') {
+          clearAmbientUpPause();
           handlePrevWallpaper();
         }
         return;
@@ -3230,6 +3278,8 @@ export default function App() {
       handlePrevWallpaper,
       enterAmbientMode,
       exitAmbientMode,
+      pauseAmbientForUpReveal,
+      clearAmbientUpPause,
       useLiteMode,
     ]
   );

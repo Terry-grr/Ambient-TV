@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - "CHANGELOG.md"
   workflow_dispatch:
     inputs:
       release_title:
