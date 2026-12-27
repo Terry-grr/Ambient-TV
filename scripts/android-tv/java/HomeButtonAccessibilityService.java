@@ -43,6 +43,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static final String PREFS_NAME = "ambient_tv_prefs";
     public static final String KEY_HOME_INTERCEPT_ENABLED = "home_intercept_enabled";
     public static final String KEY_WAKE_COVER_ENABLED = "wake_cover_enabled";
+    public static final String KEY_PREVENT_STOCK_AMBIENT = "prevent_stock_ambient_mode";
     private static final String KEY_HAS_CONNECTED_ONCE = "a11y_has_connected_once";
     private static final String KEY_LAST_HANDLED_BOOT_COUNT = "a11y_last_handled_boot_count";
     private static final String KEY_BOOT_LAUNCH_PENDING = "a11y_boot_launch_pending";
@@ -58,6 +59,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static final long WAKE_COVER_LOGO_DELAY_MS = 500L;
     private static final long WAKE_COVER_MAX_MS = 4000L;
     private static final long LAUNCHER_CACHE_TTL_MS = 30000L;
+    private static final long DREAM_DIVERT_DEBOUNCE_MS = 2500L;
+    private static final long DREAM_DIVERT_STOP_GRACE_MS = 8000L;
     private static final long[] WAKE_VERIFY_DELAYS_MS = new long[] { 150L, 450L, 950L, 1700L, 2800L, 4200L };
 
     private static final List<String> KNOWN_STOCK_LAUNCHERS = Arrays.asList(
@@ -130,6 +133,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static volatile boolean mainActivityInForeground = false;
     private static volatile boolean mainActivityWindowFocused = false;
     private static volatile long lastMainActivityForegroundAtMs = 0L;
+    private static volatile long lastDreamDivertAtUptimeMs = 0L;
     private static volatile HomeButtonAccessibilityService activeInstance = null;
 
     private volatile boolean stockBypassActive = false;
@@ -546,6 +550,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 lastScreenOffElapsedMs = SystemClock.elapsedRealtime();
+                lastDreamDivertAtUptimeMs = 0L;
                 stockBypassActive = false;
                 lastRedirectWasFromAmbientForeground = false;
                 wakeUserOpenedOtherApp = false;
@@ -554,9 +559,49 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 stopWakeSequence(true, "screen_off");
                 return;
             }
+            if (Intent.ACTION_DREAMING_STARTED.equals(action)) {
+                if (!isInterceptEnabled(HomeButtonAccessibilityService.this)
+                    || !isPreventStockAmbientEnabled(HomeButtonAccessibilityService.this)) {
+                    return;
+                }
+                if (!isDeviceInteractive(HomeButtonAccessibilityService.this)) {
+                    return;
+                }
+                long nowUptime = SystemClock.uptimeMillis();
+                long prevDivert = lastDreamDivertAtUptimeMs;
+                if (prevDivert > 0L && (nowUptime - prevDivert) < DREAM_DIVERT_DEBOUNCE_MS) {
+                    return;
+                }
+                markDreamDivertedNow();
+                stockBypassActive = false;
+                lastRedirectWasFromAmbientForeground = false;
+                wakeUserOpenedOtherApp = false;
+                stopWakeSequence(true, "dream_divert");
+                boolean launched = startAmbientModeFromDream(HomeButtonAccessibilityService.this);
+                Log.i(
+                    LOG_TAG,
+                    "ACTION_DREAMING_STARTED -> diverting idle screensaver to Ambient TV Mode (launched=" + launched + ")."
+                );
+                AmbientDiagnosticsLog.logNative(
+                    HomeButtonAccessibilityService.this,
+                    launched ? "info" : "warn",
+                    "native",
+                    "dream_broadcast_divert",
+                    "launched=" + launched + " prevPkg=" + (lastForegroundPackage.isEmpty() ? "none" : lastForegroundPackage),
+                    false
+                );
+                return;
+            }
             if (Intent.ACTION_SCREEN_ON.equals(action)
                 || Intent.ACTION_USER_PRESENT.equals(action)
                 || Intent.ACTION_DREAMING_STOPPED.equals(action)) {
+                if (Intent.ACTION_DREAMING_STOPPED.equals(action)) {
+                    long divertedAt = lastDreamDivertAtUptimeMs;
+                    if (divertedAt > 0L && (SystemClock.uptimeMillis() - divertedAt) < DREAM_DIVERT_STOP_GRACE_MS) {
+                        Log.d(LOG_TAG, "Skipping wake recovery for ACTION_DREAMING_STOPPED after dream diversion.");
+                        return;
+                    }
+                }
                 if (!isInterceptEnabled(HomeButtonAccessibilityService.this)) {
                     return;
                 }
@@ -750,6 +795,52 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             return Settings.Global.getInt(ctx.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
         } catch (Throwable ignored) {
             return -1;
+        }
+    }
+
+    public static void markDreamDivertedNow() {
+        lastDreamDivertAtUptimeMs = SystemClock.uptimeMillis();
+    }
+
+    private static boolean isPreventStockAmbientEnabled(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return prefs.getBoolean(KEY_PREVENT_STOCK_AMBIENT, true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static boolean isDeviceInteractive(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static boolean startAmbientModeFromDream(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            Intent intent = new Intent(ctx, MainActivity.class);
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.addCategory(Intent.CATEGORY_HOME);
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION
+            );
+            intent.putExtra(MainActivity.EXTRA_ENTER_AMBIENT_MODE, true);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable ex) {
+            Log.e(LOG_TAG, "Failed to launch Ambient TV Mode from screensaver trigger", ex);
+            return false;
         }
     }
 
@@ -1175,6 +1266,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             filter.addAction(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
             filter.addAction(Intent.ACTION_USER_PRESENT);
+            filter.addAction(Intent.ACTION_DREAMING_STARTED);
             filter.addAction(Intent.ACTION_DREAMING_STOPPED);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(screenStateReceiver, filter, Context.RECEIVER_EXPORTED);

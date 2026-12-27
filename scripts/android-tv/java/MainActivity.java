@@ -61,6 +61,7 @@ public class MainActivity extends BridgeActivity {
     private static final String WEBVIEW_CONSOLE_TAG = "AmbientTVWebView";
     private static final String PREFS_NAME = "ambient_tv_prefs";
     private static final String KEY_PREVENT_STOCK_AMBIENT = "prevent_stock_ambient_mode";
+    public static final String EXTRA_ENTER_AMBIENT_MODE = "ambient_enter_ambient_mode";
     private static final int LAUNCHER_BG_COLOR = 0xFF050608;
     private static final long OK_LONG_PRESS_MS = 420L;
     private static final long DPAD_INITIAL_REPEAT_MS = 260L;
@@ -91,6 +92,7 @@ public class MainActivity extends BridgeActivity {
     private volatile boolean windowHasFocus = false;
     private volatile boolean jsInteractiveActive = false;
     private volatile boolean jsGameModalActive = false;
+    private volatile boolean pendingEnterAmbientMode = false;
     private volatile boolean freezeProbeInFlight = false;
     private volatile long freezeProbeArmedAtMs = 0L;
     private volatile long freezeProbeSeq = 0L;
@@ -634,6 +636,50 @@ public class MainActivity extends BridgeActivity {
             disarmForegroundFreezeWatchdog("webview_ready");
             hideNativeHomeFallback();
             revealWebViewAndDismissSplash(true);
+            flushPendingEnterAmbientModeToJs();
+        });
+    }
+
+    private void requestWakeFromDreamIfNeeded() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setTurnScreenOn(true);
+            } else if (getWindow() != null) {
+                @SuppressWarnings("deprecation")
+                int flag = WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON;
+                getWindow().addFlags(flag);
+            }
+        } catch (Throwable ignored) {
+            // Best-effort dream dismissal across Android TV builds
+        }
+    }
+
+    private void consumeEnterAmbientExtra(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(EXTRA_ENTER_AMBIENT_MODE, false)) {
+            intent.removeExtra(EXTRA_ENTER_AMBIENT_MODE);
+            pendingEnterAmbientMode = true;
+            requestWakeFromDreamIfNeeded();
+        }
+    }
+
+    private void flushPendingEnterAmbientModeToJs() {
+        if (!pendingEnterAmbientMode || !reactReady || rendererEvictedInBackground || nativeFallbackView != null) {
+            return;
+        }
+        final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv == null) {
+            return;
+        }
+        pendingEnterAmbientMode = false;
+        wv.post(() -> {
+            try {
+                wv.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('tv-enter-ambient'));",
+                    null
+                );
+            } catch (Throwable ignored) {
+                // Best-effort Ambient Mode handoff
+            }
         });
     }
 
@@ -1442,6 +1488,7 @@ public class MainActivity extends BridgeActivity {
         if (rootHost == null) {
             buildSplashAndWebViewHost();
         }
+        consumeEnterAmbientExtra(getIntent());
         applyImmersiveFullscreenMode();
         applyKeepScreenOnPreference();
         registerSmartCleanupScreenOffReceiver();
@@ -1758,6 +1805,7 @@ public class MainActivity extends BridgeActivity {
             rootHost.post(this::ensureWebViewFocus);
         }
         applyKeepScreenOnPreference();
+        flushPendingEnterAmbientModeToJs();
         scheduleActiveUiHeartbeatIfNeeded();
     }
 
@@ -1793,6 +1841,13 @@ public class MainActivity extends BridgeActivity {
         disarmForegroundFreezeWatchdog("onStop");
         dispatchLifecycleEventToJs("tv-app-background");
         pauseWebViewIfActive();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            try {
+                setTurnScreenOn(false);
+            } catch (Throwable ignored) {
+                // Ignore
+            }
+        }
         super.onStop();
         try {
             final WebView wv = getBridge() != null ? getBridge().getWebView() : null;
@@ -1875,6 +1930,8 @@ public class MainActivity extends BridgeActivity {
         if (intent != null) {
             setIntent(intent);
         }
+        boolean enterAmbient = intent != null && intent.getBooleanExtra(EXTRA_ENTER_AMBIENT_MODE, false);
+        consumeEnterAmbientExtra(intent);
         boolean wakeRecovery = intent != null && intent.getBooleanExtra("ambient_wake_recover", false);
         if (!rendererEvictedInBackground) {
             resumeWebViewIfPaused();
@@ -1896,18 +1953,22 @@ public class MainActivity extends BridgeActivity {
             if (rootHost != null) {
                 rootHost.post(this::ensureWebViewFocus);
             }
-            boolean isHomeIntent = intent == null
-                || intent.hasCategory(Intent.CATEGORY_HOME)
-                || intent.hasCategory("android.intent.category.LEANBACK_HOME")
-                || Intent.ACTION_MAIN.equals(intent.getAction());
-            if (isHomeIntent && !wakeRecovery && splashOverlay == null && getBridge() != null && getBridge().getWebView() != null) {
-                final WebView wv = getBridge().getWebView();
-                wv.post(() ->
-                    wv.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('tv-hardware-home'));",
-                        null
-                    )
-                );
+            if (enterAmbient) {
+                flushPendingEnterAmbientModeToJs();
+            } else {
+                boolean isHomeIntent = intent == null
+                    || intent.hasCategory(Intent.CATEGORY_HOME)
+                    || intent.hasCategory("android.intent.category.LEANBACK_HOME")
+                    || Intent.ACTION_MAIN.equals(intent.getAction());
+                if (isHomeIntent && !wakeRecovery && splashOverlay == null && getBridge() != null && getBridge().getWebView() != null) {
+                    final WebView wv = getBridge().getWebView();
+                    wv.post(() ->
+                        wv.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('tv-hardware-home'));",
+                            null
+                        )
+                    );
+                }
             }
         }
     }

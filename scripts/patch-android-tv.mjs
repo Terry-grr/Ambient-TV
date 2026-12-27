@@ -268,6 +268,28 @@ if (existingA11yServicePattern.test(manifest)) {
   manifest = manifest.replace('</application>', `\n${accessibilityServiceBlock}\n    </application>`);
 }
 
+const ambientDreamServiceBlock = `        <service
+            android:name=".AmbientDreamService"
+            android:label="@string/ambient_dream_label"
+            android:permission="android.permission.BIND_DREAM_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/ambient_dream_info" />
+        </service>`;
+
+const existingDreamServicePattern =
+  /[ \t]*<service\b[^>]*android:name="[^"]*\.AmbientDreamService"[^>]*>[\s\S]*?<\/service>\s*/;
+if (existingDreamServicePattern.test(manifest)) {
+  manifest = manifest.replace(existingDreamServicePattern, `${ambientDreamServiceBlock}\n\n    `);
+} else {
+  manifest = manifest.replace('</application>', `\n${ambientDreamServiceBlock}\n    </application>`);
+}
+
 const bootReceiverBlock = `        <receiver
             android:name=".BootLauncherReceiver"
             android:enabled="true"
@@ -509,6 +531,13 @@ if (fs.existsSync(javaPkgDir)) {
   console.log('Generated HomeButtonAccessibilityService.java.');
 
   fs.writeFileSync(
+    path.join(javaPkgDir, 'AmbientDreamService.java'),
+    readTemplate('java/AmbientDreamService.java'),
+    'utf8'
+  );
+  console.log('Generated AmbientDreamService.java.');
+
+  fs.writeFileSync(
     path.join(javaPkgDir, 'BootLauncherReceiver.java'),
     readTemplate('java/BootLauncherReceiver.java'),
     'utf8'
@@ -563,6 +592,13 @@ if (fs.existsSync(resDir)) {
     'utf8'
   );
   console.log('Installed home_accessibility_service_config.xml.');
+
+  fs.writeFileSync(
+    path.join(xmlDir, 'ambient_dream_info.xml'),
+    readTemplate('res/xml/ambient_dream_info.xml'),
+    'utf8'
+  );
+  console.log('Installed ambient_dream_info.xml.');
 
   const layoutDir = path.join(resDir, 'layout');
   fs.mkdirSync(layoutDir, { recursive: true });

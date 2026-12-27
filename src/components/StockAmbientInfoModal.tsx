@@ -119,14 +119,17 @@ export const StockAmbientInfoModal: React.FC<StockAmbientInfoModalProps> = ({
           </div>
 
           <div className="border-t border-white/10 pt-3">
-            <h4 className="font-semibold text-white">Built-in system &amp; ADB options</h4>
+            <h4 className="font-semibold text-white">Idle apps &amp; built-in screensaver diversion</h4>
             <p className="mt-1">
-              Android TV runs system-wide screensavers through its{' '}
-              <span className="font-medium text-white">DreamService</span> framework. If both menus
-              are locked down by Google TV on your model, you can configure Ambient albums from the
-              Google Home app on your phone, or disable the global screensaver over ADB with{' '}
-              <span className="font-mono text-[11px] text-white/90">screensaver_enabled</span> /{' '}
-              <span className="font-mono text-[11px] text-white/90">screensaver_components</span>.
+              When <span className="font-medium text-white">Prevent Stock On</span> is enabled and
+              the <span className="font-medium text-white">Ambient TV Home Button</span>{' '}
+              accessibility service is active, Android&apos;s idle screensaver trigger from other
+              apps is automatically diverted into Ambient TV Mode. You can also select{' '}
+              <span className="font-medium text-white">Ambient TV Mode</span> directly under{' '}
+              <span className="font-medium text-white">Open Screen Saver Settings</span> if your
+              TV firmware exposes it, or configure{' '}
+              <span className="font-mono text-[11px] text-white/90">screensaver_components</span>{' '}
+              over ADB.
             </p>
           </div>
 

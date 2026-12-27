@@ -3165,12 +3165,12 @@ export const AlbumPickerModal = forwardRef<
                     </div>
                     <p className="mt-0.5 text-xs text-white/65">
                       {preventStockAmbientMode
-                        ? 'Keep screen on is active while the launcher stays awake'
-                        : 'Keep screen on flag disabled · Default Android TV idle behavior applies'}
+                        ? 'Keeps the launcher awake and diverts idle app screensavers to Ambient TV Mode'
+                        : 'Keep screen on & screensaver diversion disabled · Default Android TV behavior applies'}
                     </p>
                     <p className="mt-0.5 text-[11px] leading-snug text-white/50">
-                      After a long period of idle the default screensaver will still start—it is not
-                      disabled, only the screen is kept active until the launcher goes to sleep.
+                      Requires the Ambient TV Home Button accessibility service to catch idle app
+                      screensavers automatically, or pick Ambient TV Mode in Screen Saver settings.
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5 pt-0.5">

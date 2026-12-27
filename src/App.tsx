@@ -3895,6 +3895,11 @@ export default function App() {
       suppressTouchWakeUntilRef.current = performance.now() + 900;
     };
 
+    const onEnterAmbient = () => {
+      setModal(null);
+      enterAmbientModeRef.current();
+    };
+
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keypress', onKeyPress, true);
     window.addEventListener('keyup', onKeyUp, true);
@@ -3907,6 +3912,7 @@ export default function App() {
     window.addEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
     window.addEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
     window.addEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
+    window.addEventListener('tv-enter-ambient', onEnterAmbient);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keypress', onKeyPress, true);
@@ -3920,6 +3926,7 @@ export default function App() {
       window.removeEventListener('tv-hardware-ok-longpress', onHardwareOkLongPress);
       window.removeEventListener('tv-hardware-ok-longpress-end', onHardwareOkLongPressEnd);
       window.removeEventListener('tv-suppress-touch-remote-wake', onSuppressTouchRemoteWake);
+      window.removeEventListener('tv-enter-ambient', onEnterAmbient);
       if (enterHoldTimerRef.current) window.clearTimeout(enterHoldTimerRef.current);
     };
   }, []);

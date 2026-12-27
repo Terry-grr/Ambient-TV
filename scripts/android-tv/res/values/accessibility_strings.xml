@@ -2,4 +2,5 @@
 <resources>
     <string name="accessibility_home_service_label">Ambient TV Home Button</string>
     <string name="accessibility_home_service_description">Intercepts the remote Home button and inspects active window focus on wake to return to Ambient TV Launcher without ADB. Double-press Home while on Ambient TV to open the stock launcher. Never reads screen text or personal data.</string>
+    <string name="ambient_dream_label">Ambient TV Mode</string>
 </resources>
