@@ -294,10 +294,10 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                         startAmbientModeFromDream(instance);
                     }
                 };
-                instance.wakeHandler.postDelayed(instance.pendingDreamRelaunchRunnable, 260L);
+                instance.wakeHandler.postDelayed(instance.pendingDreamRelaunchRunnable, 220L);
             };
             instance.wakeHandler.postDelayed(instance.pendingDreamBackRunnable, 180L);
-            instance.wakeHandler.postDelayed(instance.pendingDreamHomeRunnable, 1150L);
+            instance.wakeHandler.postDelayed(instance.pendingDreamHomeRunnable, 900L);
         });
     }
 
@@ -720,6 +720,9 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                         + " prevPkg=" + (lastForegroundPackage.isEmpty() ? "none" : lastForegroundPackage),
                     true
                 );
+                if (launched) {
+                    requestExitStockDream(HomeButtonAccessibilityService.this);
+                }
                 return;
             }
             if (Intent.ACTION_SCREEN_ON.equals(action)
