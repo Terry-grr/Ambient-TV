@@ -3,6 +3,8 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -41,11 +43,14 @@ import {
   MazeKey,
   PICKAXE_MAX_USES,
   PlayerAvatar,
+  pointKey,
+  PortalPair,
   samePoint,
   savePlayerAvatar,
   saveTreasureHuntState,
   SwitchGate,
   TREASURE_CATALOG,
+  TREASURE_VIEW_BUFFER,
   TREASURE_VIEW_COLS,
   TREASURE_VIEW_ROWS,
   TreasureHuntSaveState,
@@ -256,7 +261,25 @@ export const TreasureHuntOverlay = forwardRef<
   const [pauseFocus, setPauseFocus] = useState<number>(0);
   const [completeFocus, setCompleteFocus] = useState<number>(0);
   const [notice, setNotice] = useState<string | null>(null);
-  const [bumpKey, setBumpKey] = useState<number>(0);
+  const viewportFrameRef = useRef<HTMLDivElement | null>(null);
+  const mazeStripRef = useRef<HTMLDivElement | null>(null);
+  const prevCamRef = useRef<{ level: number; x: number; y: number } | null>(null);
+  const glideRafRef = useRef<number | null>(null);
+
+  const triggerBump = useCallback((dir?: TreasureHuntDirection) => {
+    const el = viewportFrameRef.current;
+    if (!el || typeof el.animate !== 'function') return;
+    const bx = dir === 'left' ? -3 : dir === 'right' ? 3 : 0;
+    const by = dir === 'up' ? -3 : dir === 'down' ? 3 : 0;
+    el.animate(
+      [
+        { transform: 'translate3d(0, 0, 0)' },
+        { transform: `translate3d(${bx}px, ${by}px, 0)` },
+        { transform: 'translate3d(0, 0, 0)' },
+      ],
+      { duration: 110, easing: 'ease-out' }
+    );
+  }, []);
 
   const playerNamesRef = useRef(playerNames);
   playerNamesRef.current = playerNames;
@@ -718,7 +741,7 @@ export const TreasureHuntOverlay = forwardRef<
       const ny = cur.playerPos.y + dy;
 
       if (nx < 0 || ny < 0 || nx >= cur.size || ny >= cur.size) {
-        setBumpKey((k) => k + 1);
+        triggerBump(dir);
         return;
       }
 
@@ -740,10 +763,10 @@ export const TreasureHuntOverlay = forwardRef<
           : 0;
       let nextHasPickaxe = Boolean(cur.hasPickaxe) && nextPickaxeUses > 0;
 
-      // Wall collision: outer borders never break; Pickaxe breaks non-vault interior walls in 1 hit (5 uses); grey walls crack over 3 hits
+      // Wall collision: outer borders never break; Pickaxe breaks grey bricks in 1 hit (0 uses) and non-vault solid walls in 1 hit (-1 use); bare-handed cracks grey bricks over 3 hits
       if (cur.grid[ny][nx] !== 1) {
         if (isOuterMazeWall(nx, ny, cur.size)) {
-          setBumpKey((k) => k + 1);
+          triggerBump(dir);
           return;
         }
 
@@ -752,22 +775,24 @@ export const TreasureHuntOverlay = forwardRef<
 
         if (nextHasPickaxe && nextPickaxeUses > 0) {
           if (isVaultWall) {
-            setBumpKey((k) => k + 1);
+            triggerBump(dir);
             showBriefNotice('Vault wall — find the Key!');
             return;
           }
           const nextGrid = cur.grid.map((row, ry) =>
             ry === ny ? row.map((cell, rx) => (rx === nx ? 1 : cell)) : row
           );
-          const nextBreakable =
-            bwIdx >= 0
-              ? breakableWalls.filter((_, idx) => idx !== bwIdx)
-              : breakableWalls;
+          const isGreyBrick = bwIdx >= 0;
+          const nextBreakable = isGreyBrick
+            ? breakableWalls.filter((_, idx) => idx !== bwIdx)
+            : breakableWalls;
           const nextBroken = [
             ...brokenWalls,
-            { x: nx, y: ny, ...(bwIdx >= 0 ? { wasBreakable: true } : {}) },
+            { x: nx, y: ny, ...(isGreyBrick ? { wasBreakable: true } : {}) },
           ];
-          const remainingUses = Math.max(0, nextPickaxeUses - 1);
+          const remainingUses = isGreyBrick
+            ? nextPickaxeUses
+            : Math.max(0, nextPickaxeUses - 1);
           const stillHasPickaxe = remainingUses > 0;
           const updatedWall: TreasureHuntSaveState = {
             ...cur,
@@ -780,9 +805,11 @@ export const TreasureHuntOverlay = forwardRef<
           };
           gameRef.current = updatedWall;
           setGame(updatedWall);
-          setBumpKey((k) => k + 1);
+          triggerBump(dir);
           showBriefNotice(
-            stillHasPickaxe
+            isGreyBrick
+              ? 'Brick broken! (No pickaxe use)'
+              : stillHasPickaxe
               ? `Wall broken! (${remainingUses} ${remainingUses === 1 ? 'use' : 'uses'} left)`
               : 'Wall broken! Pickaxe broke!'
           );
@@ -809,7 +836,7 @@ export const TreasureHuntOverlay = forwardRef<
             };
             gameRef.current = updatedWall;
             setGame(updatedWall);
-            setBumpKey((k) => k + 1);
+            triggerBump(dir);
             showBriefNotice('Wall broken!');
             return;
           }
@@ -824,14 +851,14 @@ export const TreasureHuntOverlay = forwardRef<
           };
           gameRef.current = updatedWall;
           setGame(updatedWall);
-          setBumpKey((k) => k + 1);
+          triggerBump(dir);
           showBriefNotice(
             nextHits === 1 ? 'Crack! (2 hits left)' : 'Almost broken! (1 hit left)'
           );
           return;
         }
 
-        setBumpKey((k) => k + 1);
+        triggerBump(dir);
         return;
       }
 
@@ -846,7 +873,7 @@ export const TreasureHuntOverlay = forwardRef<
         (s) => !s.activated && s.gatePos.x === nx && s.gatePos.y === ny
       );
       if (blockingGate) {
-        setBumpKey((k) => k + 1);
+        triggerBump(dir);
         showBriefNotice('Find the Teal Switch!');
         return;
       }
@@ -859,7 +886,7 @@ export const TreasureHuntOverlay = forwardRef<
       if (lockedDoor) {
         const keyIdx = nextHeldKeys.indexOf(lockedDoor.color);
         if (keyIdx === -1) {
-          setBumpKey((k) => k + 1);
+          triggerBump(dir);
           showBriefNotice(`Find the ${labelForKey(lockedDoor.color)} Key first!`);
           return;
         }
@@ -1074,7 +1101,7 @@ export const TreasureHuntOverlay = forwardRef<
         showBriefNotice(stepNotice);
       }
     },
-    [showBriefNotice, clearNoticeTimer, updateBestLevel]
+    [showBriefNotice, clearNoticeTimer, updateBestLevel, triggerBump]
   );
 
   const handleDirection = useCallback(
@@ -1634,11 +1661,71 @@ export const TreasureHuntOverlay = forwardRef<
 
   const visibleCols = game ? Math.min(game.size, TREASURE_VIEW_COLS) : 10;
   const visibleRows = game ? Math.min(game.size, TREASURE_VIEW_ROWS) : 10;
-  const gridColsClass = visibleCols >= 12 ? 'grid-cols-12' : 'grid-cols-10';
+  const bufStartX = game ? Math.max(0, game.camera.x - TREASURE_VIEW_BUFFER) : 0;
+  const bufEndX = game
+    ? Math.min(game.size - 1, game.camera.x + visibleCols - 1 + TREASURE_VIEW_BUFFER)
+    : 0;
+  const bufStartY = game ? Math.max(0, game.camera.y - TREASURE_VIEW_BUFFER) : 0;
+  const bufEndY = game
+    ? Math.min(game.size - 1, game.camera.y + visibleRows - 1 + TREASURE_VIEW_BUFFER)
+    : 0;
+  const bufCols = game ? bufEndX - bufStartX + 1 : 0;
+  const bufRows = game ? bufEndY - bufStartY + 1 : 0;
+  const baseOffsetX = game ? game.camera.x - bufStartX : 0;
+  const baseOffsetY = game ? game.camera.y - bufStartY : 0;
   const canScrollLeft = Boolean(game && game.camera.x > 0);
   const canScrollRight = Boolean(game && game.camera.x + visibleCols < game.size);
   const canScrollUp = Boolean(game && game.camera.y > 0);
   const canScrollDown = Boolean(game && game.camera.y + visibleRows < game.size);
+
+  // Smooth GPU-composited slide on single-tile camera steps; instant cut on portal warps/level loads
+  useLayoutEffect(() => {
+    const el = mazeStripRef.current;
+    if (glideRafRef.current !== null) {
+      window.cancelAnimationFrame(glideRafRef.current);
+      glideRafRef.current = null;
+    }
+    if (phase !== 'PLAYING' || !game || !el) {
+      prevCamRef.current = null;
+      return;
+    }
+    const targetTransform = `translate3d(calc(${-baseOffsetX} * (var(--th-tile) + 2px)), calc(${-baseOffsetY} * (var(--th-tile) + 2px)), 0)`;
+    const prev = prevCamRef.current;
+    prevCamRef.current = { level: game.level, x: game.camera.x, y: game.camera.y };
+
+    if (prev && prev.level === game.level) {
+      const dx = game.camera.x - prev.x;
+      const dy = game.camera.y - prev.y;
+      if ((dx !== 0 || dy !== 0) && Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
+        const startOffsetX = -(baseOffsetX - dx);
+        const startOffsetY = -(baseOffsetY - dy);
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(calc(${startOffsetX} * (var(--th-tile) + 2px)), calc(${startOffsetY} * (var(--th-tile) + 2px)), 0)`;
+        // Commit starting frame before enabling the transition to the target offset
+        void el.offsetHeight;
+        glideRafRef.current = window.requestAnimationFrame(() => {
+          glideRafRef.current = null;
+          const node = mazeStripRef.current;
+          if (!node) return;
+          node.style.transition = 'transform 140ms ease-out';
+          node.style.transform = targetTransform;
+        });
+        return;
+      }
+    }
+
+    el.style.transition = 'none';
+    el.style.transform = targetTransform;
+  }, [phase, game?.level, game?.camera.x, game?.camera.y, baseOffsetX, baseOffsetY]);
+
+  useEffect(() => {
+    return () => {
+      if (glideRafRef.current !== null) {
+        window.cancelAnimationFrame(glideRafRef.current);
+        glideRafRef.current = null;
+      }
+    };
+  }, []);
 
   const isSaveNameMode = phase === 'SAVE_NAME';
 
@@ -1651,6 +1738,63 @@ export const TreasureHuntOverlay = forwardRef<
   const activeBreakableWalls = game?.breakableWalls ?? [];
   const activePickaxe = game?.pickaxe ?? null;
   const activeExtraPickaxes = game?.extraPickaxes ?? [];
+
+  // O(1) coordinate lookup maps rebuilt only when entity arrays change
+  const mazeIndex = useMemo(() => {
+    const unopenedDoors = new Map<string, LockedDoor>();
+    for (const d of game?.doors ?? []) {
+      if (!d.opened) unopenedDoors.set(pointKey(d.pos.x, d.pos.y), d);
+    }
+    const closedGates = new Set<string>();
+    const floorSwitches = new Map<string, SwitchGate>();
+    for (const s of game?.switches ?? []) {
+      floorSwitches.set(pointKey(s.switchPos.x, s.switchPos.y), s);
+      if (!s.activated) closedGates.add(pointKey(s.gatePos.x, s.gatePos.y));
+    }
+    const uncollectedKeys = new Map<string, MazeKey>();
+    for (const k of game?.keys ?? []) {
+      if (!k.collected) uncollectedKeys.set(pointKey(k.pos.x, k.pos.y), k);
+    }
+    const uncollectedCoins = new Set<string>();
+    for (const c of game?.bonusCoins ?? []) {
+      if (!c.collected) uncollectedCoins.add(pointKey(c.x, c.y));
+    }
+    const portals = new Map<string, PortalPair>();
+    for (const p of game?.portals ?? []) {
+      portals.set(pointKey(p.a.x, p.a.y), p);
+      portals.set(pointKey(p.b.x, p.b.y), p);
+    }
+    const breakableWalls = new Map<string, BreakableWall>();
+    for (const bw of game?.breakableWalls ?? []) {
+      breakableWalls.set(pointKey(bw.x, bw.y), bw);
+    }
+    const uncollectedPickaxes = new Set<string>();
+    if (game?.pickaxe && !game.pickaxe.collected) {
+      uncollectedPickaxes.add(pointKey(game.pickaxe.pos.x, game.pickaxe.pos.y));
+    }
+    for (const p of game?.extraPickaxes ?? []) {
+      if (!p.collected) uncollectedPickaxes.add(pointKey(p.pos.x, p.pos.y));
+    }
+    return {
+      unopenedDoors,
+      closedGates,
+      floorSwitches,
+      uncollectedKeys,
+      uncollectedCoins,
+      portals,
+      breakableWalls,
+      uncollectedPickaxes,
+    };
+  }, [
+    game?.doors,
+    game?.switches,
+    game?.keys,
+    game?.bonusCoins,
+    game?.portals,
+    game?.breakableWalls,
+    game?.pickaxe,
+    game?.extraPickaxes,
+  ]);
   const activePickaxeUses =
     typeof game?.pickaxeUses === 'number'
       ? Math.max(0, Math.floor(game.pickaxeUses))
@@ -2283,96 +2427,96 @@ export const TreasureHuntOverlay = forwardRef<
               )}
 
               <div
-                key={`maze-bump-${bumpKey}`}
-                role="grid"
-                aria-label={`Treasure Hunt maze level ${game.level}`}
-                className={`grid ${gridColsClass} gap-[2px] rounded-xl bg-[#050608] p-1`}
+                ref={viewportFrameRef}
+                className="rounded-xl bg-[#050608] p-1 [--th-tile:36px] sm:[--th-tile:40px]"
               >
-                {Array.from({ length: visibleRows }, (_, ry) => {
-                  const wy = game.camera.y + ry;
-                  return Array.from({ length: visibleCols }, (_, rx) => {
-                    const wx = game.camera.x + rx;
-                    const isWall = game.grid[wy]?.[wx] !== 1;
-                    const isPlayer =
-                      game.playerPos.x === wx && game.playerPos.y === wy;
-                    const isTreasure =
-                      !game.treasureCollected &&
-                      game.treasurePos.x === wx &&
-                      game.treasurePos.y === wy;
-                    const isEntrance =
-                      game.entrancePos.x === wx && game.entrancePos.y === wy;
-                    const isExit =
-                      game.exitPos.x === wx && game.exitPos.y === wy;
+                <div
+                  className="relative overflow-hidden"
+                  style={{
+                    width: `calc(${visibleCols} * var(--th-tile) + ${Math.max(0, visibleCols - 1)} * 2px)`,
+                    height: `calc(${visibleRows} * var(--th-tile) + ${Math.max(0, visibleRows - 1)} * 2px)`,
+                  }}
+                >
+                  <div
+                    ref={mazeStripRef}
+                    role="grid"
+                    aria-label={`Treasure Hunt maze level ${game.level}`}
+                    className="grid gap-[2px] will-change-transform"
+                    style={{
+                      gridTemplateColumns: `repeat(${bufCols}, var(--th-tile))`,
+                      gridTemplateRows: `repeat(${bufRows}, var(--th-tile))`,
+                      width: `calc(${bufCols} * var(--th-tile) + ${Math.max(0, bufCols - 1)} * 2px)`,
+                      height: `calc(${bufRows} * var(--th-tile) + ${Math.max(0, bufRows - 1)} * 2px)`,
+                      transform: `translate3d(calc(${-baseOffsetX} * (var(--th-tile) + 2px)), calc(${-baseOffsetY} * (var(--th-tile) + 2px)), 0)`,
+                    }}
+                  >
+                    {Array.from({ length: bufRows }, (_, ry) => {
+                      const wy = bufStartY + ry;
+                      return Array.from({ length: bufCols }, (_, rx) => {
+                        const wx = bufStartX + rx;
+                        const key = pointKey(wx, wy);
+                        const isWall = game.grid[wy]?.[wx] !== 1;
+                        const isPlayer =
+                          game.playerPos.x === wx && game.playerPos.y === wy;
+                        const isTreasure =
+                          !game.treasureCollected &&
+                          game.treasurePos.x === wx &&
+                          game.treasurePos.y === wy;
+                        const isEntrance =
+                          game.entrancePos.x === wx && game.entrancePos.y === wy;
+                        const isExit =
+                          game.exitPos.x === wx && game.exitPos.y === wy;
 
-                    const cellPos = { x: wx, y: wy };
-                    const unopenedDoor = activeDoors.find(
-                      (d) => !d.opened && samePoint(d.pos, cellPos)
-                    );
-                    const closedGate = activeSwitches.some(
-                      (s) => !s.activated && samePoint(s.gatePos, cellPos)
-                    );
-                    const uncollectedKey = activeKeys.find(
-                      (k) => !k.collected && samePoint(k.pos, cellPos)
-                    );
-                    const uncollectedCoin = activeBonusCoins.some(
-                      (c) => !c.collected && c.x === wx && c.y === wy
-                    );
-                    const floorSwitch = activeSwitches.find((s) =>
-                      samePoint(s.switchPos, cellPos)
-                    );
-                    const portal = activePortals.find(
-                      (p) => samePoint(p.a, cellPos) || samePoint(p.b, cellPos)
-                    );
-                    const breakableWall = isWall
-                      ? activeBreakableWalls.find((bw) => bw.x === wx && bw.y === wy)
-                      : undefined;
-                    const uncollectedPickaxe = Boolean(
-                      !isWall &&
-                        ((activePickaxe &&
-                          !activePickaxe.collected &&
-                          samePoint(activePickaxe.pos, cellPos)) ||
-                          activeExtraPickaxes.some(
-                            (p) => !p.collected && samePoint(p.pos, cellPos)
-                          ))
-                    );
+                        const unopenedDoor = mazeIndex.unopenedDoors.get(key);
+                        const closedGate = mazeIndex.closedGates.has(key);
+                        const uncollectedKey = mazeIndex.uncollectedKeys.get(key);
+                        const uncollectedCoin = mazeIndex.uncollectedCoins.has(key);
+                        const floorSwitch = mazeIndex.floorSwitches.get(key);
+                        const portal = mazeIndex.portals.get(key);
+                        const breakableWall = isWall
+                          ? mazeIndex.breakableWalls.get(key)
+                          : undefined;
+                        const uncollectedPickaxe =
+                          !isWall && mazeIndex.uncollectedPickaxes.has(key);
 
-                    const isOuterWall = isWall && isOuterMazeWall(wx, wy, game.size);
-                    const tileClass = isWall
-                      ? breakableWall
-                        ? 'overflow-hidden bg-[#0E131D]'
-                        : isOuterWall
-                        ? 'border border-zinc-300/60 bg-zinc-400/75'
-                        : 'border border-sky-400/25 bg-sky-950/80'
-                      : unopenedDoor
-                      ? unopenedDoor.color === 'ruby'
-                        ? 'border border-rose-400/60 bg-rose-950/55'
-                        : 'border border-amber-300/60 bg-amber-950/55'
-                      : closedGate
-                      ? 'border border-teal-300/55 bg-teal-950/55'
-                      : isExit && game.treasureCollected
-                      ? 'border border-emerald-300/60 bg-emerald-500/20'
-                      : isTreasure
-                      ? 'border border-amber-300/50 bg-amber-400/15'
-                      : uncollectedPickaxe
-                      ? 'border border-amber-300/55 bg-amber-400/12'
-                      : portal
-                      ? portal.id === 'b'
-                        ? 'border border-orange-300/45 bg-orange-500/12'
-                        : 'border border-purple-300/45 bg-purple-500/15'
-                      : floorSwitch
-                      ? 'border border-teal-300/35 bg-teal-500/10'
-                      : 'bg-[#0E131D]';
+                        const isOuterWall =
+                          isWall && isOuterMazeWall(wx, wy, game.size);
+                        const tileClass = isWall
+                          ? breakableWall
+                            ? 'overflow-hidden bg-[#0E131D]'
+                            : isOuterWall
+                            ? 'border border-zinc-300/60 bg-zinc-400/75'
+                            : 'border border-sky-400/25 bg-sky-950/80'
+                          : unopenedDoor
+                          ? unopenedDoor.color === 'ruby'
+                            ? 'border border-rose-400/60 bg-rose-950/55'
+                            : 'border border-amber-300/60 bg-amber-950/55'
+                          : closedGate
+                          ? 'border border-teal-300/55 bg-teal-950/55'
+                          : isExit && game.treasureCollected
+                          ? 'border border-emerald-300/60 bg-emerald-500/20'
+                          : isTreasure
+                          ? 'border border-amber-300/50 bg-amber-400/15'
+                          : uncollectedPickaxe
+                          ? 'border border-amber-300/55 bg-amber-400/12'
+                          : portal
+                          ? portal.id === 'b'
+                            ? 'border border-orange-300/45 bg-orange-500/12'
+                            : 'border border-purple-300/45 bg-purple-500/15'
+                          : floorSwitch
+                          ? 'border border-teal-300/35 bg-teal-500/10'
+                          : 'bg-[#0E131D]';
 
-                    return (
-                      <div
-                        key={`${rx}-${ry}`}
-                        className={`flex h-9 w-9 items-center justify-center rounded-md sm:h-10 sm:w-10 ${tileClass}`}
-                      >
-                        {isWall ? (
-                          breakableWall ? (
-                            <BreakableWallIcon
-                              hits={breakableWall.hits}
-                              className="h-full w-full"
+                        return (
+                          <div
+                            key={key}
+                            className={`flex h-9 w-9 items-center justify-center rounded-md sm:h-10 sm:w-10 ${tileClass}`}
+                          >
+                            {isWall ? (
+                              breakableWall ? (
+                                <BreakableWallIcon
+                                  hits={breakableWall.hits}
+                                  className="h-full w-full"
                             />
                           ) : null
                         ) : isPlayer ? (
@@ -2428,6 +2572,8 @@ export const TreasureHuntOverlay = forwardRef<
                     );
                   });
                 })}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2647,11 +2793,13 @@ export const TreasureHuntOverlay = forwardRef<
                   </div>
                 </div>
 
-                {notice && (
-                  <p className="rounded-xl border border-amber-300/35 bg-amber-400/10 px-2.5 py-2 text-center text-xs font-medium text-amber-100">
-                    {notice}
-                  </p>
-                )}
+                <div className="min-h-[34px]">
+                  {notice && (
+                    <p className="rounded-xl border border-amber-300/35 bg-amber-400/10 px-2.5 py-2 text-center text-xs font-medium text-amber-100">
+                      {notice}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <p className="text-center text-xs text-white/45">

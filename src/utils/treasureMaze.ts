@@ -130,6 +130,7 @@ export const TREASURE_SAVES_MAP_STORAGE_KEY = 'ambient_tv_treasure_saves';
 export const TREASURE_AVATARS_STORAGE_KEY = 'ambient_tv_treasure_avatars';
 export const TREASURE_VIEW_COLS = 12;
 export const TREASURE_VIEW_ROWS = 10;
+export const TREASURE_VIEW_BUFFER = 2;
 export const TREASURE_LOOK_AHEAD = 3;
 export const MIN_MAZE_SIZE = 10;
 export const MAX_MAZE_SIZE = 24;
