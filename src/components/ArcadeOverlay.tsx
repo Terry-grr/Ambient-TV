@@ -240,7 +240,7 @@ const GAME_LOADING_FALLBACK = (
 );
 
 export interface ArcadeOverlayHandle {
-  handleDirection: (dir: SnakeDirection) => void;
+  handleDirection: (dir: SnakeDirection, options?: { isRepeat?: boolean }) => void;
   handleConfirm: () => void;
   handleBack: () => void;
   handleHome?: () => boolean;
@@ -432,42 +432,43 @@ export const ArcadeOverlay = forwardRef<
     setActiveGame(null);
   }, [refreshPlayers]);
 
-  const handleDirection = useCallback((dir: SnakeDirection) => {
-    if (
-      activeGameRef.current === 'snake-one' ||
-      activeGameRef.current === 'snake'
-    ) {
-      snakeRef.current?.handleDirection(dir);
-      return;
-    }
-    if (activeGameRef.current === 'block-breaker') {
-      blockBreakerRef.current?.handleDirection(dir);
-      return;
-    }
-    if (activeGameRef.current === 'soar') {
-      soarRef.current?.handleDirection(dir);
-      return;
-    }
-    if (activeGameRef.current === 'soar2') {
-      soar2Ref.current?.handleDirection(dir);
-      return;
-    }
-    if (activeGameRef.current === 'emoji-match') {
-      emojiMatchRef.current?.handleDirection(dir);
-      return;
-    }
-    if (activeGameRef.current === 'math_make10') {
-      makeTenRef.current?.handleDirection(dir);
-      return;
-    }
-    if (activeGameRef.current === 'memory_match') {
-      memoryMatchRef.current?.handleDirection(dir);
-      return;
-    }
-    if (activeGameRef.current === 'treasure_hunt') {
-      treasureHuntRef.current?.handleDirection(dir);
-      return;
-    }
+  const handleDirection = useCallback(
+    (dir: SnakeDirection, options?: { isRepeat?: boolean }) => {
+      if (
+        activeGameRef.current === 'snake-one' ||
+        activeGameRef.current === 'snake'
+      ) {
+        snakeRef.current?.handleDirection(dir);
+        return;
+      }
+      if (activeGameRef.current === 'block-breaker') {
+        blockBreakerRef.current?.handleDirection(dir);
+        return;
+      }
+      if (activeGameRef.current === 'soar') {
+        soarRef.current?.handleDirection(dir);
+        return;
+      }
+      if (activeGameRef.current === 'soar2') {
+        soar2Ref.current?.handleDirection(dir);
+        return;
+      }
+      if (activeGameRef.current === 'emoji-match') {
+        emojiMatchRef.current?.handleDirection(dir);
+        return;
+      }
+      if (activeGameRef.current === 'math_make10') {
+        makeTenRef.current?.handleDirection(dir);
+        return;
+      }
+      if (activeGameRef.current === 'memory_match') {
+        memoryMatchRef.current?.handleDirection(dir);
+        return;
+      }
+      if (activeGameRef.current === 'treasure_hunt') {
+        treasureHuntRef.current?.handleDirection(dir, options);
+        return;
+      }
     if (activeGameRef.current === 'dots_and_boxes') {
       dotsAndBoxesRef.current?.handleDirection(dir);
       return;

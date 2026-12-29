@@ -3041,9 +3041,9 @@ export default function App() {
 
   // Unified D-Pad Direction Handler (Keyboard + Touch Remote + Modal Spatial Navigation)
   const handleDirection = useCallback(
-    (dir: 'up' | 'down' | 'left' | 'right') => {
+    (dir: 'up' | 'down' | 'left' | 'right', options?: { isRepeat?: boolean }) => {
       if (snakeArcadeOpen && screen === 'apps-drawer' && !modal) {
-        snakeArcadeRef.current?.handleDirection(dir);
+        snakeArcadeRef.current?.handleDirection(dir, options);
         return;
       }
       if (modal) {
@@ -3636,12 +3636,12 @@ export default function App() {
       const elapsed = now - lastDpadDispatchRef.current;
       const sameDir = dir === lastDpadDirRef.current;
       if (snakeArcadeOpenRef.current) {
-        if (sameDir && elapsed < (isRepeat ? 115 : 65)) {
+        if (sameDir && elapsed < (isRepeat ? 125 : 80)) {
           return;
         }
         lastDpadDispatchRef.current = now;
         lastDpadDirRef.current = dir;
-        handleDirectionRef.current(dir);
+        handleDirectionRef.current(dir, { isRepeat });
         return;
       }
       if (isRepeat) {
@@ -3653,7 +3653,7 @@ export default function App() {
       }
       lastDpadDispatchRef.current = now;
       lastDpadDirRef.current = dir;
-      handleDirectionRef.current(dir);
+      handleDirectionRef.current(dir, { isRepeat });
     },
     []
   );

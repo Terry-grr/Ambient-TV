@@ -75,7 +75,10 @@ import {
 export type TreasureHuntDirection = 'up' | 'down' | 'left' | 'right';
 
 export interface TreasureHuntHandle {
-  handleDirection: (dir: TreasureHuntDirection) => void;
+  handleDirection: (
+    dir: TreasureHuntDirection,
+    options?: { isRepeat?: boolean }
+  ) => void;
   handleConfirm: () => void;
   handleBack: () => void;
   handleHome?: () => boolean;
@@ -195,6 +198,116 @@ function totalTreasureCount(inv: Partial<Record<TreasureKind, number>>): number 
   return sum;
 }
 
+interface TreasureMazeTileProps {
+  isWall: boolean;
+  isOuterWall: boolean;
+  breakableHits: 0 | 1 | 2 | -1;
+  doorColor: KeyColor | null;
+  isClosedGate: boolean;
+  isTreasure: boolean;
+  treasureKind: TreasureKind;
+  keyColor: KeyColor | null;
+  hasPickaxe: boolean;
+  hasCoin: boolean;
+  isExit: boolean;
+  exitOpen: boolean;
+  switchActivated: -1 | 0 | 1;
+  portalId: 'a' | 'b' | null;
+  isEntrance: boolean;
+}
+
+const TreasureMazeTile = React.memo<TreasureMazeTileProps>(
+  ({
+    isWall,
+    isOuterWall,
+    breakableHits,
+    doorColor,
+    isClosedGate,
+    isTreasure,
+    treasureKind,
+    keyColor,
+    hasPickaxe,
+    hasCoin,
+    isExit,
+    exitOpen,
+    switchActivated,
+    portalId,
+    isEntrance,
+  }) => {
+    const tileClass = isWall
+      ? breakableHits >= 0
+        ? 'overflow-hidden bg-[#0E131D]'
+        : isOuterWall
+        ? 'border border-zinc-300/60 bg-zinc-400/75'
+        : 'border border-sky-400/25 bg-sky-950/80'
+      : doorColor
+      ? doorColor === 'ruby'
+        ? 'border border-rose-400/60 bg-rose-950/55'
+        : 'border border-amber-300/60 bg-amber-950/55'
+      : isClosedGate
+      ? 'border border-teal-300/55 bg-teal-950/55'
+      : isExit && exitOpen
+      ? 'border border-emerald-300/60 bg-emerald-500/20'
+      : isTreasure
+      ? 'border border-amber-300/50 bg-amber-400/15'
+      : hasPickaxe
+      ? 'border border-amber-300/55 bg-amber-400/12'
+      : portalId
+      ? portalId === 'b'
+        ? 'border border-orange-300/45 bg-orange-500/12'
+        : 'border border-purple-300/45 bg-purple-500/15'
+      : switchActivated >= 0
+      ? 'border border-teal-300/35 bg-teal-500/10'
+      : 'bg-[#0E131D]';
+
+    return (
+      <div
+        className={`flex h-full w-full items-center justify-center rounded-md ${tileClass}`}
+      >
+        {isWall ? (
+          breakableHits >= 0 ? (
+            <BreakableWallIcon
+              hits={breakableHits as 0 | 1 | 2}
+              className="h-full w-full"
+            />
+          ) : null
+        ) : doorColor ? (
+          <LockedDoorIcon color={doorColor} className="h-[78%] w-[78%]" />
+        ) : isClosedGate ? (
+          <GateBarrierIcon className="h-[78%] w-[78%]" />
+        ) : isTreasure ? (
+          <TreasureSvgIcon kind={treasureKind} className="h-[72%] w-[72%]" />
+        ) : keyColor ? (
+          <KeyItemIcon color={keyColor} className="h-[70%] w-[70%]" />
+        ) : hasPickaxe ? (
+          <PickaxeIcon className="h-[72%] w-[72%]" />
+        ) : hasCoin ? (
+          <BonusCoinIcon className="h-[60%] w-[60%]" />
+        ) : isExit ? (
+          <DoorMarkerIcon
+            kind={exitOpen ? 'exit-open' : 'exit-locked'}
+            className="h-[72%] w-[72%]"
+          />
+        ) : switchActivated >= 0 ? (
+          <FloorSwitchIcon
+            activated={switchActivated === 1}
+            className="h-[70%] w-[70%]"
+          />
+        ) : portalId ? (
+          <PortalPadIcon id={portalId} className="h-[78%] w-[78%]" />
+        ) : isEntrance ? (
+          <DoorMarkerIcon
+            kind="entrance"
+            className="h-[70%] w-[70%] opacity-75"
+          />
+        ) : null}
+      </div>
+    );
+  }
+);
+
+TreasureMazeTile.displayName = 'TreasureMazeTile';
+
 export const TreasureHuntOverlay = forwardRef<
   TreasureHuntHandle,
   TreasureHuntOverlayProps
@@ -229,6 +342,10 @@ export const TreasureHuntOverlay = forwardRef<
   const noticeTimerRef = useRef<number | null>(null);
   const lastDirAtRef = useRef<number>(0);
   const lastDirRef = useRef<TreasureHuntDirection | null>(null);
+  const lastMoveCommitAtRef = useRef<number>(0);
+  const cameraScrollLockUntilRef = useRef<number>(0);
+  const lastPlayerMoveAtRef = useRef<number>(0);
+  const lastWallBreakAtRef = useRef<number>(0);
 
   const onBackToArcadeRef = useRef(onBackToArcade);
   onBackToArcadeRef.current = onBackToArcade;
@@ -590,8 +707,11 @@ export const TreasureHuntOverlay = forwardRef<
     pickerAvatarDirtyRef.current = false;
     pickerAvatarRef.current = initialAvatar;
     setPickerAvatar(initialAvatar);
-    const initialFocus: NamePickerFocus =
-      names.length > 0 ? { kind: 'quick', index: 0 } : { kind: 'input' };
+    const initialFocus: NamePickerFocus = prefill
+      ? { kind: 'primary' }
+      : names.length > 0
+      ? { kind: 'quick', index: 0 }
+      : { kind: 'input' };
     nameFocusRef.current = initialFocus;
     setNameFocus(initialFocus);
     phaseRef.current = 'SAVE_NAME';
@@ -761,7 +881,7 @@ export const TreasureHuntOverlay = forwardRef<
   );
 
   const attemptMove = useCallback(
-    (dir: TreasureHuntDirection) => {
+    (dir: TreasureHuntDirection, isRepeat: boolean = false) => {
       if (phaseRef.current !== 'PLAYING') return;
       const cur = gameRef.current;
       if (!cur) return;
@@ -803,6 +923,7 @@ export const TreasureHuntOverlay = forwardRef<
 
         const bwIdx = breakableWalls.findIndex((bw) => bw.x === nx && bw.y === ny);
         const isVaultWall = vaultWalls.some((vw) => vw.x === nx && vw.y === ny);
+        const nowMs = performance.now();
 
         if (nextHasPickaxe && nextPickaxeUses > 0) {
           if (isVaultWall) {
@@ -810,10 +931,20 @@ export const TreasureHuntOverlay = forwardRef<
             showBriefNotice('Vault wall — find the Key!');
             return;
           }
+          // Require a deliberate fresh press to spend pickaxe uses so walking/holding or camera-scroll bounces never smash walls accidentally
+          const isGreyBrick = bwIdx >= 0;
+          if (
+            isRepeat ||
+            (!isGreyBrick &&
+              (nowMs - lastPlayerMoveAtRef.current < 320 ||
+                nowMs - lastWallBreakAtRef.current < 300))
+          ) {
+            triggerBump(dir);
+            return;
+          }
           const nextGrid = cur.grid.map((row, ry) =>
             ry === ny ? row.map((cell, rx) => (rx === nx ? 1 : cell)) : row
           );
-          const isGreyBrick = bwIdx >= 0;
           const nextBreakable = isGreyBrick
             ? breakableWalls.filter((_, idx) => idx !== bwIdx)
             : breakableWalls;
@@ -834,6 +965,7 @@ export const TreasureHuntOverlay = forwardRef<
             pickaxeUses: remainingUses,
             updatedAt: Date.now(),
           };
+          lastWallBreakAtRef.current = nowMs;
           gameRef.current = updatedWall;
           setGame(updatedWall);
           triggerBump(dir);
@@ -1085,6 +1217,7 @@ export const TreasureHuntOverlay = forwardRef<
         pickaxeUses: nextPickaxeUses,
         updatedAt: Date.now(),
       };
+      lastPlayerMoveAtRef.current = performance.now();
       gameRef.current = updated;
       setGame(updated);
 
@@ -1136,11 +1269,24 @@ export const TreasureHuntOverlay = forwardRef<
   );
 
   const handleDirection = useCallback(
-    (dir: TreasureHuntDirection) => {
+    (dir: TreasureHuntDirection, options?: { isRepeat?: boolean }) => {
       const curPhase = phaseRef.current;
+      const isRepeat = Boolean(options?.isRepeat);
       const nowMs = performance.now();
-      const minGapMs = curPhase === 'PLAYING' ? 110 : 90;
-      if (lastDirRef.current === dir && nowMs - lastDirAtRef.current < minGapMs) {
+      if (curPhase === 'PLAYING') {
+        // Ignore queued repeats while a camera scroll is still committing/gliding
+        if (isRepeat && nowMs < cameraScrollLockUntilRef.current) {
+          return;
+        }
+        const sameDir = lastDirRef.current === dir;
+        if (
+          sameDir &&
+          (nowMs - lastDirAtRef.current < (isRepeat ? 140 : 120) ||
+            nowMs - lastMoveCommitAtRef.current < (isRepeat ? 150 : 130))
+        ) {
+          return;
+        }
+      } else if (lastDirRef.current === dir && nowMs - lastDirAtRef.current < 90) {
         return;
       }
       lastDirRef.current = dir;
@@ -1419,7 +1565,7 @@ export const TreasureHuntOverlay = forwardRef<
         return;
       }
 
-      attemptMove(dir);
+      attemptMove(dir, isRepeat);
     },
     [hasSave, attemptMove]
   );
@@ -1813,6 +1959,9 @@ export const TreasureHuntOverlay = forwardRef<
 
       // Single-tile camera scroll: glide the maze strip under the stationary avatar
       if ((dCamX !== 0 || dCamY !== 0) && Math.abs(dCamX) <= 1 && Math.abs(dCamY) <= 1) {
+        const committedAt = performance.now();
+        lastMoveCommitAtRef.current = committedAt;
+        cameraScrollLockUntilRef.current = committedAt + 165;
         const stripStartX = -(baseOffsetX - dCamX) * tileStride;
         const stripStartY = -(baseOffsetY - dCamY) * tileStride;
         stripEl.style.transform = stripTarget;
@@ -2274,13 +2423,33 @@ export const TreasureHuntOverlay = forwardRef<
         <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-white/12 bg-[#050608] px-6 py-5 text-center">
           <div>
             <p className="font-display text-2xl font-semibold tracking-tight text-amber-300 sm:text-3xl">
-              {isSaveNameMode ? 'Save Progress' : "Who's playing?"}
+              {isSaveNameMode
+                ? `Save ${game?.playerName ?? activePlayer}'s Progress`
+                : "Who's playing?"}
             </p>
             <p className="mt-0.5 text-xs text-white/65 sm:text-sm">
               {isSaveNameMode
-                ? `Pick a player name or type a new one to save Level ${game?.level ?? 1}.`
+                ? `Press Save & Exit to update Level ${game?.level ?? 1}, or choose another name.`
                 : 'Pick a name from the leaderboard or enter a new one.'}
             </p>
+            {isSaveNameMode &&
+              nameFocus.kind === 'quick' &&
+              (() => {
+                const targetName = playerNames[nameFocus.index];
+                if (!targetName) return null;
+                const currentName = (game?.playerName ?? activePlayer).trim().toLowerCase();
+                if (targetName.trim().toLowerCase() === currentName) return null;
+                const targetSave = allSaves.find(
+                  (s) => (s.playerName ?? '').trim().toLowerCase() === targetName.trim().toLowerCase()
+                );
+                if (!targetSave) return null;
+                return (
+                  <p className="mt-1 text-xs font-medium text-amber-300">
+                    Replaces {targetName}&apos;s Level {targetSave.level} save with Level{' '}
+                    {game?.level ?? 1}
+                  </p>
+                );
+              })()}
           </div>
 
           {playerNames.length > 0 && (
@@ -2661,91 +2830,27 @@ export const TreasureHuntOverlay = forwardRef<
                       const uncollectedPickaxe =
                         !isWall && mazeIndex.uncollectedPickaxes.has(key);
 
-                      const isOuterWall =
-                        isWall && isOuterMazeWall(wx, wy, game.size);
-                      const tileClass = isWall
-                        ? breakableWall
-                          ? 'overflow-hidden bg-[#0E131D]'
-                          : isOuterWall
-                          ? 'border border-zinc-300/60 bg-zinc-400/75'
-                          : 'border border-sky-400/25 bg-sky-950/80'
-                        : unopenedDoor
-                        ? unopenedDoor.color === 'ruby'
-                          ? 'border border-rose-400/60 bg-rose-950/55'
-                          : 'border border-amber-300/60 bg-amber-950/55'
-                        : closedGate
-                        ? 'border border-teal-300/55 bg-teal-950/55'
-                        : isExit && game.treasureCollected
-                        ? 'border border-emerald-300/60 bg-emerald-500/20'
-                        : isTreasure
-                        ? 'border border-amber-300/50 bg-amber-400/15'
-                        : uncollectedPickaxe
-                        ? 'border border-amber-300/55 bg-amber-400/12'
-                        : portal
-                        ? portal.id === 'b'
-                          ? 'border border-orange-300/45 bg-orange-500/12'
-                          : 'border border-purple-300/45 bg-purple-500/15'
-                        : floorSwitch
-                        ? 'border border-teal-300/35 bg-teal-500/10'
-                        : 'bg-[#0E131D]';
-
                       return (
-                        <div
+                        <TreasureMazeTile
                           key={key}
-                          className={`flex h-full w-full items-center justify-center rounded-md ${tileClass}`}
-                        >
-                          {isWall ? (
-                            breakableWall ? (
-                              <BreakableWallIcon
-                                hits={breakableWall.hits}
-                                className="h-full w-full"
-                              />
-                            ) : null
-                          ) : unopenedDoor ? (
-                            <LockedDoorIcon
-                              color={unopenedDoor.color}
-                              className="h-[78%] w-[78%]"
-                            />
-                          ) : closedGate ? (
-                            <GateBarrierIcon className="h-[78%] w-[78%]" />
-                          ) : isTreasure ? (
-                            <TreasureSvgIcon
-                              kind={game.treasureKind}
-                              className="h-[72%] w-[72%]"
-                            />
-                          ) : uncollectedKey ? (
-                            <KeyItemIcon
-                              color={uncollectedKey.color}
-                              className="h-[70%] w-[70%]"
-                            />
-                          ) : uncollectedPickaxe ? (
-                            <PickaxeIcon className="h-[72%] w-[72%]" />
-                          ) : uncollectedCoin ? (
-                            <BonusCoinIcon className="h-[60%] w-[60%]" />
-                          ) : isExit ? (
-                            <DoorMarkerIcon
-                              kind={
-                                game.treasureCollected ? 'exit-open' : 'exit-locked'
-                              }
-                              className="h-[72%] w-[72%]"
-                            />
-                          ) : floorSwitch ? (
-                            <FloorSwitchIcon
-                              activated={floorSwitch.activated}
-                              className="h-[70%] w-[70%]"
-                            />
-                          ) : portal ? (
-                            <PortalPadIcon
-                              id={portal.id}
-                              className="h-[78%] w-[78%]"
-                            />
-                          ) : isEntrance ? (
-                            <DoorMarkerIcon
-                              kind="entrance"
-                              className="h-[70%] w-[70%] opacity-75"
-                            />
-                          ) : null}
-                        </div>
+                          isWall={isWall}
+                          isOuterWall={isWall && isOuterMazeWall(wx, wy, game.size)}
+                          breakableHits={breakableWall ? breakableWall.hits : -1}
+                          doorColor={unopenedDoor ? unopenedDoor.color : null}
+                          isClosedGate={closedGate}
+                          isTreasure={isTreasure}
+                          treasureKind={game.treasureKind}
+                          keyColor={uncollectedKey ? uncollectedKey.color : null}
+                          hasPickaxe={uncollectedPickaxe}
+                          hasCoin={uncollectedCoin}
+                          isExit={isExit}
+                          exitOpen={game.treasureCollected}
+                          switchActivated={
+                            floorSwitch ? (floorSwitch.activated ? 1 : 0) : -1
+                          }
+                          portalId={portal ? portal.id : null}
+                          isEntrance={isEntrance}
+                        />
                       );
                     });
                   })}
