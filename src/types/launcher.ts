@@ -247,6 +247,11 @@ export type ModalOverlay =
       type: 'full-settings';
       tab: 'display' | 'weather' | 'albums' | 'slideshow' | 'apps' | 'cleanup' | 'github';
     }
-  | { type: 'album-picker' }
+  | {
+      type: 'album-picker';
+      initialEditItemId?: string;
+      returnToAmbient?: boolean;
+    }
   | { type: 'qr-detail' }
+  | { type: 'qr-manage' }
   | { type: 'wifi-qr' };

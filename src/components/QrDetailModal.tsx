@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { ExternalLink, Loader2, MapPin, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ExternalLink, Loader2, MapPin, Smartphone, Tag, Trash2, X } from 'lucide-react';
 import { WallpaperItem } from '../types/launcher';
 import { isSafeHttpUrl } from '../utils/urlValidation';
+import { setDialogFocusedElement } from '../utils/tvDialogFocus';
 import {
   buildOpenStreetMapUrl,
   formatCaptureDate,
@@ -17,15 +18,29 @@ import { QrCodeSvg } from './QrCodeSvg';
 
 interface QrDetailModalProps {
   wallpaper: WallpaperItem;
+  canDelete?: boolean;
+  onEditTags?: (wallpaper: WallpaperItem) => void;
+  onEditByPhone?: (wallpaper: WallpaperItem) => void;
+  onDelete?: (wallpaper: WallpaperItem) => void | Promise<void>;
   onClose: () => void;
 }
 
 export const QrDetailModal: React.FC<QrDetailModalProps> = ({
   wallpaper,
+  canDelete = true,
+  onEditTags,
+  onEditByPhone,
+  onDelete,
   onClose,
 }) => {
   const [liveMeta, setLiveMeta] = useState<PhotoMetadata | null>(null);
   const [loadingMeta, setLoadingMeta] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const deleteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const isLocal = wallpaper.sourceType === 'local-album';
   const storedHasCoords = isValidCoordinates(wallpaper.latitude, wallpaper.longitude);
@@ -106,8 +121,94 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
     !effectiveDescription.toLowerCase().includes(effectiveTakenAt.toLowerCase());
   const showLocationRow = Boolean(effectiveLocationLabel) || Boolean(mapUrl && coordLabel);
 
+  const isCustomUrl = wallpaper.sourceType === 'custom-urls';
+  const deleteButtonLabel = isLocal
+    ? 'Delete Photo'
+    : isCustomUrl
+    ? 'Remove URL'
+    : 'Hide Image';
+  const confirmPrompt = isLocal
+    ? 'Delete this photo from your library?'
+    : isCustomUrl
+    ? 'Remove this custom URL from your library?'
+    : 'Hide this image from your library?';
+  const confirmActionLabel = isLocal
+    ? 'Delete'
+    : isCustomUrl
+    ? 'Remove'
+    : 'Hide';
+  const deletingLabel = isLocal
+    ? 'Deleting…'
+    : isCustomUrl
+    ? 'Removing…'
+    : 'Hiding…';
+
+  // Reset confirmation and place safe initial focus on Close whenever the displayed artwork changes
+  useEffect(() => {
+    setConfirmingDelete(false);
+    setIsDeleting(false);
+    const raf = window.requestAnimationFrame(() => {
+      if (dialogRef.current && closeBtnRef.current) {
+        setDialogFocusedElement(dialogRef.current, closeBtnRef.current);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [wallpaper.id]);
+
+  // Cancel inline delete confirmation on remote Back instead of closing the whole dialog
+  useEffect(() => {
+    const onSubBack = (event: Event) => {
+      if (isDeleting) {
+        event.preventDefault();
+        return;
+      }
+      if (!confirmingDelete) return;
+      event.preventDefault();
+      setConfirmingDelete(false);
+      window.requestAnimationFrame(() => {
+        if (dialogRef.current && deleteBtnRef.current) {
+          setDialogFocusedElement(dialogRef.current, deleteBtnRef.current);
+        }
+      });
+    };
+    window.addEventListener('tv-modal-subback', onSubBack);
+    return () => window.removeEventListener('tv-modal-subback', onSubBack);
+  }, [confirmingDelete, isDeleting]);
+
+  const handleOpenConfirm = () => {
+    if (!onDelete || !canDelete || isDeleting) return;
+    setConfirmingDelete(true);
+    window.requestAnimationFrame(() => {
+      if (dialogRef.current && cancelBtnRef.current) {
+        setDialogFocusedElement(dialogRef.current, cancelBtnRef.current);
+      }
+    });
+  };
+
+  const handleCancelConfirm = () => {
+    if (isDeleting) return;
+    setConfirmingDelete(false);
+    window.requestAnimationFrame(() => {
+      if (dialogRef.current && deleteBtnRef.current) {
+        setDialogFocusedElement(dialogRef.current, deleteBtnRef.current);
+      }
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!onDelete || !canDelete || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      await onDelete(wallpaper);
+    } finally {
+      setIsDeleting(false);
+      setConfirmingDelete(false);
+    }
+  };
+
   return (
     <div
+      ref={dialogRef}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
@@ -117,10 +218,12 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-medium text-white/55">Artwork Details</span>
           <button
+            ref={closeBtnRef}
             type="button"
+            data-autofocus="true"
             onClick={onClose}
             aria-label="Close artwork details"
-            className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl text-white/70 hover:bg-white/10 hover:text-white"
+            className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl text-white/70 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
           >
             <X size={18} />
           </button>
@@ -213,18 +316,99 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
           </div>
         )}
         <p className="mt-1.5 break-all text-xs text-white/45">{qrValue}</p>
-        {activeHttpUrl && (
-          <a
-            href={activeHttpUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="mt-3 inline-flex min-h-[38px] items-center justify-center gap-2 rounded-xl bg-white px-4 text-xs font-semibold text-[#07080A] hover:bg-white/90"
-          >
-            <span>
-              {effectiveMode === 'map' ? 'Open in OpenStreetMap' : 'Open Source Page'}
-            </span>
-            <ExternalLink size={14} />
-          </a>
+
+        {confirmingDelete && onDelete ? (
+          <div className="mt-3 rounded-2xl border border-rose-400/35 bg-rose-950/35 p-3">
+            <p className="text-xs font-medium text-rose-100">{confirmPrompt}</p>
+            <div className="mt-2.5 flex items-center justify-center gap-2">
+              <button
+                ref={cancelBtnRef}
+                type="button"
+                disabled={isDeleting}
+                onClick={handleCancelConfirm}
+                className="min-h-[38px] flex-1 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-500 px-3 text-xs font-semibold text-white transition-colors hover:bg-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-60"
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 size={13} className="animate-spin" />
+                    <span>{deletingLabel}</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={13} />
+                    <span>{confirmActionLabel}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : (
+          (activeHttpUrl || onEditTags || onEditByPhone || onDelete) && (
+            <div className="mt-3 flex flex-col items-center gap-2">
+              {activeHttpUrl && (
+                <a
+                  href={activeHttpUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[38px] items-center justify-center gap-2 rounded-xl bg-white px-4 text-xs font-semibold text-[#07080A] hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                >
+                  <span>
+                    {effectiveMode === 'map'
+                      ? 'Open in OpenStreetMap'
+                      : 'Open Source Page'}
+                  </span>
+                  <ExternalLink size={14} />
+                </a>
+              )}
+              {(onEditTags || onEditByPhone || onDelete) && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {onEditTags && (
+                    <button
+                      type="button"
+                      onClick={() => onEditTags(wallpaper)}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                    >
+                      <Tag size={14} />
+                      <span>Edit Tags</span>
+                    </button>
+                  )}
+                  {onEditByPhone && (
+                    <button
+                      type="button"
+                      onClick={() => onEditByPhone(wallpaper)}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-sky-300/35 bg-sky-500/12 px-3.5 text-xs font-semibold text-sky-100 transition-colors hover:border-sky-300/60 hover:bg-sky-500/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                    >
+                      <Smartphone size={14} />
+                      <span>Edit by Phone</span>
+                    </button>
+                  )}
+                  {onDelete && (
+                    <button
+                      ref={deleteBtnRef}
+                      type="button"
+                      disabled={!canDelete}
+                      onClick={handleOpenConfirm}
+                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 text-xs font-semibold text-rose-200 transition-colors hover:border-rose-400/60 hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Trash2 size={14} />
+                      <span>{deleteButtonLabel}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {onDelete && !canDelete && (
+                <p className="text-[11px] text-white/45">Last image in library</p>
+              )}
+            </div>
+          )
         )}
       </div>
     </div>

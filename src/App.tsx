@@ -198,6 +198,7 @@ import {
   AlbumPickerHandle,
   AlbumPickerModal,
   QrDetailModal,
+  QrManageLibraryModal,
 } from './components/AlbumAndWeatherModals';
 import { WeatherDrawer, WeatherDrawerFocus } from './components/WeatherDrawer';
 import {
@@ -2064,6 +2065,138 @@ export default function App() {
     return activeSlideshowPool.find((w) => w.id !== activeWallpaper.id) ?? null;
   }, [activeSlideshowPool, nextSlideshowWallpaperId, activeWallpaper.id]);
 
+  const pickReplacementWallpaperId = useCallback(
+    (removedId: string, preferredNextId?: string | null): string | null => {
+      const remainingAll = allWallpapers.filter((w) => w.id !== removedId);
+      if (remainingAll.length === 0) return null;
+      const remainingSet = new Set(remainingAll.map((w) => w.id));
+      if (preferredNextId && remainingSet.has(preferredNextId)) {
+        return preferredNextId;
+      }
+      const poolRemaining = activeSlideshowPool
+        .map((w) => w.id)
+        .filter((id) => id !== removedId && remainingSet.has(id));
+      const poolSet = new Set(poolRemaining);
+      const queuedNext = shuffledQueueRef.current.find((id) => poolSet.has(id));
+      if (queuedNext) return queuedNext;
+      if (poolRemaining[0]) return poolRemaining[0];
+      return remainingAll[0].id;
+    },
+    [allWallpapers, activeSlideshowPool]
+  );
+
+  const handleDeleteLocalPhoto = useCallback(
+    async (id: string, preferredNextId?: string | null) => {
+      await removeLocalAlbumPhoto(id);
+      const nextId = pickReplacementWallpaperId(id, preferredNextId);
+      setLocalWallpapers((prev) => prev.filter((p) => p.id !== id));
+      if (nextId) {
+        if (activeWallpaperId === id) {
+          setActiveWallpaperId(nextId);
+        }
+        if (settings.pinnedWallpaperId === id) {
+          setSettings((s) => ({ ...s, pinnedWallpaperId: nextId }));
+        }
+      }
+    },
+    [pickReplacementWallpaperId, activeWallpaperId, settings.pinnedWallpaperId]
+  );
+
+  const handleHideCuratedWallpaper = useCallback(
+    (id: string, preferredNextId?: string | null) => {
+      const item = curatedWallpapers.find((w) => w.id === id);
+      const nextId = pickReplacementWallpaperId(id, preferredNextId);
+      if (item && !isBuiltinCuratedWallpaperId(id)) {
+        const updatedCatalog = purgeRemoteCatalogItems([item]);
+        setCuratedWallpapers(updatedCatalog);
+        setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+      } else {
+        setSettings((s) => ({
+          ...s,
+          hiddenWallpaperIds: s.hiddenWallpaperIds.includes(id)
+            ? s.hiddenWallpaperIds
+            : [...s.hiddenWallpaperIds, id],
+          dismissedRestoreIds: (s.dismissedRestoreIds ?? []).filter(
+            (entryId) => entryId !== id
+          ),
+        }));
+      }
+      if (nextId) {
+        if (activeWallpaperId === id) {
+          setActiveWallpaperId(nextId);
+        }
+        if (settings.pinnedWallpaperId === id) {
+          setSettings((s) => ({ ...s, pinnedWallpaperId: nextId }));
+        }
+      }
+    },
+    [
+      curatedWallpapers,
+      pickReplacementWallpaperId,
+      activeWallpaperId,
+      settings.pinnedWallpaperId,
+    ]
+  );
+
+  const handleRemoveCustomUrl = useCallback(
+    (id: string, preferredNextId?: string | null) => {
+      const target = customUrlWallpapers.find((u) => u.id === id);
+      if (target && isPolyHavenCropRef(target.imageUrl)) {
+        const refUrl = target.imageUrl;
+        const stillReferenced =
+          curatedWallpapers.some((w) => w.imageUrl === refUrl) ||
+          customUrlWallpapers.some((w) => w.id !== id && w.imageUrl === refUrl);
+        if (!stillReferenced) {
+          void deletePolyHavenCrop(refUrl);
+        }
+      }
+      const nextId = pickReplacementWallpaperId(id, preferredNextId);
+      setCustomUrlWallpapers((prev) => prev.filter((u) => u.id !== id));
+      if (nextId) {
+        if (activeWallpaperId === id) {
+          setActiveWallpaperId(nextId);
+        }
+        if (settings.pinnedWallpaperId === id) {
+          setSettings((s) => ({ ...s, pinnedWallpaperId: nextId }));
+        }
+      }
+    },
+    [
+      customUrlWallpapers,
+      curatedWallpapers,
+      pickReplacementWallpaperId,
+      activeWallpaperId,
+      settings.pinnedWallpaperId,
+    ]
+  );
+
+  const handleDeleteWallpaperFromQr = useCallback(
+    async (item: WallpaperItem) => {
+      const nextId = pickReplacementWallpaperId(item.id, nextWallpaper?.id ?? null);
+      if (!nextId) return;
+      const updatedQueue = shuffledQueueRef.current.filter(
+        (id) => id !== item.id && id !== nextId
+      );
+      shuffledQueueRef.current = updatedQueue;
+      setNextSlideshowWallpaperId(updatedQueue[0] ?? null);
+      if (item.sourceType === 'local-album') {
+        await handleDeleteLocalPhoto(item.id, nextId);
+      } else if (item.sourceType === 'custom-urls') {
+        handleRemoveCustomUrl(item.id, nextId);
+      } else {
+        handleHideCuratedWallpaper(item.id, nextId);
+      }
+      setModal(null);
+    },
+    [
+      pickReplacementWallpaperId,
+      nextWallpaper?.id,
+      handleDeleteLocalPhoto,
+      handleRemoveCustomUrl,
+      handleHideCuratedWallpaper,
+    ]
+  );
+
   // Slideshow timer (independent rate when Ambient Mode is active)
   const effectiveSlideshowSec =
     screen === 'ambient'
@@ -2100,7 +2233,10 @@ export default function App() {
   }, []);
 
   const isSlideshowPaused =
-    modal?.type === 'qr-detail' || (screen === 'ambient' && ambientUpPaused);
+    modal?.type === 'qr-detail' ||
+    modal?.type === 'qr-manage' ||
+    (modal?.type === 'album-picker' && Boolean(modal.returnToAmbient)) ||
+    (screen === 'ambient' && ambientUpPaused);
 
   useEffect(() => {
     if (
@@ -4681,46 +4817,8 @@ export default function App() {
               selectMainWallpaper(result.addedItems[0].id);
             }
           }}
-          onDeleteLocalPhoto={async (id) => {
-            await removeLocalAlbumPhoto(id);
-            const remaining = allWallpapers.filter((w) => w.id !== id);
-            setLocalWallpapers((prev) => prev.filter((p) => p.id !== id));
-            if (remaining[0]) {
-              if (activeWallpaperId === id) {
-                setActiveWallpaperId(remaining[0].id);
-              }
-              if (settings.pinnedWallpaperId === id) {
-                setSettings((s) => ({ ...s, pinnedWallpaperId: remaining[0].id }));
-              }
-            }
-          }}
-          onHideCuratedWallpaper={(id) => {
-            const item = curatedWallpapers.find((w) => w.id === id);
-            const remaining = allWallpapers.filter((w) => w.id !== id);
-            if (item && !isBuiltinCuratedWallpaperId(id)) {
-              const updatedCatalog = purgeRemoteCatalogItems([item]);
-              setCuratedWallpapers(updatedCatalog);
-              setPurgedRemoteItems(getPurgedRemoteCatalogItems());
-            } else {
-              setSettings((s) => ({
-                ...s,
-                hiddenWallpaperIds: s.hiddenWallpaperIds.includes(id)
-                  ? s.hiddenWallpaperIds
-                  : [...s.hiddenWallpaperIds, id],
-                dismissedRestoreIds: (s.dismissedRestoreIds ?? []).filter(
-                  (entryId) => entryId !== id
-                ),
-              }));
-            }
-            if (remaining[0]) {
-              if (activeWallpaperId === id) {
-                setActiveWallpaperId(remaining[0].id);
-              }
-              if (settings.pinnedWallpaperId === id) {
-                setSettings((s) => ({ ...s, pinnedWallpaperId: remaining[0].id }));
-              }
-            }
-          }}
+          onDeleteLocalPhoto={(id) => handleDeleteLocalPhoto(id)}
+          onHideCuratedWallpaper={(id) => handleHideCuratedWallpaper(id)}
           onClearLocalAlbum={async () => {
             await clearLocalAlbumPhotos();
             setLocalWallpapers([]);
@@ -4931,28 +5029,7 @@ export default function App() {
               })();
             }
           }}
-          onRemoveCustomUrl={(id) => {
-            const target = customUrlWallpapers.find((u) => u.id === id);
-            if (target && isPolyHavenCropRef(target.imageUrl)) {
-              const refUrl = target.imageUrl;
-              const stillReferenced =
-                curatedWallpapers.some((w) => w.imageUrl === refUrl) ||
-                customUrlWallpapers.some((w) => w.id !== id && w.imageUrl === refUrl);
-              if (!stillReferenced) {
-                void deletePolyHavenCrop(refUrl);
-              }
-            }
-            const remaining = allWallpapers.filter((w) => w.id !== id);
-            setCustomUrlWallpapers((prev) => prev.filter((u) => u.id !== id));
-            if (remaining[0]) {
-              if (activeWallpaperId === id) {
-                setActiveWallpaperId(remaining[0].id);
-              }
-              if (settings.pinnedWallpaperId === id) {
-                setSettings((s) => ({ ...s, pinnedWallpaperId: remaining[0].id }));
-              }
-            }
-          }}
+          onRemoveCustomUrl={(id) => handleRemoveCustomUrl(id)}
           onUpdateWallpaperMeta={(id, title, creator, album, extra?: LocalPhotoExtraMeta) => {
             const cleanTitle = sanitizeWallpaperText(title, 80);
             const cleanCreator = sanitizeWallpaperText(creator, 64);
@@ -5034,6 +5111,8 @@ export default function App() {
             }
           }}
           qrManageSession={qrManageSession}
+          initialEditItemId={modal.initialEditItemId}
+          closeAfterTagEditor={Boolean(modal.returnToAmbient)}
           onClose={() => setModal(null)}
         />
       )}
@@ -5041,6 +5120,25 @@ export default function App() {
       {modal?.type === 'qr-detail' && (
         <QrDetailModal
           wallpaper={activeWallpaper}
+          canDelete={allWallpapers.length > 1}
+          onEditTags={(item) =>
+            setModal({
+              type: 'album-picker',
+              initialEditItemId: item.id,
+              returnToAmbient: true,
+            })
+          }
+          onEditByPhone={() => setModal({ type: 'qr-manage' })}
+          onDelete={handleDeleteWallpaperFromQr}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'qr-manage' && (
+        <QrManageLibraryModal
+          controller={qrManageSession}
+          initialCategoryFilter="all"
+          initialWeatherFilter="all"
           onClose={() => setModal(null)}
         />
       )}

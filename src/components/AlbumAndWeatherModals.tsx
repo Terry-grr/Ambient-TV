@@ -114,7 +114,7 @@ import {
   syncAndroidLocalFolder,
 } from '../services/systemSettings';
 
-export { QrDetailModal };
+export { QrDetailModal, QrManageLibraryModal };
 
 export interface AlbumPickerHandle {
   moveFocus: (dir: 'up' | 'down' | 'left' | 'right') => boolean;
@@ -171,6 +171,8 @@ interface AlbumPickerModalProps {
     extra?: LocalPhotoExtraMeta
   ) => void;
   qrManageSession: QrManageSessionController;
+  initialEditItemId?: string;
+  closeAfterTagEditor?: boolean;
   onClose: () => void;
 }
 
@@ -509,6 +511,8 @@ export const AlbumPickerModal = forwardRef<
       onRemoveCustomUrl,
       onUpdateWallpaperMeta,
       qrManageSession,
+      initialEditItemId,
+      closeAfterTagEditor = false,
       onClose,
     },
     ref
@@ -1147,6 +1151,22 @@ export const AlbumPickerModal = forwardRef<
     setEditCoordsError(null);
   };
 
+  const didApplyInitialEditRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialEditItemId) {
+      didApplyInitialEditRef.current = null;
+      return;
+    }
+    if (didApplyInitialEditRef.current === initialEditItemId) return;
+    const target = allCombined.find((w) => w.id === initialEditItemId);
+    if (!target) return;
+    didApplyInitialEditRef.current = initialEditItemId;
+    setSectionTab('images');
+    setBrowseFilter('all');
+    setWeatherFilter('all');
+    openTagEditor(target);
+  }, [initialEditItemId, allCombined]);
+
   const handleSuggestEditName = async () => {
     if (!editingWallpaper || editingWallpaper.sourceType !== 'local-album' || suggestingEditName) {
       return;
@@ -1267,6 +1287,9 @@ export const AlbumPickerModal = forwardRef<
     setEditSuggestHint(null);
     setEditCoordsError(null);
     setEditingTagsId(null);
+    if (closeAfterTagEditor) {
+      onClose();
+    }
   };
 
   const closeTagEditorRef = useRef(closeTagEditor);
@@ -1499,7 +1522,7 @@ export const AlbumPickerModal = forwardRef<
         e.preventDefault();
         const targetId = editingTagsId;
         closeTagEditorRef.current();
-        if (!actionCardId) {
+        if (!closeAfterTagEditor && !actionCardId) {
           focusCardById(targetId);
         }
         return;
@@ -1545,6 +1568,7 @@ export const AlbumPickerModal = forwardRef<
     openFilterMenu,
     actionCardId,
     focusCardById,
+    closeAfterTagEditor,
     setFilterMenuFocus,
     setFocus,
   ]);
