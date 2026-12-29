@@ -20,6 +20,7 @@ import {
   isValidCoordinates,
   parseGpsCoordinate,
 } from '../utils/photoMetadata';
+import { filterOutBlurryNewWallpapers } from '../utils/imageSharpness';
 
 const REMOTE_CACHE_KEY = 'ambient_tv_remote_catalog_v2';
 const PURGED_LINKS_KEY = 'ambient_tv_purged_links_v1';
@@ -677,10 +678,17 @@ async function fetchWmSearch(
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const categoryPullCursor: Record<string, number> = {};
 
-export async function refreshOpenArchiveCatalog(
+export interface CatalogRefreshResult {
+  items: WallpaperItem[];
+  addedCount: number;
+  skippedBlurryCount: number;
+  uncheckedCount: number;
+}
+
+export async function refreshOpenArchiveCatalogWithStats(
   targetCategory?: CuratedCategory,
   stepDelayMs = 650
-): Promise<WallpaperItem[]> {
+): Promise<CatalogRefreshResult> {
   await ensureSeedCatalogLoaded();
   const cursorKey = targetCategory ?? 'all';
   const prevStep = categoryPullCursor[cursorKey] ?? 0;
@@ -745,7 +753,7 @@ export async function refreshOpenArchiveCatalog(
     }
   }
 
-  const fresh = [...fastResults.flat(), ...wmItems].filter(
+  const safeCandidates = [...fastResults.flat(), ...wmItems].filter(
     (item) =>
       !isExplicitOrUnsafeCandidate({
         title: item.title,
@@ -755,9 +763,40 @@ export async function refreshOpenArchiveCatalog(
       })
   );
 
+  // Deduplicate against existing catalog before analyzing sharpness so we only check newcomers
+  const existing = readRemoteCacheItems();
+  const existingIds = new Set<string>(existing.map((i) => i.id).filter(Boolean));
+  const seenBatchIds = new Set<string>();
+  const brandNewCandidates: WallpaperItem[] = [];
+  const alreadyCachedUpdates: WallpaperItem[] = [];
+
+  for (const item of safeCandidates) {
+    if (!item?.id || BUILTIN_CURATED_IDS.has(item.id)) continue;
+    if (existingIds.has(item.id)) {
+      alreadyCachedUpdates.push(item);
+      continue;
+    }
+    if (seenBatchIds.has(item.id)) continue;
+    seenBatchIds.add(item.id);
+    brandNewCandidates.push(item);
+  }
+
+  let keptNew = brandNewCandidates;
+  let skippedBlurryCount = 0;
+  let uncheckedCount = 0;
+
+  if (brandNewCandidates.length > 0) {
+    const sharpnessResult = await filterOutBlurryNewWallpapers(brandNewCandidates);
+    keptNew = sharpnessResult.kept;
+    skippedBlurryCount = sharpnessResult.skippedBlurry.length;
+    uncheckedCount = sharpnessResult.uncheckedCount;
+  }
+
+  const fresh = [...alreadyCachedUpdates, ...keptNew];
+  let addedCount = 0;
+
   if (fresh.length > 0) {
     try {
-      const existing = readRemoteCacheItems();
       const map = new Map<string, WallpaperItem>();
       const freshIds = new Set<string>();
       for (const item of [...existing, ...fresh]) {
@@ -765,6 +804,9 @@ export async function refreshOpenArchiveCatalog(
         const prev = map.get(item.id);
         if (!prev) {
           map.set(item.id, item);
+          if (!existingIds.has(item.id)) {
+            addedCount++;
+          }
         } else {
           map.set(item.id, {
             ...prev,
@@ -794,5 +836,18 @@ export async function refreshOpenArchiveCatalog(
     }
   }
 
-  return loadMergedCuratedCatalog();
+  return {
+    items: loadMergedCuratedCatalog(),
+    addedCount,
+    skippedBlurryCount,
+    uncheckedCount,
+  };
+}
+
+export async function refreshOpenArchiveCatalog(
+  targetCategory?: CuratedCategory,
+  stepDelayMs = 650
+): Promise<WallpaperItem[]> {
+  const result = await refreshOpenArchiveCatalogWithStats(targetCategory, stepDelayMs);
+  return result.items;
 }

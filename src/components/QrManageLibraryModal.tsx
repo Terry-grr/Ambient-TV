@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { CheckCircle2, Lock, RefreshCw, Smartphone, Wifi, X } from 'lucide-react';
 import { QrManageSessionController } from '../hooks/useQrManageSession';
 import { AlbumBrowseFilter, WeatherTag } from '../types/launcher';
@@ -8,6 +8,8 @@ interface QrManageLibraryModalProps {
   controller: QrManageSessionController;
   initialCategoryFilter: AlbumBrowseFilter;
   initialWeatherFilter: WeatherTag | 'all' | 'matches-now';
+  initialEditItemId?: string;
+  initialEditItemTitle?: string;
   onClose: (appliedRounds: number) => void;
 }
 
@@ -15,6 +17,8 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
   controller,
   initialCategoryFilter,
   initialWeatherFilter,
+  initialEditItemId,
+  initialEditItemTitle,
   onClose,
 }) => {
   const {
@@ -34,12 +38,19 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
     disconnect,
   } = controller;
 
+  const isSinglePhotoEdit = Boolean(initialEditItemId);
+  const requestKey = `${initialCategoryFilter}|${initialWeatherFilter}|${initialEditItemId ?? ''}`;
+  const lastRequestKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
+    if (lastRequestKeyRef.current === requestKey) return;
+    lastRequestKeyRef.current = requestKey;
     void ensureStarted({
       initialCategoryFilter,
       initialWeatherFilter,
+      initialEditItemId,
     });
-  }, [ensureStarted, initialCategoryFilter, initialWeatherFilter]);
+  }, [ensureStarted, initialCategoryFilter, initialWeatherFilter, initialEditItemId, requestKey]);
 
   const handleCloseDisconnect = useCallback(() => {
     void disconnect();
@@ -75,7 +86,7 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
       className="fixed inset-0 z-[65] flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
-      aria-label="Manage Image Library by Phone"
+      aria-label={isSinglePhotoEdit ? 'Edit Photo by Phone' : 'Manage Image Library by Phone'}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -85,10 +96,12 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-xs font-medium text-white/60">
               <Smartphone size={14} className="shrink-0 text-white/80" />
-              <span>Phone Library Manager</span>
+              <span>{isSinglePhotoEdit ? 'Edit Photo by Phone' : 'Phone Library Manager'}</span>
             </div>
             <h3 className="font-display mt-1 truncate text-base font-semibold text-white">
-              Manage Image Library by Phone
+              {isSinglePhotoEdit
+                ? initialEditItemTitle || 'Edit Photo by Phone'
+                : 'Manage Image Library by Phone'}
             </h3>
           </div>
           <button
@@ -131,7 +144,11 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
               type="button"
               data-autofocus="true"
               onClick={() =>
-                void restartSession({ initialCategoryFilter, initialWeatherFilter })
+                void restartSession({
+                  initialCategoryFilter,
+                  initialWeatherFilter,
+                  initialEditItemId,
+                })
               }
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-white px-4 text-xs font-semibold text-[#07080A] hover:bg-white/90"
             >
@@ -155,11 +172,23 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
             </div>
 
             <p className="mt-2 text-xs leading-relaxed text-white/80">
-              Scan on the same Wi-Fi to browse all{' '}
-              <span className="font-semibold text-white tabular-nums">{totalItems}</span> loaded
-              images. Tap <span className="font-semibold text-white">Send to TV</span> to update
-              one photo at a time, or <span className="font-semibold text-white">Finish</span> on
-              your phone when done.
+              {isSinglePhotoEdit ? (
+                <>
+                  Scan on the same Wi-Fi to jump straight to editing this photo on your phone. Tap{' '}
+                  <span className="font-semibold text-white">Send to TV</span> to save, or close the
+                  editor to browse all{' '}
+                  <span className="font-semibold text-white tabular-nums">{totalItems}</span>{' '}
+                  images.
+                </>
+              ) : (
+                <>
+                  Scan on the same Wi-Fi to browse all{' '}
+                  <span className="font-semibold text-white tabular-nums">{totalItems}</span> loaded
+                  images. Tap <span className="font-semibold text-white">Send to TV</span> to update
+                  one photo at a time, or <span className="font-semibold text-white">Finish</span> on
+                  your phone when done.
+                </>
+              )}
             </p>
             <p className="mt-1.5 text-[11px] text-white/55">
               {backgroundActive
@@ -193,7 +222,11 @@ export const QrManageLibraryModal: React.FC<QrManageLibraryModalProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  void restartSession({ initialCategoryFilter, initialWeatherFilter })
+                  void restartSession({
+                    initialCategoryFilter,
+                    initialWeatherFilter,
+                    initialEditItemId,
+                  })
                 }
                 className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white hover:bg-white/15"
               >

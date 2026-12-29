@@ -2,6 +2,23 @@ import { AppItem } from '../types/launcher';
 
 export const SMART_CLEANUP_CONFIG_KEY = 'ambient_tv_smart_cleanup_config_v1';
 export const SMART_CLEANUP_LAST_RESULT_KEY = 'ambient_tv_smart_cleanup_last_result_v1';
+export const REBOOT_REMINDER_STATE_KEY = 'ambient_tv_reboot_reminder_state_v1';
+
+export interface RebootReminderDayOption {
+  value: number;
+  shortLabel: string;
+  label: string;
+}
+
+export const REBOOT_REMINDER_DAYS: ReadonlyArray<RebootReminderDayOption> = [
+  { value: 0, shortLabel: 'Sun', label: 'Sunday' },
+  { value: 1, shortLabel: 'Mon', label: 'Monday' },
+  { value: 2, shortLabel: 'Tue', label: 'Tuesday' },
+  { value: 3, shortLabel: 'Wed', label: 'Wednesday' },
+  { value: 4, shortLabel: 'Thu', label: 'Thursday' },
+  { value: 5, shortLabel: 'Fri', label: 'Friday' },
+  { value: 6, shortLabel: 'Sat', label: 'Saturday' },
+];
 
 export interface SmartCleanupPresetApp {
   packageName: string;
@@ -38,6 +55,8 @@ export interface SmartCleanupConfig {
   screenOffEnabled: boolean;
   showStatus: boolean;
   trimLauncherCaches: boolean;
+  rebootReminderEnabled: boolean;
+  rebootReminderDay: number; // 0 (Sunday) .. 6 (Saturday)
   enabledPackages: string[];
   initializedPresets: string[];
 }
@@ -58,6 +77,8 @@ const DEFAULT_CONFIG: SmartCleanupConfig = {
   screenOffEnabled: false,
   showStatus: true,
   trimLauncherCaches: true,
+  rebootReminderEnabled: true,
+  rebootReminderDay: 6, // Saturday
   enabledPackages: [],
   initializedPresets: [],
 };
@@ -129,6 +150,8 @@ export function readSmartCleanupConfig(): SmartCleanupConfig {
       screenOffEnabled: Boolean(parsed.screenOffEnabled),
       showStatus: parsed.showStatus !== false,
       trimLauncherCaches: parsed.trimLauncherCaches !== false,
+      rebootReminderEnabled: parsed.rebootReminderEnabled !== false,
+      rebootReminderDay: normalizeRebootReminderDay(parsed.rebootReminderDay),
       enabledPackages,
       initializedPresets,
     };
@@ -286,4 +309,61 @@ export function getSelectableCleanupApps(apps: AppItem[]): {
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 
   return { presets, others };
+}
+
+export function normalizeRebootReminderDay(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 6) {
+    return raw;
+  }
+  return 6;
+}
+
+export function getRebootReminderDayLabel(day: number): string {
+  const safeDay = normalizeRebootReminderDay(day);
+  return REBOOT_REMINDER_DAYS[safeDay]?.label ?? 'Saturday';
+}
+
+export function getLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function readLastCompletedRebootReminderDate(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.localStorage.getItem(REBOOT_REMINDER_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { lastCompletedDate?: unknown };
+    return typeof parsed?.lastCompletedDate === 'string' && parsed.lastCompletedDate.trim().length > 0
+      ? parsed.lastCompletedDate.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastCompletedRebootReminderDate(dateKey: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(
+      REBOOT_REMINDER_STATE_KEY,
+      JSON.stringify({ lastCompletedDate: dateKey })
+    );
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
+export function shouldShowRebootReminderBanner(
+  config: Pick<SmartCleanupConfig, 'rebootReminderEnabled' | 'rebootReminderDay'>,
+  lastCompletedDate: string | null,
+  dismissedForWake: boolean,
+  now: Date = new Date()
+): boolean {
+  if (!config.rebootReminderEnabled) return false;
+  if (dismissedForWake) return false;
+  if (now.getDay() !== normalizeRebootReminderDay(config.rebootReminderDay)) return false;
+  return lastCompletedDate !== getLocalDateKey(now);
 }

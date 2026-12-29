@@ -206,7 +206,7 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
       aria-modal="true"
       aria-label="Background Artwork Details"
     >
-      <div className="tv-surface max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/15 bg-[#10131C]/95 p-4 text-center shadow-2xl backdrop-blur-2xl sm:rounded-3xl">
+      <div className="tv-surface max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-white/15 bg-[#10131C]/95 p-4 text-center shadow-2xl backdrop-blur-2xl sm:rounded-3xl">
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs font-medium text-white/55">Artwork Details</span>
           <button
@@ -361,14 +361,14 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
                 </a>
               )}
               {(onEditTags || onEditByPhone || onDelete) && (
-                <div className="flex flex-wrap items-center justify-center gap-2">
+                <div className="flex w-full items-center justify-center gap-2">
                   {onEditTags && (
                     <button
                       type="button"
                       onClick={() => onEditTags(wallpaper)}
-                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                      className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/20 bg-white/10 px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:px-3 sm:text-xs"
                     >
-                      <Tag size={14} />
+                      <Tag size={14} className="shrink-0" />
                       <span>Edit Tags</span>
                     </button>
                   )}
@@ -376,9 +376,9 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onEditByPhone(wallpaper)}
-                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-sky-300/35 bg-sky-500/12 px-3.5 text-xs font-semibold text-sky-100 transition-colors hover:border-sky-300/60 hover:bg-sky-500/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+                      className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-sky-300/35 bg-sky-500/12 px-2.5 text-[11px] font-semibold text-sky-100 transition-colors hover:border-sky-300/60 hover:bg-sky-500/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:px-3 sm:text-xs"
                     >
-                      <Smartphone size={14} />
+                      <Smartphone size={14} className="shrink-0" />
                       <span>Edit by Phone</span>
                     </button>
                   )}
@@ -388,9 +388,9 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
                       type="button"
                       disabled={!canDelete}
                       onClick={handleOpenConfirm}
-                      className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3.5 text-xs font-semibold text-rose-200 transition-colors hover:border-rose-400/60 hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-45"
+                      className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-400/35 bg-rose-500/10 px-2.5 text-[11px] font-semibold text-rose-200 transition-colors hover:border-rose-400/60 hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-45 sm:px-3 sm:text-xs"
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={14} className="shrink-0" />
                       <span>{deleteButtonLabel}</span>
                     </button>
                   )}

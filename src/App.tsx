@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronUp,
+  RotateCcw,
   Settings,
 } from 'lucide-react';
 import {
@@ -74,7 +75,7 @@ import {
   isBuiltinCuratedWallpaperId,
   loadMergedCuratedCatalog,
   purgeRemoteCatalogItems,
-  refreshOpenArchiveCatalog,
+  refreshOpenArchiveCatalogWithStats,
   removePurgedRemoteCatalogItems,
   restoreSelectedRemoteCatalogItems,
   toggleItemWeatherTag,
@@ -87,6 +88,7 @@ import {
   getNativeWifiStatus,
   openAndroidBluetoothSettings,
   openAndroidInputSettings,
+  openAndroidRebootOrPowerDialog,
   openAndroidSystemSettings,
   openAndroidWifiSettings,
   QrManageApplyPayload,
@@ -100,11 +102,16 @@ import {
   toggleNativeBluetooth,
 } from './services/systemSettings';
 import {
+  getLocalDateKey,
+  getRebootReminderDayLabel,
+  readLastCompletedRebootReminderDate,
   readLastSmartCleanupResult,
   readSmartCleanupConfig,
   reconcileSmartCleanupPresets,
+  shouldShowRebootReminderBanner,
   SmartCleanupConfig,
   SmartCleanupResult,
+  writeLastCompletedRebootReminderDate,
   writeLastSmartCleanupResult,
   writeSmartCleanupConfig,
 } from './services/smartCleanup';
@@ -857,12 +864,17 @@ export default function App() {
     async (category?: CuratedCategory) => {
       setRefreshingCatalog(true);
       try {
-        const updated = await refreshOpenArchiveCatalog(
+        const result = await refreshOpenArchiveCatalogWithStats(
           category,
           runtimeProfile.catalogRefreshDelayMs
         );
-        setCuratedWallpapers(updated);
+        setCuratedWallpapers(result.items);
         setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+        return {
+          addedCount: result.addedCount,
+          skippedBlurryCount: result.skippedBlurryCount,
+          uncheckedCount: result.uncheckedCount,
+        };
       } catch (err) {
         recordDiagnosticEvent('warn', 'wallpaper', 'catalog_error', {
           category: category ?? 'all',
@@ -2138,6 +2150,66 @@ export default function App() {
     ]
   );
 
+  const handleHideCuratedWallpapersBatch = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const maxRemovable = Math.max(0, allWallpapers.length - 1);
+      const uniqueIds = Array.from(new Set(ids)).slice(0, maxRemovable);
+      if (uniqueIds.length === 0) return;
+
+      const idSet = new Set(uniqueIds);
+      const builtinIds: string[] = [];
+      const remoteItems: WallpaperItem[] = [];
+      for (const id of uniqueIds) {
+        const item = curatedWallpapers.find((w) => w.id === id);
+        if (!item) continue;
+        if (isBuiltinCuratedWallpaperId(id)) {
+          builtinIds.push(id);
+        } else {
+          remoteItems.push(item);
+        }
+      }
+
+      if (remoteItems.length > 0) {
+        const updatedCatalog = purgeRemoteCatalogItems(remoteItems);
+        setCuratedWallpapers(updatedCatalog);
+        setPurgedRemoteItems(getPurgedRemoteCatalogItems());
+      }
+
+      const fallbackItem = allWallpapers.find((w) => !idSet.has(w.id));
+      const nextActiveId = fallbackItem?.id ?? null;
+
+      if (
+        builtinIds.length > 0 ||
+        (settings.pinnedWallpaperId && idSet.has(settings.pinnedWallpaperId))
+      ) {
+        const builtinSet = new Set(builtinIds);
+        setSettings((s) => ({
+          ...s,
+          hiddenWallpaperIds:
+            builtinIds.length > 0
+              ? Array.from(new Set([...s.hiddenWallpaperIds, ...builtinIds]))
+              : s.hiddenWallpaperIds,
+          dismissedRestoreIds:
+            builtinIds.length > 0
+              ? (s.dismissedRestoreIds ?? []).filter((entryId) => !builtinSet.has(entryId))
+              : s.dismissedRestoreIds,
+          pinnedWallpaperId:
+            s.pinnedWallpaperId && idSet.has(s.pinnedWallpaperId) && nextActiveId
+              ? nextActiveId
+              : s.pinnedWallpaperId,
+        }));
+      }
+
+      if (idSet.has(activeWallpaperId) && nextActiveId) {
+        setActiveWallpaperId(nextActiveId);
+      }
+      shuffledQueueRef.current = shuffledQueueRef.current.filter((id) => !idSet.has(id));
+      setNextSlideshowWallpaperId(shuffledQueueRef.current[0] ?? null);
+    },
+    [allWallpapers, curatedWallpapers, activeWallpaperId, settings.pinnedWallpaperId]
+  );
+
   const handleRemoveCustomUrl = useCallback(
     (id: string, preferredNextId?: string | null) => {
       const target = customUrlWallpapers.find((u) => u.id === id);
@@ -2473,6 +2545,98 @@ export default function App() {
       }
     }
   }, [showStatusToast]);
+
+  // Weekly Reboot Reminder banner state & wake reset
+  const [lastCompletedRebootDate, setLastCompletedRebootDate] = useState<string | null>(() =>
+    readLastCompletedRebootReminderDate()
+  );
+  const [rebootReminderDismissedForWake, setRebootReminderDismissedForWake] = useState<boolean>(false);
+  const [rebootBannerFocus, setRebootBannerFocus] = useState<'now' | 'later' | null>(null);
+  const [rebootCheckTick, setRebootCheckTick] = useState<number>(0);
+  const lastWakeSignalAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    const handleWakeOrResume = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastWakeSignalAtRef.current < 1500) {
+        return;
+      }
+      lastWakeSignalAtRef.current = nowMs;
+      setRebootReminderDismissedForWake(false);
+      setLastCompletedRebootDate(readLastCompletedRebootReminderDate());
+      setRebootCheckTick((n) => n + 1);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleWakeOrResume();
+      }
+    };
+    window.addEventListener('tv-device-wake', handleWakeOrResume);
+    window.addEventListener('tv-app-foreground', handleWakeOrResume);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('tv-device-wake', handleWakeOrResume);
+      window.removeEventListener('tv-app-foreground', handleWakeOrResume);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const showRebootReminderBanner = useMemo(() => {
+    void rebootCheckTick;
+    return (
+      screen === 'default' &&
+      modal === null &&
+      !snakeArcadeOpen &&
+      shouldShowRebootReminderBanner(
+        cleanupConfig,
+        lastCompletedRebootDate,
+        rebootReminderDismissedForWake
+      )
+    );
+  }, [
+    cleanupConfig,
+    lastCompletedRebootDate,
+    modal,
+    rebootCheckTick,
+    rebootReminderDismissedForWake,
+    screen,
+    snakeArcadeOpen,
+  ]);
+
+  useEffect(() => {
+    if (!showRebootReminderBanner && rebootBannerFocus !== null) {
+      setRebootBannerFocus(null);
+    }
+  }, [showRebootReminderBanner, rebootBannerFocus]);
+
+  const handleRebootReminderNow = useCallback(async () => {
+    const todayKey = getLocalDateKey();
+    writeLastCompletedRebootReminderDate(todayKey);
+    setLastCompletedRebootDate(todayKey);
+    setRebootBannerFocus(null);
+    const res = await openAndroidRebootOrPowerDialog();
+    if (res.method === 'settings') {
+      showStatusToast(
+        'Restart from TV Settings',
+        'Opened Android TV Settings because the power menu was unavailable.'
+      );
+    } else if (res.method === 'web-preview') {
+      showStatusToast(
+        'Weekly Reboot Reminder',
+        'Opens the Android TV power/restart menu (with Settings fallback) in the APK.'
+      );
+    } else if (!res.opened) {
+      showStatusToast(
+        'Unable to Open Power Menu',
+        'Restart your TV using the remote power button or System Settings.'
+      );
+    }
+  }, [showStatusToast]);
+
+  const handleRebootReminderLater = useCallback(() => {
+    setRebootReminderDismissedForWake(true);
+    setRebootBannerFocus(null);
+  }, []);
 
   const handleOpenBluetoothSettings = useCallback(async () => {
     const res = await openAndroidBluetoothSettings();
@@ -3067,6 +3231,19 @@ export default function App() {
       }
 
       if (screen === 'default') {
+        if (showRebootReminderBanner && rebootBannerFocus !== null) {
+          if (dir === 'left') {
+            setRebootBannerFocus('now');
+          } else if (dir === 'right') {
+            setRebootBannerFocus('later');
+          } else if (dir === 'down') {
+            setRebootBannerFocus(null);
+          } else if (dir === 'up') {
+            setRebootBannerFocus(null);
+            enterAmbientMode();
+          }
+          return;
+        }
         if (dir === 'left') {
           if (homeFocusIndex > 0) {
             setHomeFocusIndex((i) => i - 1);
@@ -3082,7 +3259,11 @@ export default function App() {
             setScreen('weather');
           }
         } else if (dir === 'up') {
-          enterAmbientMode();
+          if (showRebootReminderBanner) {
+            setRebootBannerFocus('now');
+          } else {
+            enterAmbientMode();
+          }
         } else if (dir === 'down') {
           setDrawerFocusIndex(
             getDrawerMiddleRowIndex(sortedApps.length, effectiveHomeCount, getDrawerCols())
@@ -3417,6 +3598,8 @@ export default function App() {
       pauseAmbientForUpReveal,
       clearAmbientUpPause,
       useLiteMode,
+      showRebootReminderBanner,
+      rebootBannerFocus,
     ]
   );
 
@@ -3457,6 +3640,14 @@ export default function App() {
       return;
     }
     if (screen === 'default') {
+      if (showRebootReminderBanner && rebootBannerFocus !== null) {
+        if (rebootBannerFocus === 'now') {
+          void handleRebootReminderNow();
+        } else {
+          handleRebootReminderLater();
+        }
+        return;
+      }
       const app = pinnedApps[homeFocusIndex];
       if (app) handleLaunchApp(app);
     } else if (screen === 'ambient') {
@@ -3520,6 +3711,10 @@ export default function App() {
     startGrabApp,
     weatherFocus.section,
     handleLaunchApp,
+    showRebootReminderBanner,
+    rebootBannerFocus,
+    handleRebootReminderNow,
+    handleRebootReminderLater,
   ]);
 
   const handleOkLongPress = useCallback(() => {
@@ -3589,6 +3784,10 @@ export default function App() {
         return;
       }
     }
+    if (screen === 'default' && rebootBannerFocus !== null) {
+      setRebootBannerFocus(null);
+      return;
+    }
     if (screen !== 'default') {
       if (screen === 'ambient') {
         exitAmbientMode();
@@ -3606,6 +3805,7 @@ export default function App() {
     exitEditPositionMode,
     screen,
     exitAmbientMode,
+    rebootBannerFocus,
   ]);
 
   // Keyboard D-pad & Android TV Hardware Back / OK long-press listener
@@ -4310,6 +4510,59 @@ export default function App() {
             />
           </header>
 
+          {showRebootReminderBanner && (
+            <div
+              role="region"
+              aria-label="Weekly reboot reminder"
+              aria-live="polite"
+              className="relative z-20 mt-2 flex w-full max-w-[min(36rem,calc(100vw-2.5rem))] flex-wrap items-center justify-between gap-3 self-center rounded-2xl border border-white/15 bg-[#0E1117]/88 px-4 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-md transition-opacity duration-200 sm:absolute sm:top-7 sm:left-1/2 sm:mt-0 sm:w-auto sm:flex-nowrap sm:-translate-x-1/2"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <RotateCcw size={16} className="shrink-0 text-white/80" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium text-white">
+                    Weekly reboot reminder
+                    <span className="text-white/45"> · </span>
+                    <span className="text-white/75">
+                      {getRebootReminderDayLabel(cleanupConfig.rebootReminderDay)}
+                    </span>
+                  </div>
+                  <div className="truncate text-xs text-white/55">
+                    Restart your TV to keep it running smoothly.
+                  </div>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  data-tv-focus={rebootBannerFocus === 'now' ? 'true' : undefined}
+                  onFocus={() => setRebootBannerFocus('now')}
+                  onClick={() => void handleRebootReminderNow()}
+                  className={`inline-flex min-h-[34px] items-center justify-center rounded-xl bg-white px-4 text-xs font-semibold whitespace-nowrap text-[#07080A] transition-transform duration-150 hover:bg-white/90 ${
+                    rebootBannerFocus === 'now'
+                      ? 'scale-[1.03] ring-2 ring-white ring-offset-2 ring-offset-[#0E1117]'
+                      : ''
+                  }`}
+                >
+                  Now
+                </button>
+                <button
+                  type="button"
+                  data-tv-focus={rebootBannerFocus === 'later' ? 'true' : undefined}
+                  onFocus={() => setRebootBannerFocus('later')}
+                  onClick={handleRebootReminderLater}
+                  className={`inline-flex min-h-[34px] items-center justify-center rounded-xl border border-white/20 bg-white/10 px-4 text-xs font-medium whitespace-nowrap text-white transition-transform duration-150 hover:bg-white/20 ${
+                    rebootBannerFocus === 'later'
+                      ? 'scale-[1.03] ring-2 ring-white ring-offset-2 ring-offset-[#0E1117]'
+                      : ''
+                  }`}
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Bottom Dock: Centered dynamic Home Row (1 to max capacity, shrinking past 5) */}
           <footer className="flex w-full flex-col items-center">
             <div
@@ -4823,6 +5076,7 @@ export default function App() {
           }}
           onDeleteLocalPhoto={(id) => handleDeleteLocalPhoto(id)}
           onHideCuratedWallpaper={(id) => handleHideCuratedWallpaper(id)}
+          onHideCuratedWallpapersBatch={handleHideCuratedWallpapersBatch}
           onClearLocalAlbum={async () => {
             await clearLocalAlbumPhotos();
             setLocalWallpapers([]);
@@ -5132,7 +5386,9 @@ export default function App() {
               returnToAmbient: true,
             })
           }
-          onEditByPhone={() => setModal({ type: 'qr-manage' })}
+          onEditByPhone={(item) =>
+            setModal({ type: 'qr-manage', initialEditItemId: item.id })
+          }
           onDelete={handleDeleteWallpaperFromQr}
           onClose={() => setModal(null)}
         />
@@ -5143,6 +5399,12 @@ export default function App() {
           controller={qrManageSession}
           initialCategoryFilter="all"
           initialWeatherFilter="all"
+          initialEditItemId={modal.initialEditItemId}
+          initialEditItemTitle={
+            modal.initialEditItemId
+              ? allWallpapers.find((w) => w.id === modal.initialEditItemId)?.title
+              : undefined
+          }
           onClose={() => setModal(null)}
         />
       )}

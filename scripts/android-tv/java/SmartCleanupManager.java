@@ -336,13 +336,14 @@ public final class SmartCleanupManager {
                     }
 
                     boolean didTrimWebView = false;
+                    final boolean clearDiskCache = "manual".equals(safeTrigger);
                     if (trimCaches) {
                         WebView wv = activeWebViewRef.get();
                         if (wv != null) {
                             didTrimWebView = true;
                             wv.post(() -> {
                                 try {
-                                    wv.clearCache(true);
+                                    wv.clearCache(clearDiskCache);
                                 } catch (Throwable ignored) {
                                     // Best-effort cache clear
                                 }

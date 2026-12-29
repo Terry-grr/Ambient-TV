@@ -45,10 +45,12 @@ export interface QrManageSessionController {
   ensureStarted: (opts?: {
     initialCategoryFilter?: AlbumBrowseFilter;
     initialWeatherFilter?: WeatherTag | 'all' | 'matches-now';
+    initialEditItemId?: string;
   }) => Promise<void>;
   restartSession: (opts?: {
     initialCategoryFilter?: AlbumBrowseFilter;
     initialWeatherFilter?: WeatherTag | 'all' | 'matches-now';
+    initialEditItemId?: string;
   }) => Promise<void>;
   keepInBackground: () => Promise<void>;
   disconnect: () => Promise<void>;
@@ -188,11 +190,18 @@ export function useQrManageSession({
   const [initialWeatherFilter, setInitialWeatherFilter] = useState<
     WeatherTag | 'all' | 'matches-now'
   >('all');
+  const [initialEditItemId, setInitialEditItemId] = useState<string | undefined>(
+    undefined
+  );
+  const [initialEditNonce, setInitialEditNonce] = useState<number | undefined>(
+    undefined
+  );
 
   const activeTokenRef = useRef<string | null>(null);
   const appliedRoundsRef = useRef(0);
   const versionRef = useRef(1);
   const pendingAckSeqRef = useRef(0);
+  const editNonceRef = useRef(0);
   const uploadedThumbsRef = useRef<Set<string>>(new Set());
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const startInFlightRef = useRef(false);
@@ -300,6 +309,7 @@ export function useQrManageSession({
       ackBatchSeq: pendingAckSeqRef.current,
       initialCategoryFilter,
       initialWeatherFilter,
+      ...(initialEditItemId ? { initialEditItemId, initialEditNonce } : {}),
       ...(activeWeatherTag ? { activeWeatherTag } : {}),
       namedAlbums,
       categoryOptions,
@@ -314,6 +324,8 @@ export function useQrManageSession({
     categoryOptions,
     initialCategoryFilter,
     initialWeatherFilter,
+    initialEditItemId,
+    initialEditNonce,
     activeWeatherTag,
   ]);
 
@@ -480,6 +492,7 @@ export function useQrManageSession({
     async (opts?: {
       initialCategoryFilter?: AlbumBrowseFilter;
       initialWeatherFilter?: WeatherTag | 'all' | 'matches-now';
+      initialEditItemId?: string;
     }) => {
       if (!isNative || startInFlightRef.current) return;
       startInFlightRef.current = true;
@@ -493,15 +506,27 @@ export function useQrManageSession({
 
       const nextCat = opts?.initialCategoryFilter ?? initialCategoryFilter;
       const nextW = opts?.initialWeatherFilter ?? initialWeatherFilter;
+      const nextEditId = opts?.initialEditItemId?.trim() || undefined;
+      const nextEditNonce = nextEditId ? ++editNonceRef.current : undefined;
       setInitialCategoryFilter(nextCat);
       setInitialWeatherFilter(nextW);
+      setInitialEditItemId(nextEditId);
+      setInitialEditNonce(nextEditNonce);
 
       try {
+        const {
+          initialEditItemId: _prevEditId,
+          initialEditNonce: _prevEditNonce,
+          ...baseSnap
+        } = snapshotRef.current;
         const initSnap: QrManageLibrarySnapshot = {
-          ...snapshotRef.current,
+          ...baseSnap,
           ackBatchSeq: 0,
           initialCategoryFilter: nextCat,
           initialWeatherFilter: nextW,
+          ...(nextEditId
+            ? { initialEditItemId: nextEditId, initialEditNonce: nextEditNonce }
+            : {}),
         };
         const next = await startAndroidQrManageLibrarySession(initSnap);
         activeTokenRef.current = next.token;
@@ -525,6 +550,7 @@ export function useQrManageSession({
     async (opts?: {
       initialCategoryFilter?: AlbumBrowseFilter;
       initialWeatherFilter?: WeatherTag | 'all' | 'matches-now';
+      initialEditItemId?: string;
     }) => {
       if (!isNative) return;
       if (activeTokenRef.current && session) {
@@ -533,6 +559,14 @@ export function useQrManageSession({
         }
         if (opts?.initialWeatherFilter) {
           setInitialWeatherFilter(opts.initialWeatherFilter);
+        }
+        const nextEditId = opts?.initialEditItemId?.trim() || undefined;
+        if (nextEditId) {
+          setInitialEditItemId(nextEditId);
+          setInitialEditNonce(++editNonceRef.current);
+        } else {
+          setInitialEditItemId(undefined);
+          setInitialEditNonce(undefined);
         }
         return;
       }
@@ -545,6 +579,7 @@ export function useQrManageSession({
     async (opts?: {
       initialCategoryFilter?: AlbumBrowseFilter;
       initialWeatherFilter?: WeatherTag | 'all' | 'matches-now';
+      initialEditItemId?: string;
     }) => {
       appliedRoundsRef.current = 0;
       setAppliedRounds(0);
@@ -572,6 +607,8 @@ export function useQrManageSession({
     setAppliedRounds(0);
     setLastSummary(null);
     setError(null);
+    setInitialEditItemId(undefined);
+    setInitialEditNonce(undefined);
     if (isNative) {
       await stopAndroidQrManageLibrarySession();
     }

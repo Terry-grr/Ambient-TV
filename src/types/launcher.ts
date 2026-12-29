@@ -253,5 +253,5 @@ export type ModalOverlay =
       returnToAmbient?: boolean;
     }
   | { type: 'qr-detail' }
-  | { type: 'qr-manage' }
+  | { type: 'qr-manage'; initialEditItemId?: string }
   | { type: 'wifi-qr' };

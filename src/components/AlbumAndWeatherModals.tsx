@@ -10,6 +10,7 @@ import React, {
 import {
   Check,
   ChevronDown,
+  Focus,
   FolderOpen,
   Image as ImageIcon,
   ImagePlus,
@@ -89,10 +90,19 @@ import {
   recordDiagnosticEvent,
   setDiagnosticAlbumTab,
 } from '../services/diagnosticsLog';
+import { BlurryReviewModal } from './BlurryReviewModal';
 import { QrDetailModal } from './QrDetailModal';
 import { QrImageSearchModal } from './QrImageSearchModal';
 import { QrManageLibraryModal } from './QrManageLibraryModal';
 import { QrManageSessionController } from '../hooks/useQrManageSession';
+import {
+  BlurryWallpaperCandidate,
+  dismissSharpnessScanBanner,
+  markSharpnessScanCompleted,
+  readSharpnessScanState,
+  scanWallpapersSharpness,
+  SharpnessScanState,
+} from '../utils/imageSharpness';
 import {
   isExplicitOrUnsafeCandidate,
   isSearchQueryBlocked,
@@ -137,7 +147,11 @@ interface AlbumPickerModalProps {
   onToggleImageWeatherTag: (wallpaperId: string, tag: WeatherTag) => void;
   onToggleLockWallpaper: (id: string) => void;
   onPurgeOldestWallpapers: (category?: CuratedCategory) => void;
-  onRefreshCatalog: (category?: CuratedCategory) => Promise<void>;
+  onRefreshCatalog: (category?: CuratedCategory) => Promise<{
+    addedCount: number;
+    skippedBlurryCount: number;
+    uncheckedCount: number;
+  } | void>;
   onRestoreSelectedWallpapers: (ids: string[]) => void;
   onClearUntickedRestorable: (untickedIds: string[]) => void;
   onSelectWallpaper: (wallpaperId: string) => void;
@@ -145,6 +159,7 @@ interface AlbumPickerModalProps {
   onFolderSyncComplete: (result: FolderSyncResult) => void;
   onDeleteLocalPhoto: (id: string) => Promise<void>;
   onHideCuratedWallpaper: (id: string) => void;
+  onHideCuratedWallpapersBatch?: (ids: string[]) => void;
   onClearLocalAlbum: () => Promise<void>;
   onAddCustomUrl: (url: string, title: string, creator: string, album?: string) => void;
   onAddCustomUrlBatch: (
@@ -542,6 +557,7 @@ export const AlbumPickerModal = forwardRef<
       onFolderSyncComplete,
       onDeleteLocalPhoto,
       onHideCuratedWallpaper,
+      onHideCuratedWallpapersBatch,
       onClearLocalAlbum,
       onAddCustomUrl,
       onAddCustomUrlBatch,
@@ -684,6 +700,27 @@ export const AlbumPickerModal = forwardRef<
     const [showManageQrModal, setShowManageQrModal] = useState(false);
     const [confirmingPurgeAll, setConfirmingPurgeAll] = useState(false);
     const purgeAllCancelRef = useRef<HTMLButtonElement | null>(null);
+    const [scanState, setScanState] = useState<SharpnessScanState>(() =>
+      readSharpnessScanState()
+    );
+    const [scanningSharpness, setScanningSharpness] = useState(false);
+    const [scanProgress, setScanProgress] = useState<{
+      checked: number;
+      total: number;
+      blurry: number;
+    } | null>(null);
+    const [sharpnessNotice, setSharpnessNotice] = useState<string | null>(null);
+    const [blurryCandidates, setBlurryCandidates] = useState<
+      BlurryWallpaperCandidate[] | null
+    >(null);
+    const scanAbortRef = useRef<AbortController | null>(null);
+    const sharpnessBtnRef = useRef<HTMLButtonElement | null>(null);
+    useEffect(() => {
+      return () => {
+        scanAbortRef.current?.abort();
+        scanAbortRef.current = null;
+      };
+    }, []);
     const [photoQrNotice, setPhotoQrNotice] = useState<string | null>(null);
     const [uploading, setUploading] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -1903,13 +1940,79 @@ export const AlbumPickerModal = forwardRef<
     return [['fm-close'], ...opts.map((_, idx) => [`fm-opt-${idx}`])];
   }, [openFilterMenu, categoryOptions, weatherOptions]);
 
+  const cancelSharpnessScan = useCallback(() => {
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    setScanningSharpness(false);
+    setScanProgress(null);
+    setSharpnessNotice('Sharpness scan cancelled.');
+  }, []);
+
+  const startSharpnessScan = useCallback(async () => {
+    if (scanningSharpness) return;
+    // Check visible curated images, keeping locked, deleted, and personal photos untouched
+    const targets = curatedWallpapers.filter((item) => !lockedSet.has(item.id));
+    if (targets.length === 0) {
+      setSharpnessNotice('No unlocked archive images to check.');
+      return;
+    }
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+    setScanningSharpness(true);
+    setSharpnessNotice(null);
+    setScanProgress({ checked: 0, total: targets.length, blurry: 0 });
+    try {
+      const result = await scanWallpapersSharpness(targets, {
+        signal: controller.signal,
+        onProgress: (checked, total, blurry) => {
+          if (!controller.signal.aborted) {
+            setScanProgress({ checked, total, blurry });
+          }
+        },
+      });
+      if (result.cancelled || controller.signal.aborted) return;
+      const nextScanState = markSharpnessScanCompleted(result.blurry.length);
+      setScanState(nextScanState);
+      if (result.blurry.length > 0) {
+        setBlurryCandidates(result.blurry);
+        setSharpnessNotice(
+          `Found ${result.blurry.length} soft ${
+            result.blurry.length === 1 ? 'image' : 'images'
+          } to review.`
+        );
+      } else if (result.uncheckedCount === targets.length) {
+        setSharpnessNotice(
+          'Could not check sharpness (network or cross-origin restrictions).'
+        );
+      } else {
+        setSharpnessNotice('All checked images look sharp.');
+      }
+    } finally {
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+      }
+      setScanningSharpness(false);
+      setScanProgress(null);
+    }
+  }, [curatedWallpapers, lockedSet, scanningSharpness]);
+
+  const showOneTimeSharpnessBanner =
+    sectionTab === 'images' &&
+    !isDeletedFilter &&
+    !isPersonalAlbumOrCustomFilter &&
+    !scanState.completed &&
+    !scanState.bannerDismissed &&
+    !scanningSharpness;
+
   const hasOtherSubDialog = Boolean(
     confirmQueue.length > 0 ||
       editingTagsId ||
       showUrlQrModal ||
       showPhotoQrModal ||
       showSearchQrModal ||
-      showManageQrModal
+      showManageQrModal ||
+      (blurryCandidates && blurryCandidates.length > 0)
   );
   const hasSubDialog = Boolean(
     openFilterMenu || actionCardId || hasOtherSubDialog
@@ -1929,9 +2032,18 @@ export const AlbumPickerModal = forwardRef<
           filterRow.push('ap-purge-all-deleted');
         }
       } else if (!isPersonalAlbumOrCustomFilter) {
-        filterRow.push('ap-pull-more', 'ap-purge-oldest');
+        filterRow.push('ap-pull-more', 'ap-check-sharpness', 'ap-purge-oldest');
       }
       rows.push(filterRow);
+      if (showOneTimeSharpnessBanner) {
+        rows.push(['ap-sharpness-banner-scan', 'ap-sharpness-banner-dismiss']);
+      }
+      if (scanningSharpness) {
+        rows.push(['ap-sharpness-cancel']);
+      }
+      if (sharpnessNotice && !scanningSharpness) {
+        rows.push(['ap-sharpness-notice-dismiss']);
+      }
       if (isDeletedFilter && confirmingPurgeAll && restorableWallpapers.length > 0) {
         rows.push(['ap-purge-all-cancel', 'ap-purge-all-confirm']);
       }
@@ -2021,6 +2133,9 @@ export const AlbumPickerModal = forwardRef<
     isDeletedFilter,
     confirmingPurgeAll,
     isPersonalAlbumOrCustomFilter,
+    showOneTimeSharpnessBanner,
+    scanningSharpness,
+    sharpnessNotice,
     visibleWallpapers,
     restorableWallpapers.length,
     namedAlbums,
@@ -2717,7 +2832,28 @@ export const AlbumPickerModal = forwardRef<
                         if (refreshingCatalog || isPersonalAlbumOrCustomFilter) return;
                         setFocus('ap-pull-more');
                         setActionCardId(null);
-                        void onRefreshCatalog(refreshCategory);
+                        setSharpnessNotice(null);
+                        void onRefreshCatalog(refreshCategory).then((stats) => {
+                          if (!stats) return;
+                          const { addedCount, skippedBlurryCount } = stats;
+                          if (addedCount > 0 && skippedBlurryCount > 0) {
+                            setSharpnessNotice(
+                              `Added ${addedCount} new ${
+                                addedCount === 1 ? 'image' : 'images'
+                              } · skipped ${skippedBlurryCount} blurry`
+                            );
+                          } else if (addedCount > 0) {
+                            setSharpnessNotice(
+                              `Added ${addedCount} new ${
+                                addedCount === 1 ? 'image' : 'images'
+                              }.`
+                            );
+                          } else if (skippedBlurryCount > 0) {
+                            setSharpnessNotice(
+                              `No new images added · skipped ${skippedBlurryCount} blurry.`
+                            );
+                          }
+                        });
                       }}
                       className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
                         isPersonalAlbumOrCustomFilter
@@ -2735,6 +2871,38 @@ export const AlbumPickerModal = forwardRef<
                           : refreshCategory
                           ? `Pull More ${CURATED_CATEGORY_LABELS[refreshCategory]} Images`
                           : 'Pull More Images'}
+                      </span>
+                    </button>
+
+                    <button
+                      ref={(el) => {
+                        sharpnessBtnRef.current = el;
+                        controlRefs.current['ap-check-sharpness'] = el;
+                      }}
+                      type="button"
+                      disabled={scanningSharpness || isPersonalAlbumOrCustomFilter}
+                      aria-disabled={scanningSharpness || isPersonalAlbumOrCustomFilter}
+                      data-tv-focus={focusedId === 'ap-check-sharpness' ? 'true' : undefined}
+                      onFocus={() => setFocus('ap-check-sharpness')}
+                      onClick={() => {
+                        if (scanningSharpness || isPersonalAlbumOrCustomFilter) return;
+                        setFocus('ap-check-sharpness');
+                        setActionCardId(null);
+                        void startSharpnessScan();
+                      }}
+                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                        isPersonalAlbumOrCustomFilter
+                          ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
+                          : 'border-white/15 bg-white/8 text-white/90 hover:bg-white/15 disabled:opacity-50'
+                      }`}
+                    >
+                      <Focus size={14} className={scanningSharpness ? 'animate-pulse' : ''} />
+                      <span>
+                        {scanningSharpness
+                          ? 'Scanning…'
+                          : scanState.completed
+                          ? 'Re-scan Sharpness'
+                          : 'Check Sharpness'}
                       </span>
                     </button>
 
@@ -2770,6 +2938,112 @@ export const AlbumPickerModal = forwardRef<
                   </>
                 )}
               </div>
+
+              {showOneTimeSharpnessBanner && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/15 bg-white/[0.05] px-3.5 py-2.5">
+                  <div className="min-w-0 flex-1 text-xs text-white/80 sm:text-sm">
+                    Scan existing archive images once to find blurry photos and review them before removing.
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      ref={setControlRef('ap-sharpness-banner-scan')}
+                      type="button"
+                      data-tv-focus={
+                        focusedId === 'ap-sharpness-banner-scan' ? 'true' : undefined
+                      }
+                      onFocus={() => setFocus('ap-sharpness-banner-scan')}
+                      onClick={() => {
+                        setActionCardId(null);
+                        void startSharpnessScan();
+                      }}
+                      className="min-h-[34px] rounded-xl bg-white px-3.5 text-xs font-semibold text-[#07080A] hover:bg-white/90"
+                    >
+                      Scan Now
+                    </button>
+                    <button
+                      ref={setControlRef('ap-sharpness-banner-dismiss')}
+                      type="button"
+                      data-tv-focus={
+                        focusedId === 'ap-sharpness-banner-dismiss' ? 'true' : undefined
+                      }
+                      onFocus={() => setFocus('ap-sharpness-banner-dismiss')}
+                      onClick={() => {
+                        setScanState(dismissSharpnessScanBanner());
+                        setFocus('ap-check-sharpness');
+                      }}
+                      className="min-h-[34px] rounded-xl border border-white/15 bg-white/8 px-3 text-xs font-medium text-white/80 hover:bg-white/15 hover:text-white"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {scanningSharpness && scanProgress && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-300/25 bg-sky-950/25 px-3.5 py-2.5">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs text-sky-100 tabular-nums">
+                      <span>
+                        Checking {scanProgress.checked} / {scanProgress.total}…
+                      </span>
+                      {scanProgress.blurry > 0 && (
+                        <span className="text-amber-200">
+                          {scanProgress.blurry} soft found
+                        </span>
+                      )}
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full rounded-full bg-sky-300 transition-all duration-150"
+                        style={{
+                          width: `${
+                            scanProgress.total > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (scanProgress.checked / scanProgress.total) * 100
+                                  )
+                                )
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <button
+                    ref={setControlRef('ap-sharpness-cancel')}
+                    type="button"
+                    data-tv-focus={focusedId === 'ap-sharpness-cancel' ? 'true' : undefined}
+                    onFocus={() => setFocus('ap-sharpness-cancel')}
+                    onClick={cancelSharpnessScan}
+                    className="min-h-[34px] shrink-0 rounded-xl border border-white/20 bg-white/10 px-3 text-xs font-medium text-white hover:bg-white/15"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+
+              {sharpnessNotice && !scanningSharpness && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/12 bg-white/[0.04] px-3.5 py-2 text-xs text-white/80">
+                  <span>{sharpnessNotice}</span>
+                  <button
+                    ref={setControlRef('ap-sharpness-notice-dismiss')}
+                    type="button"
+                    data-tv-focus={
+                      focusedId === 'ap-sharpness-notice-dismiss' ? 'true' : undefined
+                    }
+                    onFocus={() => setFocus('ap-sharpness-notice-dismiss')}
+                    onClick={() => {
+                      setSharpnessNotice(null);
+                      setFocus('ap-check-sharpness');
+                    }}
+                    aria-label="Dismiss sharpness notice"
+                    className="flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded-lg text-white/60 hover:bg-white/10 hover:text-white"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
 
               {isDeletedFilter && confirmingPurgeAll && restorableWallpapers.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-400/35 bg-red-950/30 px-3.5 py-2.5">
@@ -4777,6 +5051,37 @@ export const AlbumPickerModal = forwardRef<
                 managePhoneQrBtnRef.current?.focus({ preventScroll: true });
               }
             });
+          }}
+        />
+      )}
+      {blurryCandidates && blurryCandidates.length > 0 && (
+        <BlurryReviewModal
+          candidates={blurryCandidates}
+          activeWallpaperId={activeWallpaperId}
+          totalLibraryCount={allCombined.length}
+          onMoveSelectedToDeleted={(ids) => {
+            if (onHideCuratedWallpapersBatch) {
+              onHideCuratedWallpapersBatch(ids);
+            } else {
+              ids.forEach((id) => onHideCuratedWallpaper(id));
+            }
+            setBlurryCandidates(null);
+            setSharpnessNotice(
+              `Moved ${ids.length} blurry ${
+                ids.length === 1 ? 'image' : 'images'
+              } to Deleted.`
+            );
+            setFocus('ap-check-sharpness');
+            requestAnimationFrame(() =>
+              sharpnessBtnRef.current?.focus({ preventScroll: true })
+            );
+          }}
+          onClose={() => {
+            setBlurryCandidates(null);
+            setFocus('ap-check-sharpness');
+            requestAnimationFrame(() =>
+              sharpnessBtnRef.current?.focus({ preventScroll: true })
+            );
           }}
         />
       )}

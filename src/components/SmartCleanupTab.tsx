@@ -5,13 +5,18 @@ import {
   Moon,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { AppItem } from '../types/launcher';
 import {
   formatLastCleanupSummary,
+  getLocalDateKey,
+  getRebootReminderDayLabel,
   getSelectableCleanupApps,
+  readLastCompletedRebootReminderDate,
+  REBOOT_REMINDER_DAYS,
   shiftCleanupTime,
   SmartCleanupConfig,
   SmartCleanupResult,
@@ -52,6 +57,8 @@ export function getCleanupTabNavigationRows(
     ['fs-cleanup-trim-toggle'],
     ['fs-cleanup-status-toggle'],
     ['fs-cleanup-run-now'],
+    ['fs-cleanup-reboot-toggle'],
+    REBOOT_REMINDER_DAYS.map((day) => `fs-cleanup-reboot-day-${day.value}`),
   ];
 
   const selectablePresets = presets.filter(
@@ -330,6 +337,89 @@ export const SmartCleanupTab: React.FC<SmartCleanupTabProps> = ({
           )}
           <span>{running ? 'Cleaning…' : 'Run Cleanup Now'}</span>
         </button>
+      </div>
+
+      {/* Weekly Reboot Reminder */}
+      <div className="space-y-2 rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-sm font-medium text-white">
+              <RotateCcw size={14} className="text-white/75" />
+              <span>Weekly Reboot Reminder</span>
+            </div>
+            <div className="mt-0.5 text-xs text-white/55">
+              {config.rebootReminderEnabled
+                ? `Shows a banner on first wake every ${getRebootReminderDayLabel(config.rebootReminderDay)}${
+                    readLastCompletedRebootReminderDate() === getLocalDateKey() &&
+                    new Date().getDay() === config.rebootReminderDay
+                      ? ' · Completed today'
+                      : ''
+                  }.`
+                : 'Off · No weekly reboot reminder banner will appear on wake.'}
+            </div>
+          </div>
+          <button
+            ref={setControlRef('fs-cleanup-reboot-toggle')}
+            type="button"
+            aria-pressed={config.rebootReminderEnabled}
+            data-tv-focus={focusedId === 'fs-cleanup-reboot-toggle' ? 'true' : undefined}
+            onFocus={() => setFocus('fs-cleanup-reboot-toggle')}
+            onClick={() => {
+              setFocus('fs-cleanup-reboot-toggle');
+              onUpdateConfig({
+                ...config,
+                rebootReminderEnabled: !config.rebootReminderEnabled,
+              });
+            }}
+            className={`inline-flex min-h-[34px] shrink-0 scroll-my-3 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              config.rebootReminderEnabled
+                ? 'bg-white text-[#07080A] hover:bg-white/90'
+                : 'border border-white/15 bg-white/10 text-white hover:bg-white/20'
+            }`}
+          >
+            <span>{config.rebootReminderEnabled ? 'Reminder: On' : 'Reminder: Off'}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2">
+          <div className="text-xs text-white/70">
+            Reminder day:{' '}
+            <span className="font-medium text-white">
+              {getRebootReminderDayLabel(config.rebootReminderDay)}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {REBOOT_REMINDER_DAYS.map((day) => {
+              const id = `fs-cleanup-reboot-day-${day.value}`;
+              const selected = config.rebootReminderDay === day.value;
+              return (
+                <button
+                  key={id}
+                  ref={setControlRef(id)}
+                  type="button"
+                  aria-pressed={selected}
+                  aria-label={`Remind on ${day.label}`}
+                  data-tv-focus={focusedId === id ? 'true' : undefined}
+                  onFocus={() => setFocus(id)}
+                  onClick={() => {
+                    setFocus(id);
+                    onUpdateConfig({
+                      ...config,
+                      rebootReminderDay: day.value,
+                    });
+                  }}
+                  className={`inline-flex min-h-[32px] min-w-[44px] scroll-my-3 items-center justify-center rounded-lg px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                    selected
+                      ? 'bg-white text-[#07080A] hover:bg-white/90'
+                      : 'border border-white/15 bg-white/8 text-white/80 hover:bg-white/15 hover:text-white'
+                  }`}
+                >
+                  {day.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Apps to Clean */}

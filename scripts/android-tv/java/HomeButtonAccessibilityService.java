@@ -56,12 +56,15 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private static final long STOCK_BYPASS_CLEAR_GRACE_MS = 1500L;
     private static final long SETTINGS_KEY_GRACE_MS = 3000L;
     private static final long WAKE_WINDOW_MS = 5200L;
+    private static final long LONG_WAKE_THRESHOLD_MS = 60000L;
+    private static final long LONG_WAKE_WINDOW_MS = 12500L;
     private static final long WAKE_COVER_LOGO_DELAY_MS = 500L;
     private static final long WAKE_COVER_MAX_MS = 4000L;
     private static final long LAUNCHER_CACHE_TTL_MS = 30000L;
     private static final long DREAM_DIVERT_DEBOUNCE_MS = 2500L;
     private static final long DREAM_DIVERT_STOP_GRACE_MS = 8000L;
     private static final long[] WAKE_VERIFY_DELAYS_MS = new long[] { 150L, 450L, 950L, 1700L, 2800L, 4200L };
+    private static final long[] LONG_WAKE_VERIFY_DELAYS_MS = new long[] { 150L, 450L, 950L, 1700L, 2800L, 4200L, 6200L, 8600L, 11400L };
 
     private static final List<String> KNOWN_STOCK_LAUNCHERS = Arrays.asList(
         "com.google.android.apps.tv.launcherx",
@@ -143,6 +146,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
     private volatile long lastSystemActionKeyAtMs = 0L;
     private volatile long lastScreenOffElapsedMs = 0L;
     private volatile long wakeStartedAtUptimeMs = 0L;
+    private volatile long activeWakeWindowMs = WAKE_WINDOW_MS;
+    private volatile boolean pendingPostWakeFocus = false;
     private volatile boolean wakeSequenceActive = false;
     private volatile boolean wakeUserOpenedOtherApp = false;
     private volatile boolean wakeConfirmedAmbientOnce = false;
@@ -227,6 +232,19 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         if (pendingDreamRelaunchRunnable != null) {
             wakeHandler.removeCallbacks(pendingDreamRelaunchRunnable);
             pendingDreamRelaunchRunnable = null;
+        }
+    }
+
+    public static boolean openPowerDialog() {
+        final HomeButtonAccessibilityService instance = activeInstance;
+        if (instance == null || !serviceConnected) {
+            return false;
+        }
+        try {
+            return instance.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG);
+        } catch (Throwable ex) {
+            Log.w(LOG_TAG, "GLOBAL_ACTION_POWER_DIALOG failed", ex);
+            return false;
         }
     }
 
@@ -645,6 +663,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 lastRedirectWasFromAmbientForeground = false;
                 wakeUserOpenedOtherApp = false;
                 wakeConfirmedAmbientOnce = false;
+                pendingPostWakeFocus = true;
+                mainActivityWindowFocused = false;
                 setKeyFilterSuspended(false, "screen_off");
                 cancelStockDreamExitSequence();
                 stopWakeSequence(true, "screen_off");
@@ -740,11 +760,11 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 }
                 long nowUptime = SystemClock.uptimeMillis();
                 boolean ongoingWakeWindow = wakeSequenceActive
-                    && (nowUptime - wakeStartedAtUptimeMs) < WAKE_WINDOW_MS;
+                    && (nowUptime - wakeStartedAtUptimeMs) < activeWakeWindowMs;
 
                 if (ongoingWakeWindow) {
                     WindowSnapshot snap = inspectLiveWindowState();
-                    if (!isAmbientConfirmedReady(snap)
+                    if ((!isAmbientConfirmedReady(snap) || pendingPostWakeFocus)
                         && !wakeUserOpenedOtherApp
                         && !(lastSystemActionKeyAtMs > 0L && (nowUptime - lastSystemActionKeyAtMs) < SETTINGS_KEY_GRACE_MS)) {
                         showWakeCoverIfEnabled();
@@ -758,6 +778,11 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     return;
                 }
 
+                long nowElapsed = SystemClock.elapsedRealtime();
+                long offDurationMs = lastScreenOffElapsedMs > 0L ? (nowElapsed - lastScreenOffElapsedMs) : -1L;
+                boolean isLongWake = (lastScreenOffElapsedMs <= 0L) || (offDurationMs >= LONG_WAKE_THRESHOLD_MS);
+                activeWakeWindowMs = isLongWake ? LONG_WAKE_WINDOW_MS : WAKE_WINDOW_MS;
+
                 stockBypassActive = false;
                 lastSystemActionKeyAtMs = 0L;
                 lastRedirectWasFromAmbientForeground = false;
@@ -765,16 +790,19 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 wakeConfirmedAmbientOnce = false;
                 wakeSequenceActive = true;
                 wakeStartedAtUptimeMs = nowUptime;
+                if (isLongWake) {
+                    pendingPostWakeFocus = true;
+                    mainActivityWindowFocused = false;
+                }
 
-                long nowElapsed = SystemClock.elapsedRealtime();
-                long offDurationMs = lastScreenOffElapsedMs > 0L ? (nowElapsed - lastScreenOffElapsedMs) : -1L;
                 WindowSnapshot snap = inspectLiveWindowState();
-                boolean readyNow = isAmbientConfirmedReady(snap);
+                boolean readyNow = !pendingPostWakeFocus && isAmbientConfirmedReady(snap);
 
                 logWakeDiag(
                     "wake_start",
                     "action=" + action.replace("android.intent.action.", "")
                         + " offMs=" + offDurationMs
+                        + " longWake=" + isLongWake
                         + " fg=" + mainActivityInForeground
                         + " focus=" + mainActivityWindowFocused
                         + " ready=" + readyNow
@@ -786,7 +814,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 if (!readyNow) {
                     Log.i(
                         LOG_TAG,
-                        "TV wake (" + action + ", offMs=" + offDurationMs + ", fg=" + mainActivityInForeground
+                        "TV wake (" + action + ", offMs=" + offDurationMs + ", longWake=" + isLongWake
+                            + ", fg=" + mainActivityInForeground
                             + ", focus=" + mainActivityWindowFocused + ", stockVis=" + snap.stockLauncherVisible
                             + ", top=" + snap.topFocusedPkg + ") -> waking to Ambient TV."
                     );
@@ -796,7 +825,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 } else {
                     wakeConfirmedAmbientOnce = true;
                 }
-                scheduleWakeVerificationStages(WAKE_VERIFY_DELAYS_MS);
+                scheduleWakeVerificationStages(isLongWake ? LONG_WAKE_VERIFY_DELAYS_MS : WAKE_VERIFY_DELAYS_MS);
             }
         }
     };
@@ -848,6 +877,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                     );
                     return;
                 }
+                instance.pendingPostWakeFocus = false;
                 instance.wakeConfirmedAmbientOnce = true;
                 instance.setKeyFilterSuspended(false, "ambient_focus");
                 instance.dismissWakeCover(false, "window_ready");
@@ -1314,6 +1344,10 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         if (fullCls.isEmpty()) {
             return false;
         }
+        Set<String> resolvedHomeClasses = cachedStockHomeActivities.get(pkg);
+        if (resolvedHomeClasses != null && resolvedHomeClasses.contains(fullCls)) {
+            return true;
+        }
         String lowerCls = fullCls.toLowerCase(Locale.ROOT);
         for (String keyword : NON_HOME_WINDOW_KEYWORDS) {
             if (lowerCls.contains(keyword)) {
@@ -1321,11 +1355,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
             }
         }
 
-        Set<String> resolvedHomeClasses = cachedStockHomeActivities.get(pkg);
         if (resolvedHomeClasses != null && !resolvedHomeClasses.isEmpty()) {
-            if (resolvedHomeClasses.contains(fullCls)) {
-                return true;
-            }
             // Google TV / Android TV aliases sometimes report target HomeActivity or LauncherActivity
             return lowerCls.endsWith(".homeactivity") || lowerCls.endsWith(".tvlauncheractivity");
         }
@@ -1488,6 +1518,8 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
 
             Log.i(LOG_TAG, "TV boot connect detected -> scheduling Ambient TV Launcher startup.");
             wakeSequenceActive = true;
+            activeWakeWindowMs = LONG_WAKE_WINDOW_MS;
+            pendingPostWakeFocus = true;
             wakeStartedAtUptimeMs = SystemClock.uptimeMillis();
             wakeUserOpenedOtherApp = false;
             wakeConfirmedAmbientOnce = false;
@@ -1500,7 +1532,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 lastHomeRedirectAtMs = SystemClock.uptimeMillis();
                 launchAmbientLauncher(true);
             }, 350L);
-            scheduleWakeVerificationStages(new long[] { 900L, 1650L, 2600L, 3800L });
+            scheduleWakeVerificationStages(new long[] { 900L, 1650L, 2600L, 3800L, 6200L, 9000L });
         } catch (Throwable ex) {
             Log.w(LOG_TAG, "Boot connect check failed", ex);
         }
@@ -1641,7 +1673,7 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
                 return;
             }
             long now = SystemClock.uptimeMillis();
-            if ((now - wakeStartedAtUptimeMs) >= WAKE_WINDOW_MS) {
+            if ((now - wakeStartedAtUptimeMs) >= activeWakeWindowMs) {
                 return;
             }
             if ((now - lastWindowsChangedVerifyAtMs) < 120L) {
@@ -1686,10 +1718,10 @@ public class HomeButtonAccessibilityService extends AccessibilityService {
         }
 
         Set<String> stockLaunchers = getStockLauncherPackages();
-        boolean inWakeWindow = wakeSequenceActive && (now - wakeStartedAtUptimeMs) < WAKE_WINDOW_MS;
+        boolean inWakeWindow = wakeSequenceActive && (now - wakeStartedAtUptimeMs) < activeWakeWindowMs;
         if (!stockLaunchers.contains(pkg)) {
             if (!IGNORED_SYSTEM_PACKAGES.contains(pkg) && !pkg.contains("inputmethod")) {
-                if (inWakeWindow && wakeConfirmedAmbientOnce && (now - wakeStartedAtUptimeMs) > 650L) {
+                if (inWakeWindow && !pendingPostWakeFocus && wakeConfirmedAmbientOnce && (now - wakeStartedAtUptimeMs) > 650L) {
                     wakeUserOpenedOtherApp = true;
                     stopWakeSequence(true, "other_app_event");
                 }

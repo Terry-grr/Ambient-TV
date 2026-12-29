@@ -113,7 +113,15 @@ public class MainActivity extends BridgeActivity {
     private final BroadcastReceiver smartCleanupScreenOffReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent == null || !Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+            if (intent == null || intent.getAction() == null) {
+                return;
+            }
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                dispatchLifecycleEventToJs("tv-device-wake");
+                return;
+            }
+            if (!Intent.ACTION_SCREEN_OFF.equals(action)) {
                 return;
             }
             SmartCleanupManager.setLauncherForeground(false);
@@ -2340,7 +2348,9 @@ public class MainActivity extends BridgeActivity {
     private void registerSmartCleanupScreenOffReceiver() {
         if (screenOffReceiverRegistered) return;
         try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(smartCleanupScreenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
             } else {

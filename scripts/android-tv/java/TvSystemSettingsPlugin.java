@@ -16,6 +16,10 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
+import android.graphics.Rect;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
@@ -59,12 +63,14 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -109,6 +115,11 @@ public class TvSystemSettingsPlugin extends Plugin {
 
     private final ExecutorService qrClientExecutor = Executors.newFixedThreadPool(8, runnable -> {
         Thread worker = new Thread(runnable, "TvQrHttpWorker");
+        worker.setDaemon(true);
+        return worker;
+    });
+    private final ExecutorService sharpnessExecutor = Executors.newFixedThreadPool(2, runnable -> {
+        Thread worker = new Thread(runnable, "TvSharpnessWorker");
         worker.setDaemon(true);
         return worker;
     });
@@ -287,6 +298,31 @@ public class TvSystemSettingsPlugin extends Plugin {
             call.resolve(result);
         } catch (Exception ex) {
             call.reject("Unable to open system settings", ex);
+        }
+    }
+
+    @PluginMethod
+    public void openRebootOrPowerDialog(PluginCall call) {
+        try {
+            HomeButtonAccessibilityService.notifySystemDialogOpened("power_dialog");
+            if (HomeButtonAccessibilityService.openPowerDialog()) {
+                JSObject result = new JSObject();
+                result.put("opened", true);
+                result.put("method", "power-dialog");
+                call.resolve(result);
+                return;
+            }
+            String target = launchTopLevelSystemSettings();
+            JSObject result = new JSObject();
+            result.put("opened", true);
+            result.put("method", "settings");
+            result.put("target", target);
+            call.resolve(result);
+        } catch (Exception ex) {
+            JSObject result = new JSObject();
+            result.put("opened", false);
+            result.put("method", "none");
+            call.resolve(result);
         }
     }
 
@@ -1286,6 +1322,7 @@ public class TvSystemSettingsPlugin extends Plugin {
         SmartCleanupManager.setResultListener(null);
         stopQrPasteInternal();
         qrClientExecutor.shutdownNow();
+        sharpnessExecutor.shutdownNow();
         cleanupStaleQrUploads(0L);
         cleanupQrManageThumbs();
         super.handleOnDestroy();
@@ -3368,6 +3405,496 @@ public class TvSystemSettingsPlugin extends Plugin {
             // Ignore bridge lookup errors
         }
         call.resolve();
+    }
+
+    private static final int SHARPNESS_MAX_BYTES = 12 * 1024 * 1024;
+    private static final int SHARPNESS_MAX_REDIRECTS = 3;
+    private static final int SHARPNESS_CROP_MAX_W = 768;
+    private static final int SHARPNESS_CROP_MAX_H = 432;
+    private static final int SHARPNESS_CROP_MIN_W = 128;
+    private static final int SHARPNESS_CROP_MIN_H = 72;
+    private static final double SHARPNESS_ACTIVE_STD_MIN = 6.0;
+    private static final double SHARPNESS_ACTIVE_LAP_MIN = 4.0;
+    private static final double SHARPNESS_DARK_LUMA_MAX = 42.0;
+    private static final double SHARPNESS_NATIVE_VERY_SOFT = 28.0;
+    private static final double SHARPNESS_NATIVE_SOFT = 65.0;
+    private static final double SHARPNESS_UPSCALE_RATIO = 0.42;
+    private static final double SHARPNESS_UPSCALE_NATIVE_CAP = 220.0;
+
+    private static final class SharpnessPatch {
+        final double meanLuma;
+        final double lumaStd;
+        final double lapNative;
+        final double lapHalf;
+        final double ratio;
+
+        SharpnessPatch(
+            double meanLuma,
+            double lumaStd,
+            double lapNative,
+            double lapHalf,
+            double ratio
+        ) {
+            this.meanLuma = meanLuma;
+            this.lumaStd = lumaStd;
+            this.lapNative = lapNative;
+            this.lapHalf = lapHalf;
+            this.ratio = ratio;
+        }
+    }
+
+    private boolean isPublicHttpsUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            URL url = new URL(rawUrl);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) return false;
+            if (url.getUserInfo() != null && !url.getUserInfo().isEmpty()) return false;
+            int port = url.getPort();
+            if (port != -1 && port != 443) return false;
+            String host = url.getHost();
+            if (host == null || host.isEmpty()) return false;
+            String lowerHost = host.toLowerCase(Locale.US);
+            if (
+                "localhost".equals(lowerHost) ||
+                lowerHost.endsWith(".localhost") ||
+                lowerHost.endsWith(".local") ||
+                lowerHost.endsWith(".internal")
+            ) {
+                return false;
+            }
+            InetAddress[] resolved = InetAddress.getAllByName(host);
+            if (resolved == null || resolved.length == 0) return false;
+            for (InetAddress addr : resolved) {
+                if (
+                    addr.isAnyLocalAddress() ||
+                    addr.isLoopbackAddress() ||
+                    addr.isSiteLocalAddress() ||
+                    addr.isLinkLocalAddress() ||
+                    addr.isMulticastAddress()
+                ) {
+                    return false;
+                }
+                byte[] bytes = addr.getAddress();
+                if (bytes != null && bytes.length == 4) {
+                    int b0 = bytes[0] & 0xFF;
+                    int b1 = bytes[1] & 0xFF;
+                    // Block CGNAT 100.64.0.0/10 and 0.0.0.0/8
+                    if (b0 == 0 || (b0 == 100 && b1 >= 64 && b1 <= 127)) {
+                        return false;
+                    }
+                } else if (bytes != null && bytes.length == 16) {
+                    int b0 = bytes[0] & 0xFF;
+                    // Block IPv6 unique local fc00::/7
+                    if ((b0 & 0xFE) == 0xFC) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private byte[] fetchPublicImageBytes(String initialUrl) {
+        String currentUrl = initialUrl;
+        for (int hop = 0; hop <= SHARPNESS_MAX_REDIRECTS; hop++) {
+            if (!isPublicHttpsUrl(currentUrl)) return null;
+            HttpURLConnection conn = null;
+            InputStream in = null;
+            try {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(8000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Accept", "image/*");
+                conn.setRequestProperty("User-Agent", "AmbientTVLauncher/1.0");
+                int code = conn.getResponseCode();
+                if (
+                    code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_SEE_OTHER ||
+                    code == 307 ||
+                    code == 308
+                ) {
+                    String location = conn.getHeaderField("Location");
+                    if (location == null || location.trim().isEmpty()) return null;
+                    URL resolved = new URL(url, location.trim());
+                    currentUrl = resolved.toString();
+                    continue;
+                }
+                if (code != HttpURLConnection.HTTP_OK) return null;
+                String contentType = conn.getContentType();
+                if (
+                    contentType != null &&
+                    !contentType.toLowerCase(Locale.US).startsWith("image/")
+                ) {
+                    return null;
+                }
+                long contentLen = conn.getContentLengthLong();
+                if (contentLen > SHARPNESS_MAX_BYTES) return null;
+                in = new BufferedInputStream(conn.getInputStream());
+                ByteArrayOutputStream out = new ByteArrayOutputStream(
+                    contentLen > 0 && contentLen < 512 * 1024 ? (int) contentLen : 65536
+                );
+                byte[] buf = new byte[16384];
+                int total = 0;
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > SHARPNESS_MAX_BYTES) return null;
+                    out.write(buf, 0, n);
+                }
+                return out.toByteArray();
+            } catch (Throwable ignored) {
+                return null;
+            } finally {
+                if (in != null) {
+                    try {
+                        in.close();
+                    } catch (Throwable ignored) {
+                        // Ignore close errors
+                    }
+                }
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                        // Ignore disconnect errors
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static double computeLaplacianVariance(
+        float[] gray,
+        int stride,
+        int xStart,
+        int yStart,
+        int xEnd,
+        int yEnd
+    ) {
+        double sum = 0.0;
+        double sumSq = 0.0;
+        int count = 0;
+        for (int y = yStart; y < yEnd; y++) {
+            int rowOff = y * stride;
+            int upOff = rowOff - stride;
+            int downOff = rowOff + stride;
+            for (int x = xStart; x < xEnd; x++) {
+                double lap =
+                    4.0 * gray[rowOff + x] -
+                    gray[upOff + x] -
+                    gray[downOff + x] -
+                    gray[rowOff + x - 1] -
+                    gray[rowOff + x + 1];
+                sum += lap;
+                sumSq += lap * lap;
+                count++;
+            }
+        }
+        if (count == 0) return 0.0;
+        double mean = sum / count;
+        return Math.max(0.0, sumSq / count - mean * mean);
+    }
+
+    private static JSObject buildUncheckedSharpnessResult() {
+        JSObject out = new JSObject();
+        out.put("status", "unchecked");
+        out.put("tier", "unchecked");
+        return out;
+    }
+
+    private static JSObject evaluateNativeSharpnessBitmap(Bitmap crop, int natW, int natH) {
+        int width = crop.getWidth();
+        int height = crop.getHeight();
+        if (width < SHARPNESS_CROP_MIN_W || height < SHARPNESS_CROP_MIN_H) {
+            return buildUncheckedSharpnessResult();
+        }
+        int totalPixels = width * height;
+        int[] argb = new int[totalPixels];
+        crop.getPixels(argb, 0, width, 0, 0, width, height);
+        float[] gray = new float[totalPixels];
+        for (int i = 0; i < totalPixels; i++) {
+            int px = argb[i];
+            int r = (px >> 16) & 0xFF;
+            int g = (px >> 8) & 0xFF;
+            int b = px & 0xFF;
+            gray[i] = (float) (0.299 * r + 0.587 * g + 0.114 * b);
+        }
+
+        int halfW = width / 2;
+        int halfH = height / 2;
+        float[] halfGray = new float[halfW * halfH];
+        for (int y = 0; y < halfH; y++) {
+            int sy = y * 2;
+            int row0 = sy * width;
+            int row1 = row0 + width;
+            int dRow = y * halfW;
+            for (int x = 0; x < halfW; x++) {
+                int sx = x * 2;
+                halfGray[dRow + x] =
+                    0.25f *
+                    (gray[row0 + sx] +
+                        gray[row0 + sx + 1] +
+                        gray[row1 + sx] +
+                        gray[row1 + sx + 1]);
+            }
+        }
+
+        int cols = Math.max(2, Math.min(6, (width - 2) / 64));
+        int rows = Math.max(2, Math.min(4, (height - 2) / 48));
+        int innerW = width - 2;
+        int innerH = height - 2;
+
+        List<SharpnessPatch> allPatches = new ArrayList<>();
+        int darkPatchCount = 0;
+
+        for (int r = 0; r < rows; r++) {
+            int yStart = 1 + (r * innerH) / rows;
+            int yEnd = 1 + ((r + 1) * innerH) / rows;
+            int hyStart = Math.max(1, yStart / 2);
+            int hyEnd = Math.min(halfH - 1, yEnd / 2);
+            if (hyEnd <= hyStart) continue;
+            for (int c = 0; c < cols; c++) {
+                int xStart = 1 + (c * innerW) / cols;
+                int xEnd = 1 + ((c + 1) * innerW) / cols;
+                int hxStart = Math.max(1, xStart / 2);
+                int hxEnd = Math.min(halfW - 1, xEnd / 2);
+                if (hxEnd <= hxStart) continue;
+
+                double lSum = 0.0;
+                double lSumSq = 0.0;
+                int lCount = 0;
+                for (int y = yStart; y < yEnd; y++) {
+                    int off = y * width;
+                    for (int x = xStart; x < xEnd; x++) {
+                        double v = gray[off + x];
+                        lSum += v;
+                        lSumSq += v * v;
+                        lCount++;
+                    }
+                }
+                if (lCount == 0) continue;
+                double meanLuma = lSum / lCount;
+                double lumaStd = Math.sqrt(Math.max(0.0, lSumSq / lCount - meanLuma * meanLuma));
+                if (meanLuma < SHARPNESS_DARK_LUMA_MAX) darkPatchCount++;
+
+                double lapNative = computeLaplacianVariance(gray, width, xStart, yStart, xEnd, yEnd);
+                double lapHalf = computeLaplacianVariance(
+                    halfGray,
+                    halfW,
+                    hxStart,
+                    hyStart,
+                    hxEnd,
+                    hyEnd
+                );
+                double ratio = lapNative / (lapHalf + 1.0);
+                allPatches.add(new SharpnessPatch(meanLuma, lumaStd, lapNative, lapHalf, ratio));
+            }
+        }
+
+        if (allPatches.isEmpty()) return buildUncheckedSharpnessResult();
+
+        boolean isDarkScene = ((double) darkPatchCount / allPatches.size()) >= 0.5;
+        List<SharpnessPatch> activePatches = new ArrayList<>();
+        for (SharpnessPatch p : allPatches) {
+            if (p.lumaStd >= SHARPNESS_ACTIVE_STD_MIN || p.lapNative >= SHARPNESS_ACTIVE_LAP_MIN) {
+                activePatches.add(p);
+            }
+        }
+
+        String status = "sharp";
+        String tier = "sharp";
+        double score = 0.0;
+        double halfScore = 0.0;
+        double blurRatio = 1.0;
+
+        if (isDarkScene) {
+            if (!activePatches.isEmpty()) {
+                Collections.sort(
+                    activePatches,
+                    (a, b) -> Double.compare(b.lapNative, a.lapNative)
+                );
+                SharpnessPatch peak = activePatches.get(0);
+                if (peak.lapNative >= 30.0 && peak.ratio >= 0.65) {
+                    score = peak.lapNative;
+                    halfScore = peak.lapHalf;
+                    blurRatio = peak.ratio;
+                } else {
+                    int checkCount = Math.min(2, activePatches.size());
+                    double natSum = 0.0;
+                    double hSum = 0.0;
+                    for (int i = 0; i < checkCount; i++) {
+                        natSum += activePatches.get(i).lapNative;
+                        hSum += activePatches.get(i).lapHalf;
+                    }
+                    score = natSum / checkCount;
+                    halfScore = hSum / checkCount;
+                    blurRatio = score / (halfScore + 1.0);
+                    if (score < SHARPNESS_NATIVE_VERY_SOFT * 0.65) {
+                        status = "blurry";
+                        tier = "very-soft";
+                    } else if (blurRatio < 0.35 && score < 140.0) {
+                        status = "blurry";
+                        tier = "upscaled";
+                    }
+                }
+            }
+        } else if (activePatches.isEmpty()) {
+            status = "blurry";
+            tier = "very-soft";
+            score = 0.0;
+            halfScore = 0.0;
+            blurRatio = 0.0;
+        } else {
+            Collections.sort(
+                activePatches,
+                (a, b) -> Double.compare(b.lapNative, a.lapNative)
+            );
+            int startIdx = activePatches.size() >= 6 ? 1 : 0;
+            int topCount = Math.max(2, (int) Math.ceil(activePatches.size() * 0.25));
+            int endIdx = Math.min(activePatches.size(), startIdx + topCount);
+            int used = Math.max(1, endIdx - startIdx);
+            double natSum = 0.0;
+            double hSum = 0.0;
+            for (int i = startIdx; i < endIdx; i++) {
+                natSum += activePatches.get(i).lapNative;
+                hSum += activePatches.get(i).lapHalf;
+            }
+            score = natSum / used;
+            halfScore = hSum / used;
+            blurRatio = score / (halfScore + 1.0);
+
+            if (score < SHARPNESS_NATIVE_VERY_SOFT) {
+                status = "blurry";
+                tier = "very-soft";
+            } else if (
+                blurRatio < SHARPNESS_UPSCALE_RATIO &&
+                score < SHARPNESS_UPSCALE_NATIVE_CAP
+            ) {
+                status = "blurry";
+                tier = "upscaled";
+            } else if (score < SHARPNESS_NATIVE_SOFT) {
+                status = "blurry";
+                tier = "soft";
+            }
+        }
+
+        JSObject out = new JSObject();
+        out.put("status", status);
+        out.put("tier", tier);
+        out.put("score", Math.round(score * 10.0) / 10.0);
+        out.put("halfScore", Math.round(halfScore * 10.0) / 10.0);
+        out.put("blurRatio", Math.round(blurRatio * 100.0) / 100.0);
+        out.put("width", natW);
+        out.put("height", natH);
+        return out;
+    }
+
+    @PluginMethod
+    public void analyzeImageSharpness(PluginCall call) {
+        final String targetUrl = call.getString("url", "");
+        if (targetUrl == null || targetUrl.trim().isEmpty()) {
+            call.resolve(buildUncheckedSharpnessResult());
+            return;
+        }
+        final String cleanUrl = targetUrl.trim();
+        sharpnessExecutor.execute(() -> {
+            Bitmap cropBitmap = null;
+            Bitmap fullBitmap = null;
+            BitmapRegionDecoder decoder = null;
+            try {
+                byte[] imageBytes = fetchPublicImageBytes(cleanUrl);
+                if (imageBytes == null || imageBytes.length == 0) {
+                    call.resolve(buildUncheckedSharpnessResult());
+                    return;
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, bounds);
+                int natW = bounds.outWidth;
+                int natH = bounds.outHeight;
+                if (natW < SHARPNESS_CROP_MIN_W || natH < SHARPNESS_CROP_MIN_H) {
+                    call.resolve(buildUncheckedSharpnessResult());
+                    return;
+                }
+                int cropW = Math.min(natW, SHARPNESS_CROP_MAX_W);
+                int cropH = Math.min(natH, SHARPNESS_CROP_MAX_H);
+                int sx = Math.max(0, (natW - cropW) / 2);
+                int sy = Math.max(0, (natH - cropH) / 2);
+
+                BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                decodeOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                try {
+                    decoder = BitmapRegionDecoder.newInstance(
+                        imageBytes,
+                        0,
+                        imageBytes.length,
+                        false
+                    );
+                    if (decoder != null) {
+                        cropBitmap = decoder.decodeRegion(
+                            new Rect(sx, sy, sx + cropW, sy + cropH),
+                            decodeOpts
+                        );
+                    }
+                } catch (Throwable ignored) {
+                    cropBitmap = null;
+                }
+
+                if (cropBitmap == null) {
+                    fullBitmap = BitmapFactory.decodeByteArray(
+                        imageBytes,
+                        0,
+                        imageBytes.length,
+                        decodeOpts
+                    );
+                    if (fullBitmap != null) {
+                        int safeW = Math.min(fullBitmap.getWidth(), SHARPNESS_CROP_MAX_W);
+                        int safeH = Math.min(fullBitmap.getHeight(), SHARPNESS_CROP_MAX_H);
+                        int safeX = Math.max(0, (fullBitmap.getWidth() - safeW) / 2);
+                        int safeY = Math.max(0, (fullBitmap.getHeight() - safeH) / 2);
+                        cropBitmap = Bitmap.createBitmap(fullBitmap, safeX, safeY, safeW, safeH);
+                    }
+                }
+
+                if (cropBitmap == null) {
+                    call.resolve(buildUncheckedSharpnessResult());
+                    return;
+                }
+                JSObject result = evaluateNativeSharpnessBitmap(cropBitmap, natW, natH);
+                call.resolve(result);
+            } catch (Throwable ignored) {
+                call.resolve(buildUncheckedSharpnessResult());
+            } finally {
+                if (cropBitmap != null && cropBitmap != fullBitmap) {
+                    try {
+                        cropBitmap.recycle();
+                    } catch (Throwable ignored) {
+                        // Ignore recycle errors
+                    }
+                }
+                if (fullBitmap != null) {
+                    try {
+                        fullBitmap.recycle();
+                    } catch (Throwable ignored) {
+                        // Ignore recycle errors
+                    }
+                }
+                if (decoder != null) {
+                    try {
+                        decoder.recycle();
+                    } catch (Throwable ignored) {
+                        // Ignore recycle errors
+                    }
+                }
+            }
+        });
     }
 
     @PluginMethod

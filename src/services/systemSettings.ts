@@ -144,6 +144,7 @@ interface TvSystemSettingsPlugin {
   getQrManageSessionStatus(): Promise<QrManageSessionStatus>;
   stopQrManageLibrarySession(): Promise<void>;
   clearImageCache(): Promise<void>;
+  analyzeImageSharpness(options: { url: string }): Promise<NativeSharpnessResult>;
   syncSmartCleanupConfig(options: {
     nightlyEnabled: boolean;
     nightlyTime: string;
@@ -154,6 +155,7 @@ interface TvSystemSettingsPlugin {
   getSmartCleanupStatus(): Promise<{ lastResult?: Partial<SmartCleanupResult> }>;
   setCleanupRuntimeState(options: { arcadeActive: boolean }): Promise<void>;
   runSmartCleanupNow(): Promise<Partial<SmartCleanupResult>>;
+  openRebootOrPowerDialog(): Promise<RebootActionResult>;
   getDiagnosticsStatus(): Promise<NativeDiagnosticsStatusPayload>;
   setDiagnosticsEnabled(options: { enabled: boolean }): Promise<NativeDiagnosticsStatusPayload>;
   appendDiagnosticsEvents(options: {
@@ -256,6 +258,8 @@ export interface QrManageLibrarySnapshot {
   ackBatchSeq: number;
   initialCategoryFilter: AlbumBrowseFilter;
   initialWeatherFilter: WeatherTag | 'all' | 'matches-now';
+  initialEditItemId?: string;
+  initialEditNonce?: number;
   activeWeatherTag?: WeatherTag;
   namedAlbums: Array<{ key: string; label: string; count: number }>;
   categoryOptions: Array<{ value: string; label: string; count: number }>;
@@ -305,6 +309,16 @@ export interface QrManagePairedPayload {
 export interface QrManageFinishedPayload {
   token: string;
   reason?: 'phone-finish' | 'timeout' | string;
+}
+
+export interface NativeSharpnessResult {
+  status: 'sharp' | 'blurry' | 'unchecked';
+  tier: 'sharp' | 'soft' | 'very-soft' | 'upscaled' | 'unchecked';
+  score: number | null;
+  halfScore?: number | null;
+  blurRatio?: number | null;
+  width?: number;
+  height?: number;
 }
 
 export interface SystemSettingsLaunchResult {
@@ -1358,5 +1372,44 @@ export async function addAndroidSmartCleanupListener(
     return () => {
       window.removeEventListener('smart-cleanup-completed', onWindowFallback);
     };
+  }
+}
+
+export async function analyzeAndroidImageSharpness(
+  url: string
+): Promise<NativeSharpnessResult | null> {
+  if (!Capacitor.isNativePlatform() || !url) return null;
+  try {
+    const res = await TvSystemSettings.analyzeImageSharpness({ url });
+    if (!res || !res.status) return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+export interface RebootActionResult {
+  opened: boolean;
+  method: 'power-dialog' | 'settings' | 'none' | 'web-preview';
+  target?: string;
+}
+
+export async function openAndroidRebootOrPowerDialog(): Promise<RebootActionResult> {
+  if (!Capacitor.isNativePlatform()) {
+    return { opened: false, method: 'web-preview' };
+  }
+  try {
+    const res = await TvSystemSettings.openRebootOrPowerDialog();
+    const method =
+      res?.method === 'power-dialog' || res?.method === 'settings' || res?.method === 'none'
+        ? res.method
+        : 'none';
+    return {
+      opened: Boolean(res?.opened),
+      method,
+      target: typeof res?.target === 'string' ? res.target : undefined,
+    };
+  } catch {
+    return { opened: false, method: 'none' };
   }
 }
