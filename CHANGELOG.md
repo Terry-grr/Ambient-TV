@@ -7,6 +7,8 @@ When a Beta release tag is promoted to Stable via GitHub Actions (**Promote rele
 
 <!-- Add concise user-facing bullets here as changes are made. Do not clear manually — the Promote release workflow moves these into the promoted tag section automatically. -->
 
+## v0.2.20 — 2026-12-29
+
 - **Optional Arcade (Off by Default):** Added an always-visible Arcade On/Off toggle in **Launcher Settings → Apps**, preserving all saved scores, progress, and avatars when turned off.
 - **3-Across Arcade Menu:** Replaced the high scores table with a clean 3-across game launch grid with 2D D-pad navigation, Back, and Edit Players.
 - **Dots and Boxes (New Mini-Game):** Added a 2-player local pass-the-remote game (3×3 up to dynamic screen-fit 10×10 boxes) with saved Arcade player names, solid colour-filled claimed boxes, dashed guide lines, Pause/Exit parity, and leaderboard win tracking.
