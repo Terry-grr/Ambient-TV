@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Trash2, X } from 'lucide-react';
+import { Check, Maximize2, Trash2, X } from 'lucide-react';
 import { CURATED_CATEGORY_LABELS } from '../data/defaults';
-import { BlurryWallpaperCandidate } from '../utils/imageSharpness';
+import { BlurryWallpaperCandidate, SHARPNESS_PRESET_MAP, SharpnessLevel } from '../utils/imageSharpness';
+import { getWallpaperSourceLabelForItem } from '../utils/wallpaperSource';
 import { resolveWallpaperThumbnailUrl } from '../utils/albumStorage';
 import { setDialogFocusedElement } from '../utils/tvDialogFocus';
 
@@ -9,30 +10,22 @@ interface BlurryReviewModalProps {
   candidates: BlurryWallpaperCandidate[];
   activeWallpaperId: string;
   totalLibraryCount: number;
+  level: SharpnessLevel;
   onMoveSelectedToDeleted: (ids: string[]) => void;
   onClose: () => void;
-}
-
-function getSourceLabel(sourceUrl: string, creator: string): string {
-  const lowerUrl = (sourceUrl || '').toLowerCase();
-  if (lowerUrl.includes('wikimedia.org')) return 'Wikimedia Commons';
-  if (lowerUrl.includes('nasa.gov')) return 'NASA Archive';
-  if (lowerUrl.includes('clevelandart.org')) return 'Cleveland Museum';
-  if (lowerUrl.includes('artic.edu')) return 'Art Institute';
-  if (lowerUrl.includes('polyhaven.com')) return 'Poly Haven';
-  if (lowerUrl.includes('openverse.org')) return 'Openverse';
-  return creator.split('·')[0]?.trim() || 'Open Archive';
 }
 
 export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
   candidates,
   activeWallpaperId,
   totalLibraryCount,
+  level,
   onMoveSelectedToDeleted,
   onClose,
 }) => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lightboxCloseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const maxRemovable = Math.max(0, totalLibraryCount - 1);
 
@@ -47,6 +40,9 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
     }
     return initial;
   });
+
+  const [previewCandidate, setPreviewCandidate] = useState<BlurryWallpaperCandidate | null>(null);
+  const [previewImgFailed, setPreviewImgFailed] = useState<boolean>(false);
 
   const selectedIds = useMemo(
     () => candidates.filter((c) => selectedMap[c.item.id]).map((c) => c.item.id),
@@ -63,13 +59,37 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!previewCandidate) return;
+    setPreviewImgFailed(false);
+    const raf = window.requestAnimationFrame(() => {
+      lightboxCloseBtnRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [previewCandidate]);
+
+  useEffect(() => {
     const onSubBack = (event: Event) => {
       event.preventDefault();
+      if (previewCandidate) {
+        setPreviewCandidate(null);
+        return;
+      }
       onClose();
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && previewCandidate) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPreviewCandidate(null);
+      }
+    };
     window.addEventListener('tv-modal-subback', onSubBack);
-    return () => window.removeEventListener('tv-modal-subback', onSubBack);
-  }, [onClose]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('tv-modal-subback', onSubBack);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [onClose, previewCandidate]);
 
   const toggleItem = useCallback(
     (id: string) => {
@@ -107,6 +127,8 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
     onMoveSelectedToDeleted(selectedIds);
   }, [onMoveSelectedToDeleted, selectedIds]);
 
+  const levelLabel = SHARPNESS_PRESET_MAP[level]?.label ?? 'Balanced';
+
   return (
     <div
       ref={dialogRef}
@@ -126,11 +148,13 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
               Review Blurry Images
             </h3>
             <p className="mt-0.5 text-xs text-white/65 tabular-nums">
-              {candidates.length} soft {candidates.length === 1 ? 'image' : 'images'} found
+              {levelLabel} level
+              {' · '}
+              {candidates.length} flagged {candidates.length === 1 ? 'image' : 'images'}
               {' · '}
               {selectedIds.length} selected for Deleted
               {' · '}
-              You can restore any image later from Deleted
+              Click any image to preview larger
             </p>
           </div>
           <button
@@ -151,7 +175,7 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
               type="button"
               onClick={handleSelectAll}
               disabled={maxRemovable === 0}
-              className="min-h-[38px] rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-45"
+              className="min-h-[38px] rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium whitespace-nowrap text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-45"
             >
               Select All
             </button>
@@ -159,7 +183,7 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
               type="button"
               onClick={handleKeepAll}
               disabled={selectedIds.length === 0}
-              className="min-h-[38px] rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-45"
+              className="min-h-[38px] rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium whitespace-nowrap text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:opacity-45"
             >
               Keep All
             </button>
@@ -171,39 +195,52 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {candidates.map(({ item, tier }) => {
+            {candidates.map((candidate) => {
+              const { item, tier } = candidate;
               const selected = Boolean(selectedMap[item.id]);
               const isActive = item.id === activeWallpaperId;
               const categoryLabel = item.category
                 ? CURATED_CATEGORY_LABELS[item.category]
                 : 'Archive';
-              const sourceLabel = getSourceLabel(item.sourceUrl, item.creator);
+              const sourceLabel = getWallpaperSourceLabelForItem(item);
               const thumbUrl = resolveWallpaperThumbnailUrl(item.imageUrl);
 
               return (
-                <button
+                <div
                   key={item.id}
-                  type="button"
-                  onClick={() => toggleItem(item.id)}
-                  aria-pressed={selected}
-                  className={`group flex flex-col overflow-hidden rounded-2xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 ${
+                  className={`group flex flex-col overflow-hidden rounded-2xl border text-left transition-colors ${
                     selected
                       ? 'border-rose-400/65 bg-rose-950/25'
-                      : 'border-white/12 bg-white/[0.04] hover:border-white/25 hover:bg-white/[0.07]'
+                      : 'border-white/12 bg-white/[0.04]'
                   }`}
                 >
-                  <div className="relative aspect-video w-full overflow-hidden bg-[#07090F]">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewCandidate(candidate)}
+                    aria-label={`Preview ${item.title} larger`}
+                    className="relative aspect-video w-full overflow-hidden bg-[#07090F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/90"
+                  >
                     <img
                       src={thumbUrl}
                       alt={item.title}
                       loading="lazy"
                       referrerPolicy="no-referrer"
-                      className={`h-full w-full object-cover transition-opacity ${
-                        selected ? 'opacity-70' : 'opacity-100'
+                      className={`h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03] ${
+                        selected ? 'opacity-75' : 'opacity-100'
                       }`}
                     />
-                  </div>
-                  <div className="flex flex-1 flex-col gap-1 p-2.5">
+                    <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-1 text-[11px] font-medium text-white/90 opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                      <Maximize2 size={11} aria-hidden="true" />
+                      Preview
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleItem(item.id)}
+                    aria-pressed={selected}
+                    className="flex flex-1 flex-col gap-1 p-2.5 text-left hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/85"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <span className="line-clamp-1 text-xs font-semibold text-white">
                         {item.title}
@@ -247,8 +284,8 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
                         ? 'Currently shown · Keeping'
                         : 'Keeping'}
                     </div>
-                  </div>
-                </button>
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -258,7 +295,7 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[42px] rounded-xl border border-white/20 bg-white/10 px-4 text-xs font-semibold text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:text-sm"
+            className="min-h-[42px] rounded-xl border border-white/20 bg-white/10 px-4 text-xs font-semibold whitespace-nowrap text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:text-sm"
           >
             Close
           </button>
@@ -266,7 +303,7 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
             type="button"
             disabled={selectedIds.length === 0}
             onClick={handleConfirmMove}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-500 px-4 text-xs font-semibold text-white hover:bg-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-500 px-4 text-xs font-semibold whitespace-nowrap text-white hover:bg-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
           >
             <Trash2 size={15} />
             <span className="tabular-nums">
@@ -275,6 +312,93 @@ export const BlurryReviewModal: React.FC<BlurryReviewModalProps> = ({
           </button>
         </div>
       </div>
+
+      {previewCandidate && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setPreviewCandidate(null);
+          }}
+          className="fixed inset-0 z-[80] flex flex-col bg-black/95 p-4 backdrop-blur-md sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview ${previewCandidate.item.title}`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex shrink-0 items-center justify-between gap-3 pb-3"
+          >
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-white sm:text-base">
+                {previewCandidate.item.title}
+              </div>
+              <div className="mt-0.5 truncate text-xs text-white/60 tabular-nums">
+                <span
+                  className={
+                    previewCandidate.tier === 'very-soft'
+                      ? 'text-rose-300'
+                      : previewCandidate.tier === 'upscaled'
+                      ? 'text-orange-300'
+                      : 'text-amber-300'
+                  }
+                >
+                  {previewCandidate.tier === 'very-soft'
+                    ? 'Very soft'
+                    : previewCandidate.tier === 'upscaled'
+                    ? 'Soft upscale'
+                    : 'Soft'}
+                </span>
+                {' · '}
+                {getWallpaperSourceLabelForItem(previewCandidate.item)}
+                {' · '}
+                Score {previewCandidate.score.toFixed(1)}
+                {typeof previewCandidate.blurRatio === 'number'
+                  ? ` · Detail ratio ${previewCandidate.blurRatio.toFixed(2)}`
+                  : ''}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => toggleItem(previewCandidate.item.id)}
+                className={`min-h-[38px] rounded-xl px-4 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/90 ${
+                  selectedMap[previewCandidate.item.id]
+                    ? 'border border-white/25 bg-white/12 text-white hover:bg-white/20'
+                    : 'bg-rose-500 text-white hover:bg-rose-400'
+                }`}
+              >
+                {selectedMap[previewCandidate.item.id] ? 'Keep Image' : 'Mark for Deleted'}
+              </button>
+              <button
+                ref={lightboxCloseBtnRef}
+                type="button"
+                onClick={() => setPreviewCandidate(null)}
+                aria-label="Close Preview"
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/90"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[#050505]"
+          >
+            <img
+              src={
+                previewImgFailed
+                  ? resolveWallpaperThumbnailUrl(previewCandidate.item.imageUrl)
+                  : previewCandidate.item.imageUrl
+              }
+              alt={previewCandidate.item.title}
+              referrerPolicy="no-referrer"
+              onError={() => setPreviewImgFailed(true)}
+              className="max-h-full max-w-full object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

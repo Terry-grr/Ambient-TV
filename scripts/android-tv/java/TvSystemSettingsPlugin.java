@@ -3791,6 +3791,7 @@ public class TvSystemSettingsPlugin extends Plugin {
         out.put("score", Math.round(score * 10.0) / 10.0);
         out.put("halfScore", Math.round(halfScore * 10.0) / 10.0);
         out.put("blurRatio", Math.round(blurRatio * 100.0) / 100.0);
+        out.put("isDarkScene", isDarkScene);
         out.put("width", natW);
         out.put("height", natH);
         return out;

@@ -545,6 +545,7 @@ export const DEFAULT_SETTINGS: LauncherSettings = {
   ambientUiHideSec: 10,
   slideshowPools: DEFAULT_SLIDESHOW_POOLS,
   customAlbumPools: {},
+  excludedSources: [],
   syncBackgroundToWeather: false,
   wallpaperWeatherTags: {},
   hiddenWallpaperIds: [],

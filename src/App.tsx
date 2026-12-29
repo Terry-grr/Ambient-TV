@@ -28,10 +28,17 @@ import {
   SlideshowPoolKey,
   TvInputDevice,
   WallpaperItem,
+  WallpaperSourceId,
   WeatherState,
   WeatherTag,
   WifiStatusSnapshot,
 } from './types/launcher';
+import {
+  ArchivePullSourceId,
+  getWallpaperSourceId,
+  WALLPAPER_SOURCE_MAP,
+} from './utils/wallpaperSource';
+import { readSharpnessScanState } from './utils/imageSharpness';
 import {
   clearLocalAlbumPhotos,
   deletePolyHavenCrop,
@@ -544,6 +551,13 @@ export default function App() {
         ...(stored.slideshowPools ?? {}),
       },
       customAlbumPools,
+      excludedSources: Array.isArray(stored.excludedSources)
+        ? stored.excludedSources.filter(
+            (id): id is WallpaperSourceId =>
+              typeof id === 'string' &&
+              Object.prototype.hasOwnProperty.call(WALLPAPER_SOURCE_MAP, id)
+          )
+        : [],
       wallpaperWeatherTags: stored.wallpaperWeatherTags ?? {},
       hiddenWallpaperIds: Array.isArray(stored.hiddenWallpaperIds)
         ? stored.hiddenWallpaperIds.filter((id): id is string => typeof id === 'string')
@@ -861,23 +875,27 @@ export default function App() {
   ]);
 
   const handleRefreshCatalog = useCallback(
-    async (category?: CuratedCategory) => {
+    async (category?: CuratedCategory, source?: ArchivePullSourceId) => {
       setRefreshingCatalog(true);
       try {
+        const sharpnessLevel = readSharpnessScanState().level;
         const result = await refreshOpenArchiveCatalogWithStats(
           category,
-          runtimeProfile.catalogRefreshDelayMs
+          runtimeProfile.catalogRefreshDelayMs,
+          { targetSource: source, sharpnessLevel }
         );
         setCuratedWallpapers(result.items);
         setPurgedRemoteItems(getPurgedRemoteCatalogItems());
         return {
           addedCount: result.addedCount,
           skippedBlurryCount: result.skippedBlurryCount,
+          skippedDuplicateCount: result.skippedDuplicateCount,
           uncheckedCount: result.uncheckedCount,
         };
       } catch (err) {
         recordDiagnosticEvent('warn', 'wallpaper', 'catalog_error', {
           category: category ?? 'all',
+          source: source ?? 'all',
           message: err instanceof Error ? err.message : 'refresh_failed',
         });
         throw err;
@@ -1591,10 +1609,18 @@ export default function App() {
   const { activeSlideshowPool, usedWeatherFallback } = useMemo(() => {
     const pools = settings.slideshowPools;
     const customAlbums = settings.customAlbumPools;
+    const excludedSourceSet = new Set<WallpaperSourceId>(
+      settings.excludedSources ?? []
+    );
+    const isSourceAllowed = (item: WallpaperItem) =>
+      excludedSourceSet.size === 0 ||
+      !excludedSourceSet.has(getWallpaperSourceId(item));
+
     const curatedMatches = visibleCuratedWallpapers.filter(
-      (item) => item.category && pools[item.category]
+      (item) => item.category && pools[item.category] && isSourceAllowed(item)
     );
     const localMatches = localWallpapers.filter((item) => {
+      if (!isSourceAllowed(item)) return false;
       const albumKey = getAlbumPoolKey(item.album);
       if (albumKey) {
         return customAlbums[albumKey] !== false;
@@ -1602,6 +1628,7 @@ export default function App() {
       return Boolean(pools['local-album']);
     });
     const customMatches = customUrlWallpapers.filter((item) => {
+      if (!isSourceAllowed(item)) return false;
       const albumKey = getAlbumPoolKey(item.album);
       if (albumKey) {
         return customAlbums[albumKey] !== false;
@@ -1609,8 +1636,13 @@ export default function App() {
       return Boolean(pools['custom-urls']);
     });
     const combined = [...curatedMatches, ...localMatches, ...customMatches];
+    const sourceFilteredAll = allWallpapers.filter(isSourceAllowed);
     const fallbackPool =
-      allWallpapers.length > 0 ? allWallpapers : CURATED_WALLPAPERS;
+      sourceFilteredAll.length > 0
+        ? sourceFilteredAll
+        : allWallpapers.length > 0
+        ? allWallpapers
+        : CURATED_WALLPAPERS;
     const basePool = combined.length > 0 ? combined : fallbackPool;
     const healthyPool = basePool.filter((w) => !brokenImageIds[w.id]);
     const poolToFilter = healthyPool.length > 0 ? healthyPool : fallbackPool;
@@ -1628,6 +1660,7 @@ export default function App() {
   }, [
     settings.slideshowPools,
     settings.customAlbumPools,
+    settings.excludedSources,
     settings.syncBackgroundToWeather,
     settings.wallpaperWeatherTags,
     visibleCuratedWallpapers,
@@ -5518,6 +5551,18 @@ export default function App() {
                 customAlbumPools: nextCustomAlbums,
               };
             })
+          }
+          onToggleExcludedSource={(sourceId: WallpaperSourceId) =>
+            setSettings((s) => {
+              const current = s.excludedSources ?? [];
+              const next = current.includes(sourceId)
+                ? current.filter((id) => id !== sourceId)
+                : [...current, sourceId];
+              return { ...s, excludedSources: next };
+            })
+          }
+          onClearExcludedSources={() =>
+            setSettings((s) => ({ ...s, excludedSources: [] }))
           }
           onChangeSlideshowInterval={(sec) => {
             const normalized = sec <= 0 ? 0 : sec;

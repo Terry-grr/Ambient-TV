@@ -10,6 +10,7 @@ import React, {
 import {
   Check,
   ChevronDown,
+  Copy,
   Focus,
   FolderOpen,
   Image as ImageIcon,
@@ -40,6 +41,7 @@ import {
   CuratedCategory,
   SlideshowPoolKey,
   WallpaperItem,
+  WallpaperSourceId,
   WeatherTag,
 } from '../types/launcher';
 import {
@@ -91,6 +93,7 @@ import {
   setDiagnosticAlbumTab,
 } from '../services/diagnosticsLog';
 import { BlurryReviewModal } from './BlurryReviewModal';
+import { DuplicateReviewModal } from './DuplicateReviewModal';
 import { QrDetailModal } from './QrDetailModal';
 import { QrImageSearchModal } from './QrImageSearchModal';
 import { QrManageLibraryModal } from './QrManageLibraryModal';
@@ -101,8 +104,21 @@ import {
   markSharpnessScanCompleted,
   readSharpnessScanState,
   scanWallpapersSharpness,
+  setSharpnessScanLevel,
+  SHARPNESS_LEVELS,
+  SHARPNESS_PRESET_MAP,
+  SharpnessLevel,
   SharpnessScanState,
 } from '../utils/imageSharpness';
+import {
+  ArchivePullSourceId,
+  DuplicateWallpaperGroup,
+  findDuplicateWallpaperGroups,
+  getWallpaperSourceId,
+  isArchivePullSource,
+  WALLPAPER_SOURCES,
+  WALLPAPER_SOURCE_MAP,
+} from '../utils/wallpaperSource';
 import {
   isExplicitOrUnsafeCandidate,
   isSearchQueryBlocked,
@@ -147,9 +163,13 @@ interface AlbumPickerModalProps {
   onToggleImageWeatherTag: (wallpaperId: string, tag: WeatherTag) => void;
   onToggleLockWallpaper: (id: string) => void;
   onPurgeOldestWallpapers: (category?: CuratedCategory) => void;
-  onRefreshCatalog: (category?: CuratedCategory) => Promise<{
+  onRefreshCatalog: (
+    category?: CuratedCategory,
+    source?: ArchivePullSourceId
+  ) => Promise<{
     addedCount: number;
     skippedBlurryCount: number;
+    skippedDuplicateCount: number;
     uncheckedCount: number;
   } | void>;
   onRestoreSelectedWallpapers: (ids: string[]) => void;
@@ -574,6 +594,7 @@ export const AlbumPickerModal = forwardRef<
     const multiPhotoInputRef = useRef<HTMLInputElement | null>(null);
     const categoryBtnRef = useRef<HTMLButtonElement | null>(null);
     const weatherBtnRef = useRef<HTMLButtonElement | null>(null);
+    const imageSourceBtnRef = useRef<HTMLButtonElement | null>(null);
     const sourceFilterBtnRef = useRef<HTMLButtonElement | null>(null);
     const bodyRef = useRef<HTMLDivElement | null>(null);
     const controlRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -619,7 +640,10 @@ export const AlbumPickerModal = forwardRef<
 
     const [browseFilter, setBrowseFilter] = useState<AlbumBrowseFilter>('all');
     const [weatherFilter, setWeatherFilter] = useState<'all' | 'matches-now' | WeatherTag>('all');
-    const [openFilterMenu, setOpenFilterMenu] = useState<'category' | 'weather' | 'sources' | null>(null);
+    const [imageSourceFilter, setImageSourceFilter] = useState<'all' | WallpaperSourceId>('all');
+    const [openFilterMenu, setOpenFilterMenu] = useState<
+      'category' | 'weather' | 'imageSource' | 'sources' | null
+    >(null);
     const [filterMenuFocusedId, setFilterMenuFocusedId] = useState<string | null>(null);
     const filterMenuFocusedIdRef = useRef<string | null>(null);
     filterMenuFocusedIdRef.current = filterMenuFocusedId;
@@ -713,8 +737,12 @@ export const AlbumPickerModal = forwardRef<
     const [blurryCandidates, setBlurryCandidates] = useState<
       BlurryWallpaperCandidate[] | null
     >(null);
+    const [duplicateGroups, setDuplicateGroups] = useState<
+      DuplicateWallpaperGroup[] | null
+    >(null);
     const scanAbortRef = useRef<AbortController | null>(null);
     const sharpnessBtnRef = useRef<HTMLButtonElement | null>(null);
+    const duplicatesBtnRef = useRef<HTMLButtonElement | null>(null);
     useEffect(() => {
       return () => {
         scanAbortRef.current?.abort();
@@ -1540,7 +1568,9 @@ export const AlbumPickerModal = forwardRef<
         showPhotoQrModal ||
         showSearchQrModal ||
         showManageQrModal ||
-        confirmQueue.length > 0
+        confirmQueue.length > 0 ||
+        (blurryCandidates && blurryCandidates.length > 0) ||
+        (duplicateGroups && duplicateGroups.length > 0)
       )
         return;
       if (confirmingPurgeAll) {
@@ -1567,12 +1597,16 @@ export const AlbumPickerModal = forwardRef<
             ? categoryBtnRef.current
             : openFilterMenu === 'weather'
             ? weatherBtnRef.current
+            : openFilterMenu === 'imageSource'
+            ? imageSourceBtnRef.current
             : sourceFilterBtnRef.current;
         const targetFocusId =
           openFilterMenu === 'category'
             ? 'ap-filter-category'
             : openFilterMenu === 'weather'
             ? 'ap-filter-weather'
+            : openFilterMenu === 'imageSource'
+            ? 'ap-filter-source'
             : 'ap-search-filter-sources';
         setFilterMenuFocus(null);
         setOpenFilterMenu(null);
@@ -1595,6 +1629,8 @@ export const AlbumPickerModal = forwardRef<
     showSearchQrModal,
     showManageQrModal,
     confirmQueue.length,
+    blurryCandidates,
+    duplicateGroups,
     confirmingPurgeAll,
     restorableWallpapers.length,
     editingTagsId,
@@ -1660,7 +1696,7 @@ export const AlbumPickerModal = forwardRef<
 
   const isDeletedFilter = browseFilter === 'deleted';
 
-  const visibleWallpapers = useMemo(() => {
+  const categoryScopedWallpapers = useMemo(() => {
     const source = isDeletedFilter ? restorableWallpapers : allCombined;
     return source.filter((item) => {
       if (!isDeletedFilter) {
@@ -1677,6 +1713,42 @@ export const AlbumPickerModal = forwardRef<
           return false;
         }
       }
+      return true;
+    });
+  }, [
+    isDeletedFilter,
+    restorableWallpapers,
+    allCombined,
+    browseFilter,
+    activeAlbumFilterKey,
+  ]);
+
+  const imageSourceCounts = useMemo(() => {
+    const counts: Record<WallpaperSourceId, number> = {
+      wikimedia: 0,
+      nasa: 0,
+      cleveland: 0,
+      artic: 0,
+      openverse: 0,
+      polyhaven: 0,
+      local: 0,
+      'custom-url': 0,
+      other: 0,
+    };
+    for (const item of categoryScopedWallpapers) {
+      counts[getWallpaperSourceId(item)] += 1;
+    }
+    return counts;
+  }, [categoryScopedWallpapers]);
+
+  const visibleWallpapers = useMemo(() => {
+    return categoryScopedWallpapers.filter((item) => {
+      if (
+        imageSourceFilter !== 'all' &&
+        getWallpaperSourceId(item) !== imageSourceFilter
+      ) {
+        return false;
+      }
 
       if (weatherFilter === 'all') return true;
       const tags = getEffectiveWeatherTags(item, weatherTagsMap);
@@ -1687,11 +1759,8 @@ export const AlbumPickerModal = forwardRef<
       return tags.includes(weatherFilter);
     });
   }, [
-    isDeletedFilter,
-    restorableWallpapers,
-    allCombined,
-    browseFilter,
-    activeAlbumFilterKey,
+    categoryScopedWallpapers,
+    imageSourceFilter,
     weatherFilter,
     weatherTagsMap,
     activeWeatherTag,
@@ -1837,6 +1906,16 @@ export const AlbumPickerModal = forwardRef<
       ? (browseFilter as CuratedCategory)
       : undefined;
 
+  const activePullSource: ArchivePullSourceId | undefined = isArchivePullSource(
+    imageSourceFilter
+  )
+    ? imageSourceFilter
+    : undefined;
+
+  const isPullBlockedBySource =
+    imageSourceFilter !== 'all' && !isArchivePullSource(imageSourceFilter);
+  const isPullDisabled = isPersonalAlbumOrCustomFilter || isPullBlockedBySource;
+
   const openActionItem = useMemo(
     () =>
       actionCardId
@@ -1884,6 +1963,13 @@ export const AlbumPickerModal = forwardRef<
         : 'Matches Now'
       : `Weather: ${WEATHER_TAG_LABELS[weatherFilter]}`;
 
+  const currentImageSourceLabel =
+    imageSourceFilter === 'all'
+      ? `Source: All (${categoryScopedWallpapers.length})`
+      : `${WALLPAPER_SOURCE_MAP[imageSourceFilter].shortLabel} (${
+          imageSourceCounts[imageSourceFilter] ?? 0
+        })`;
+
   const categoryOptions: Array<{ value: AlbumBrowseFilter; label: string; count: number }> = [
     { value: 'all', label: 'All Categories', count: allCombined.length },
     ...CURATED_CATEGORIES.map((cat) => ({
@@ -1920,6 +2006,22 @@ export const AlbumPickerModal = forwardRef<
     })),
   ];
 
+  const imageSourceOptions = useMemo<
+    Array<{ value: 'all' | WallpaperSourceId; label: string; count: number }>
+  >(
+    () => [
+      { value: 'all', label: 'All Sources', count: categoryScopedWallpapers.length },
+      ...WALLPAPER_SOURCES.filter(
+        (src) => (imageSourceCounts[src.id] ?? 0) > 0 || imageSourceFilter === src.id
+      ).map((src) => ({
+        value: src.id,
+        label: src.pullable ? src.label : `${src.label}`,
+        count: imageSourceCounts[src.id] ?? 0,
+      })),
+    ],
+    [categoryScopedWallpapers.length, imageSourceCounts, imageSourceFilter]
+  );
+
   const topTabs: Array<{ id: AlbumSectionTab; label: string; icon: React.ComponentType<{ size?: number }> }> = [
     { id: 'images', label: `Images (${visibleWallpapers.length})`, icon: ImageIcon },
     { id: 'sources', label: 'Local & URLs', icon: LinkIcon },
@@ -1936,9 +2038,14 @@ export const AlbumPickerModal = forwardRef<
         ['fm-done'],
       ];
     }
-    const opts = openFilterMenu === 'category' ? categoryOptions : weatherOptions;
+    const opts =
+      openFilterMenu === 'category'
+        ? categoryOptions
+        : openFilterMenu === 'weather'
+        ? weatherOptions
+        : imageSourceOptions;
     return [['fm-close'], ...opts.map((_, idx) => [`fm-opt-${idx}`])];
-  }, [openFilterMenu, categoryOptions, weatherOptions]);
+  }, [openFilterMenu, categoryOptions, weatherOptions, imageSourceOptions]);
 
   const cancelSharpnessScan = useCallback(() => {
     scanAbortRef.current?.abort();
@@ -1948,8 +2055,14 @@ export const AlbumPickerModal = forwardRef<
     setSharpnessNotice('Sharpness scan cancelled.');
   }, []);
 
+  const handleSelectSharpnessLevel = useCallback((nextLevel: SharpnessLevel) => {
+    setScanState(setSharpnessScanLevel(nextLevel));
+  }, []);
+
   const startSharpnessScan = useCallback(async () => {
     if (scanningSharpness) return;
+    const activeLevel = scanState.level;
+    const levelLabel = SHARPNESS_PRESET_MAP[activeLevel].label;
     // Check visible curated images, keeping locked, deleted, and personal photos untouched
     const targets = curatedWallpapers.filter((item) => !lockedSet.has(item.id));
     if (targets.length === 0) {
@@ -1964,6 +2077,7 @@ export const AlbumPickerModal = forwardRef<
     setScanProgress({ checked: 0, total: targets.length, blurry: 0 });
     try {
       const result = await scanWallpapersSharpness(targets, {
+        level: activeLevel,
         signal: controller.signal,
         onProgress: (checked, total, blurry) => {
           if (!controller.signal.aborted) {
@@ -1972,21 +2086,21 @@ export const AlbumPickerModal = forwardRef<
         },
       });
       if (result.cancelled || controller.signal.aborted) return;
-      const nextScanState = markSharpnessScanCompleted(result.blurry.length);
+      const nextScanState = markSharpnessScanCompleted(result.blurry.length, activeLevel);
       setScanState(nextScanState);
       if (result.blurry.length > 0) {
         setBlurryCandidates(result.blurry);
         setSharpnessNotice(
           `Found ${result.blurry.length} soft ${
             result.blurry.length === 1 ? 'image' : 'images'
-          } to review.`
+          } (${levelLabel}) to review.`
         );
       } else if (result.uncheckedCount === targets.length) {
         setSharpnessNotice(
           'Could not check sharpness (network or cross-origin restrictions).'
         );
       } else {
-        setSharpnessNotice('All checked images look sharp.');
+        setSharpnessNotice(`All checked images look sharp (${levelLabel}).`);
       }
     } finally {
       if (scanAbortRef.current === controller) {
@@ -1995,7 +2109,25 @@ export const AlbumPickerModal = forwardRef<
       setScanningSharpness(false);
       setScanProgress(null);
     }
-  }, [curatedWallpapers, lockedSet, scanningSharpness]);
+  }, [curatedWallpapers, lockedSet, scanningSharpness, scanState.level]);
+
+  const duplicateProtectedIds = useMemo(() => {
+    const protectedSet = new Set<string>(lockedSet);
+    if (activeWallpaperId) protectedSet.add(activeWallpaperId);
+    for (const item of localWallpapers) protectedSet.add(item.id);
+    for (const item of customUrlWallpapers) protectedSet.add(item.id);
+    return protectedSet;
+  }, [lockedSet, activeWallpaperId, localWallpapers, customUrlWallpapers]);
+
+  const handleCheckDuplicates = useCallback(() => {
+    const groups = findDuplicateWallpaperGroups(allCombined, duplicateProtectedIds);
+    if (groups.length === 0) {
+      setSharpnessNotice('No similar-filename duplicates found.');
+      return;
+    }
+    setSharpnessNotice(null);
+    setDuplicateGroups(groups);
+  }, [allCombined, duplicateProtectedIds]);
 
   const showOneTimeSharpnessBanner =
     sectionTab === 'images' &&
@@ -2012,7 +2144,8 @@ export const AlbumPickerModal = forwardRef<
       showPhotoQrModal ||
       showSearchQrModal ||
       showManageQrModal ||
-      (blurryCandidates && blurryCandidates.length > 0)
+      (blurryCandidates && blurryCandidates.length > 0) ||
+      (duplicateGroups && duplicateGroups.length > 0)
   );
   const hasSubDialog = Boolean(
     openFilterMenu || actionCardId || hasOtherSubDialog
@@ -2026,15 +2159,28 @@ export const AlbumPickerModal = forwardRef<
     ];
 
     if (sectionTab === 'images') {
-      const filterRow = ['ap-filter-category', 'ap-filter-weather', 'ap-manage-phone-qr'];
+      const filterRow = [
+        'ap-filter-category',
+        'ap-filter-source',
+        'ap-filter-weather',
+        'ap-manage-phone-qr',
+      ];
+      rows.push(filterRow);
       if (isDeletedFilter) {
         if (restorableWallpapers.length > 0) {
-          filterRow.push('ap-purge-all-deleted');
+          rows.push(['ap-purge-all-deleted']);
         }
       } else if (!isPersonalAlbumOrCustomFilter) {
-        filterRow.push('ap-pull-more', 'ap-check-sharpness', 'ap-purge-oldest');
+        rows.push([
+          'ap-pull-more',
+          'ap-check-duplicates',
+          'ap-purge-oldest',
+        ]);
+        rows.push([
+          ...SHARPNESS_LEVELS.map((l) => `ap-sharpness-level-${l.id}`),
+          'ap-check-sharpness',
+        ]);
       }
-      rows.push(filterRow);
       if (showOneTimeSharpnessBanner) {
         rows.push(['ap-sharpness-banner-scan', 'ap-sharpness-banner-dismiss']);
       }
@@ -2226,7 +2372,9 @@ export const AlbumPickerModal = forwardRef<
         const selectedIdx =
           openFilterMenu === 'category'
             ? categoryOptions.findIndex((o) => o.value === browseFilter)
-            : weatherOptions.findIndex((o) => o.value === weatherFilter);
+            : openFilterMenu === 'weather'
+            ? weatherOptions.findIndex((o) => o.value === weatherFilter)
+            : imageSourceOptions.findIndex((o) => o.value === imageSourceFilter);
         const fallbackOpt = `fm-opt-${selectedIdx >= 0 ? selectedIdx : 0}`;
         targetId = allIds.includes(fallbackOpt) ? fallbackOpt : allIds[0];
       }
@@ -2258,8 +2406,10 @@ export const AlbumPickerModal = forwardRef<
     filterMenuFocusedId,
     categoryOptions,
     weatherOptions,
+    imageSourceOptions,
     browseFilter,
     weatherFilter,
+    imageSourceFilter,
     isNativeAndroid,
   ]);
 
@@ -2312,7 +2462,9 @@ export const AlbumPickerModal = forwardRef<
               const selectedIdx =
                 openFilterMenu === 'category'
                   ? categoryOptions.findIndex((o) => o.value === browseFilter)
-                  : weatherOptions.findIndex((o) => o.value === weatherFilter);
+                  : openFilterMenu === 'weather'
+                  ? weatherOptions.findIndex((o) => o.value === weatherFilter)
+                  : imageSourceOptions.findIndex((o) => o.value === imageSourceFilter);
               const initialId = `fm-opt-${selectedIdx >= 0 ? selectedIdx : 0}`;
               setFilterMenuFocus(
                 rows.some((row) => row.includes(initialId)) ? initialId : rows[0][0]
@@ -2453,8 +2605,10 @@ export const AlbumPickerModal = forwardRef<
       visibleWallpapers,
       categoryOptions,
       weatherOptions,
+      imageSourceOptions,
       browseFilter,
       weatherFilter,
+      imageSourceFilter,
       hasSubDialog,
       navigationRows,
       navigationCoordMap,
@@ -2743,6 +2897,32 @@ export const AlbumPickerModal = forwardRef<
 
                 <button
                   ref={(el) => {
+                    imageSourceBtnRef.current = el;
+                    controlRefs.current['ap-filter-source'] = el;
+                  }}
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded={openFilterMenu === 'imageSource'}
+                  aria-label="Filter by image source"
+                  data-tv-focus={focusedId === 'ap-filter-source' ? 'true' : undefined}
+                  onFocus={() => setFocus('ap-filter-source')}
+                  onClick={() => {
+                    const selectedIdx = imageSourceOptions.findIndex(
+                      (o) => o.value === imageSourceFilter
+                    );
+                    setFilterMenuFocus(`fm-opt-${selectedIdx >= 0 ? selectedIdx : 0}`);
+                    setFocus('ap-filter-source');
+                    setActionCardId(null);
+                    setOpenFilterMenu('imageSource');
+                  }}
+                  className="inline-flex min-h-[36px] min-w-[155px] flex-1 items-center justify-between gap-2 rounded-xl border border-white/15 bg-[#161B26] px-3 text-left text-xs font-medium text-white hover:border-white/30 hover:bg-[#1C2230] sm:max-w-xs sm:text-sm"
+                >
+                  <span className="truncate">{currentImageSourceLabel}</span>
+                  <ChevronDown size={15} className="shrink-0 text-white/65" />
+                </button>
+
+                <button
+                  ref={(el) => {
                     weatherBtnRef.current = el;
                     controlRefs.current['ap-filter-weather'] = el;
                   }}
@@ -2761,7 +2941,7 @@ export const AlbumPickerModal = forwardRef<
                     setActionCardId(null);
                     setOpenFilterMenu('weather');
                   }}
-                  className="inline-flex min-h-[36px] min-w-[160px] flex-1 items-center justify-between gap-2 rounded-xl border border-white/15 bg-[#161B26] px-3 text-left text-xs font-medium text-white hover:border-white/30 hover:bg-[#1C2230] sm:max-w-xs sm:text-sm"
+                  className="inline-flex min-h-[36px] min-w-[155px] flex-1 items-center justify-between gap-2 rounded-xl border border-white/15 bg-[#161B26] px-3 text-left text-xs font-medium text-white hover:border-white/30 hover:bg-[#1C2230] sm:max-w-xs sm:text-sm"
                 >
                   <span className="truncate">{currentWeatherLabel}</span>
                   <ChevronDown size={15} className="shrink-0 text-white/65" />
@@ -2795,9 +2975,11 @@ export const AlbumPickerModal = forwardRef<
                     />
                   )}
                 </button>
+              </div>
 
-                {isDeletedFilter ? (
-                  restorableWallpapers.length > 0 && (
+              {isDeletedFilter ? (
+                restorableWallpapers.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       ref={setControlRef('ap-purge-all-deleted')}
                       type="button"
@@ -2818,126 +3000,218 @@ export const AlbumPickerModal = forwardRef<
                         Purge All ({restorableWallpapers.length})
                       </span>
                     </button>
-                  )
-                ) : (
-                  <>
-                    <button
-                      ref={setControlRef('ap-pull-more')}
-                      type="button"
-                      disabled={refreshingCatalog || isPersonalAlbumOrCustomFilter}
-                      aria-disabled={refreshingCatalog || isPersonalAlbumOrCustomFilter}
-                      data-tv-focus={focusedId === 'ap-pull-more' ? 'true' : undefined}
-                      onFocus={() => setFocus('ap-pull-more')}
-                      onClick={() => {
-                        if (refreshingCatalog || isPersonalAlbumOrCustomFilter) return;
-                        setFocus('ap-pull-more');
-                        setActionCardId(null);
-                        setSharpnessNotice(null);
-                        void onRefreshCatalog(refreshCategory).then((stats) => {
-                          if (!stats) return;
-                          const { addedCount, skippedBlurryCount } = stats;
-                          if (addedCount > 0 && skippedBlurryCount > 0) {
-                            setSharpnessNotice(
-                              `Added ${addedCount} new ${
-                                addedCount === 1 ? 'image' : 'images'
-                              } · skipped ${skippedBlurryCount} blurry`
-                            );
-                          } else if (addedCount > 0) {
-                            setSharpnessNotice(
-                              `Added ${addedCount} new ${
-                                addedCount === 1 ? 'image' : 'images'
-                              }.`
-                            );
-                          } else if (skippedBlurryCount > 0) {
-                            setSharpnessNotice(
-                              `No new images added · skipped ${skippedBlurryCount} blurry.`
-                            );
-                          }
-                        });
-                      }}
-                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-                        isPersonalAlbumOrCustomFilter
-                          ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
-                          : 'border-white/15 bg-white/8 text-white/90 hover:bg-white/15 disabled:opacity-50'
-                      }`}
-                    >
-                      <RefreshCw
-                        size={14}
-                        className={refreshingCatalog ? 'animate-spin' : ''}
-                      />
-                      <span>
-                        {refreshingCatalog
-                          ? 'Pulling…'
-                          : refreshCategory
-                          ? `Pull More ${CURATED_CATEGORY_LABELS[refreshCategory]} Images`
-                          : 'Pull More Images'}
-                      </span>
-                    </button>
+                  </div>
+                )
+              ) : (
+                !isPersonalAlbumOrCustomFilter && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        ref={setControlRef('ap-pull-more')}
+                        type="button"
+                        disabled={refreshingCatalog || isPullDisabled}
+                        aria-disabled={refreshingCatalog || isPullDisabled}
+                        data-tv-focus={focusedId === 'ap-pull-more' ? 'true' : undefined}
+                        onFocus={() => setFocus('ap-pull-more')}
+                        onClick={() => {
+                          if (refreshingCatalog || isPullDisabled) return;
+                          setFocus('ap-pull-more');
+                          setActionCardId(null);
+                          setSharpnessNotice(null);
+                          void onRefreshCatalog(refreshCategory, activePullSource).then((stats) => {
+                            if (!stats) return;
+                            const {
+                              addedCount,
+                              skippedBlurryCount,
+                              skippedDuplicateCount,
+                            } = stats;
+                            const skippedParts: string[] = [];
+                            if (skippedBlurryCount > 0) {
+                              skippedParts.push(`skipped ${skippedBlurryCount} blurry`);
+                            }
+                            if (skippedDuplicateCount > 0) {
+                              skippedParts.push(
+                                `skipped ${skippedDuplicateCount} similar ${
+                                  skippedDuplicateCount === 1 ? 'name' : 'names'
+                                }`
+                              );
+                            }
+                            const skippedSuffix =
+                              skippedParts.length > 0 ? ` · ${skippedParts.join(' · ')}` : '';
+                            if (addedCount > 0) {
+                              setSharpnessNotice(
+                                `Added ${addedCount} new ${
+                                  addedCount === 1 ? 'image' : 'images'
+                                }${activePullSource ? ` from ${WALLPAPER_SOURCE_MAP[activePullSource].shortLabel}` : ''}${skippedSuffix}.`
+                              );
+                            } else if (skippedParts.length > 0) {
+                              setSharpnessNotice(`No new images added${skippedSuffix}.`);
+                            } else {
+                              setSharpnessNotice(
+                                activePullSource
+                                  ? `No more new images found from ${WALLPAPER_SOURCE_MAP[activePullSource].shortLabel}.`
+                                  : 'No more new images found.'
+                              );
+                            }
+                          });
+                        }}
+                        title={
+                          isPullBlockedBySource
+                            ? 'Pulling is only available for Wikimedia, NASA, Cleveland Museum, and Poly Haven.'
+                            : undefined
+                        }
+                        className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                          isPullDisabled
+                            ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
+                            : 'border-white/15 bg-white/8 text-white/90 hover:bg-white/15 disabled:opacity-50'
+                        }`}
+                      >
+                        <RefreshCw
+                          size={14}
+                          className={refreshingCatalog ? 'animate-spin' : ''}
+                        />
+                        <span>
+                          {refreshingCatalog
+                            ? 'Pulling…'
+                            : isPullBlockedBySource
+                            ? `Pull N/A (${WALLPAPER_SOURCE_MAP[imageSourceFilter as WallpaperSourceId].shortLabel})`
+                            : activePullSource && refreshCategory
+                            ? `Pull ${CURATED_CATEGORY_LABELS[refreshCategory]} (${WALLPAPER_SOURCE_MAP[activePullSource].shortLabel})`
+                            : activePullSource
+                            ? `Pull from ${WALLPAPER_SOURCE_MAP[activePullSource].shortLabel}`
+                            : refreshCategory
+                            ? `Pull More ${CURATED_CATEGORY_LABELS[refreshCategory]} Images`
+                            : 'Pull More Images'}
+                        </span>
+                      </button>
 
-                    <button
-                      ref={(el) => {
-                        sharpnessBtnRef.current = el;
-                        controlRefs.current['ap-check-sharpness'] = el;
-                      }}
-                      type="button"
-                      disabled={scanningSharpness || isPersonalAlbumOrCustomFilter}
-                      aria-disabled={scanningSharpness || isPersonalAlbumOrCustomFilter}
-                      data-tv-focus={focusedId === 'ap-check-sharpness' ? 'true' : undefined}
-                      onFocus={() => setFocus('ap-check-sharpness')}
-                      onClick={() => {
-                        if (scanningSharpness || isPersonalAlbumOrCustomFilter) return;
-                        setFocus('ap-check-sharpness');
-                        setActionCardId(null);
-                        void startSharpnessScan();
-                      }}
-                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-                        isPersonalAlbumOrCustomFilter
-                          ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
-                          : 'border-white/15 bg-white/8 text-white/90 hover:bg-white/15 disabled:opacity-50'
-                      }`}
-                    >
-                      <Focus size={14} className={scanningSharpness ? 'animate-pulse' : ''} />
-                      <span>
-                        {scanningSharpness
-                          ? 'Scanning…'
-                          : scanState.completed
-                          ? 'Re-scan Sharpness'
-                          : 'Check Sharpness'}
-                      </span>
-                    </button>
+                      <button
+                        ref={(el) => {
+                          duplicatesBtnRef.current = el;
+                          controlRefs.current['ap-check-duplicates'] = el;
+                        }}
+                        type="button"
+                        data-tv-focus={focusedId === 'ap-check-duplicates' ? 'true' : undefined}
+                        onFocus={() => setFocus('ap-check-duplicates')}
+                        onClick={() => {
+                          setFocus('ap-check-duplicates');
+                          setActionCardId(null);
+                          handleCheckDuplicates();
+                        }}
+                        className="inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border border-white/15 bg-white/8 px-3 text-xs font-medium whitespace-nowrap text-white/90 transition-colors hover:bg-white/15 sm:text-sm"
+                      >
+                        <Copy size={14} />
+                        <span>Check Duplicates</span>
+                      </button>
 
-                    <button
-                      ref={setControlRef('ap-purge-oldest')}
-                      type="button"
-                      disabled={isPersonalAlbumOrCustomFilter}
-                      aria-disabled={isPersonalAlbumOrCustomFilter}
-                      data-tv-focus={focusedId === 'ap-purge-oldest' ? 'true' : undefined}
-                      onFocus={() => setFocus('ap-purge-oldest')}
-                      onClick={() => {
-                        if (isPersonalAlbumOrCustomFilter) return;
-                        setFocus('ap-purge-oldest');
-                        setActionCardId(null);
-                        onPurgeOldestWallpapers(refreshCategory);
-                      }}
-                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-                        isPersonalAlbumOrCustomFilter
-                          ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
-                          : 'border-red-400/30 bg-red-500/10 text-red-100 hover:bg-red-500/20'
-                      }`}
-                    >
-                      <Trash2
-                        size={14}
-                        className={isPersonalAlbumOrCustomFilter ? 'text-white/30' : 'text-red-400'}
-                      />
-                      <span>
-                        {refreshCategory
-                          ? `Purge Oldest (${CURATED_CATEGORY_LABELS[refreshCategory]})`
-                          : 'Purge Oldest (All)'}
+                      <button
+                        ref={setControlRef('ap-purge-oldest')}
+                        type="button"
+                        disabled={isPersonalAlbumOrCustomFilter}
+                        aria-disabled={isPersonalAlbumOrCustomFilter}
+                        data-tv-focus={focusedId === 'ap-purge-oldest' ? 'true' : undefined}
+                        onFocus={() => setFocus('ap-purge-oldest')}
+                        onClick={() => {
+                          if (isPersonalAlbumOrCustomFilter) return;
+                          setFocus('ap-purge-oldest');
+                          setActionCardId(null);
+                          onPurgeOldestWallpapers(refreshCategory);
+                        }}
+                        className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                          isPersonalAlbumOrCustomFilter
+                            ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
+                            : 'border-red-400/30 bg-red-500/10 text-red-100 hover:bg-red-500/20'
+                        }`}
+                      >
+                        <Trash2
+                          size={14}
+                          className={isPersonalAlbumOrCustomFilter ? 'text-white/30' : 'text-red-400'}
+                        />
+                        <span>
+                          {refreshCategory
+                            ? `Purge Oldest (${CURATED_CATEGORY_LABELS[refreshCategory]})`
+                            : 'Purge Oldest (All)'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-medium text-white/55 sm:text-xs">
+                        Sharpness:
                       </span>
-                    </button>
-                  </>
-                )}
-              </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="Sharpness scan aggressiveness"
+                        className="inline-flex items-center rounded-xl border border-white/15 bg-black/30 p-0.5"
+                      >
+                        {SHARPNESS_LEVELS.map((lvl) => {
+                          const selected = scanState.level === lvl.id;
+                          const controlId = `ap-sharpness-level-${lvl.id}`;
+                          return (
+                            <button
+                              ref={setControlRef(controlId)}
+                              key={lvl.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              title={lvl.description}
+                              data-tv-focus={focusedId === controlId ? 'true' : undefined}
+                              onFocus={() => setFocus(controlId)}
+                              onClick={() => {
+                                setFocus(controlId);
+                                handleSelectSharpnessLevel(lvl.id);
+                              }}
+                              className={`min-h-[30px] whitespace-nowrap rounded-lg px-2.5 text-xs font-medium transition-colors ${
+                                selected
+                                  ? 'bg-white font-semibold text-[#07080A]'
+                                  : 'text-white/70 hover:bg-white/10 hover:text-white'
+                              }`}
+                            >
+                              {lvl.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        ref={(el) => {
+                          sharpnessBtnRef.current = el;
+                          controlRefs.current['ap-check-sharpness'] = el;
+                        }}
+                        type="button"
+                        disabled={scanningSharpness || isPersonalAlbumOrCustomFilter}
+                        aria-disabled={scanningSharpness || isPersonalAlbumOrCustomFilter}
+                        data-tv-focus={focusedId === 'ap-check-sharpness' ? 'true' : undefined}
+                        onFocus={() => setFocus('ap-check-sharpness')}
+                        onClick={() => {
+                          if (scanningSharpness || isPersonalAlbumOrCustomFilter) return;
+                          setFocus('ap-check-sharpness');
+                          setActionCardId(null);
+                          void startSharpnessScan();
+                        }}
+                        className={`inline-flex min-h-[34px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                          isPersonalAlbumOrCustomFilter
+                            ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
+                            : 'border-white/15 bg-white/8 text-white/90 hover:bg-white/15 disabled:opacity-50'
+                        }`}
+                      >
+                        <Focus size={14} className={scanningSharpness ? 'animate-pulse' : ''} />
+                        <span>
+                          {scanningSharpness
+                            ? 'Scanning…'
+                            : scanState.completed
+                            ? `Re-scan (${SHARPNESS_PRESET_MAP[scanState.level].label})`
+                            : `Check Sharpness (${SHARPNESS_PRESET_MAP[scanState.level].label})`}
+                        </span>
+                      </button>
+
+                      <span className="text-[11px] text-white/45">
+                        {SHARPNESS_PRESET_MAP[scanState.level].description}
+                      </span>
+                    </div>
+                  </div>
+                )
+              )}
 
               {showOneTimeSharpnessBanner && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/15 bg-white/[0.05] px-3.5 py-2.5">
@@ -4203,12 +4477,16 @@ export const AlbumPickerModal = forwardRef<
                   ? categoryBtnRef.current
                   : openFilterMenu === 'weather'
                   ? weatherBtnRef.current
+                  : openFilterMenu === 'imageSource'
+                  ? imageSourceBtnRef.current
                   : sourceFilterBtnRef.current;
               const targetFocusId =
                 openFilterMenu === 'category'
                   ? 'ap-filter-category'
                   : openFilterMenu === 'weather'
                   ? 'ap-filter-weather'
+                  : openFilterMenu === 'imageSource'
+                  ? 'ap-filter-source'
                   : 'ap-search-filter-sources';
               setFilterMenuFocus(null);
               setOpenFilterMenu(null);
@@ -4223,6 +4501,8 @@ export const AlbumPickerModal = forwardRef<
                 ? 'Select Album Category'
                 : openFilterMenu === 'weather'
                 ? 'Select Weather Filter'
+                : openFilterMenu === 'imageSource'
+                ? 'Select Image Source'
                 : 'Filter Search Sources'
             }
             data-react-focus-managed="true"
@@ -4238,6 +4518,8 @@ export const AlbumPickerModal = forwardRef<
                       ? 'Filter by Category'
                       : openFilterMenu === 'weather'
                       ? 'Filter by Weather'
+                      : openFilterMenu === 'imageSource'
+                      ? 'Filter by Source'
                       : 'Filter by Search Source'}
                   </h3>
                   {openFilterMenu === 'sources' && (
@@ -4258,12 +4540,16 @@ export const AlbumPickerModal = forwardRef<
                         ? categoryBtnRef.current
                         : openFilterMenu === 'weather'
                         ? weatherBtnRef.current
+                        : openFilterMenu === 'imageSource'
+                        ? imageSourceBtnRef.current
                         : sourceFilterBtnRef.current;
                     const targetFocusId =
                       openFilterMenu === 'category'
                         ? 'ap-filter-category'
                         : openFilterMenu === 'weather'
                         ? 'ap-filter-weather'
+                        : openFilterMenu === 'imageSource'
+                        ? 'ap-filter-source'
                         : 'ap-search-filter-sources';
                     setFilterMenuFocus(null);
                     setOpenFilterMenu(null);
@@ -4406,7 +4692,51 @@ export const AlbumPickerModal = forwardRef<
                       </button>
                     </div>
                   </>
-                ) : openFilterMenu === 'category'
+                ) : openFilterMenu === 'imageSource'
+                  ? imageSourceOptions.map((opt, idx) => {
+                      const selected = imageSourceFilter === opt.value;
+                      const controlId = `fm-opt-${idx}`;
+                      return (
+                        <button
+                          ref={setFilterMenuControlRef(controlId)}
+                          key={opt.value}
+                          type="button"
+                          data-autofocus={selected ? 'true' : undefined}
+                          data-tv-focus={
+                            filterMenuFocusedId === controlId ? 'true' : undefined
+                          }
+                          onFocus={() => setFilterMenuFocus(controlId)}
+                          onClick={() => {
+                            setImageSourceFilter(opt.value);
+                            setActionCardId(null);
+                            setFilterMenuFocus(null);
+                            setOpenFilterMenu(null);
+                            setFocus('ap-filter-source');
+                            requestAnimationFrame(() =>
+                              imageSourceBtnRef.current?.focus({ preventScroll: true })
+                            );
+                          }}
+                          className={`flex min-h-[36px] w-full items-center justify-between gap-2.5 rounded-xl px-3 py-1.5 text-left text-xs transition-colors sm:text-sm ${
+                            selected
+                              ? 'bg-white font-semibold text-[#07080A]'
+                              : 'bg-white/5 text-white/85 hover:bg-white/12 hover:text-white'
+                          }`}
+                        >
+                          <span className="flex min-w-0 flex-1 items-center gap-2 truncate">
+                            {selected && <Check size={14} strokeWidth={2.8} className="shrink-0" />}
+                            <span className="truncate">{opt.label}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 text-xs tabular-nums ${
+                              selected ? 'text-[#07080A]/75' : 'text-white/50'
+                            }`}
+                          >
+                            {opt.count}
+                          </span>
+                        </button>
+                      );
+                    })
+                  : openFilterMenu === 'category'
                   ? categoryOptions.map((opt, idx) => {
                       const selected = browseFilter === opt.value;
                       const controlId = `fm-opt-${idx}`;
@@ -5059,6 +5389,7 @@ export const AlbumPickerModal = forwardRef<
           candidates={blurryCandidates}
           activeWallpaperId={activeWallpaperId}
           totalLibraryCount={allCombined.length}
+          level={scanState.level}
           onMoveSelectedToDeleted={(ids) => {
             if (onHideCuratedWallpapersBatch) {
               onHideCuratedWallpapersBatch(ids);
@@ -5081,6 +5412,38 @@ export const AlbumPickerModal = forwardRef<
             setFocus('ap-check-sharpness');
             requestAnimationFrame(() =>
               sharpnessBtnRef.current?.focus({ preventScroll: true })
+            );
+          }}
+        />
+      )}
+      {duplicateGroups && duplicateGroups.length > 0 && (
+        <DuplicateReviewModal
+          groups={duplicateGroups}
+          activeWallpaperId={activeWallpaperId}
+          protectedIds={duplicateProtectedIds}
+          totalLibraryCount={allCombined.length}
+          onMoveSelectedToDeleted={(ids) => {
+            if (onHideCuratedWallpapersBatch) {
+              onHideCuratedWallpapersBatch(ids);
+            } else {
+              ids.forEach((id) => onHideCuratedWallpaper(id));
+            }
+            setDuplicateGroups(null);
+            setSharpnessNotice(
+              `Moved ${ids.length} duplicate ${
+                ids.length === 1 ? 'image' : 'images'
+              } to Deleted.`
+            );
+            setFocus('ap-check-duplicates');
+            requestAnimationFrame(() =>
+              duplicatesBtnRef.current?.focus({ preventScroll: true })
+            );
+          }}
+          onClose={() => {
+            setDuplicateGroups(null);
+            setFocus('ap-check-duplicates');
+            requestAnimationFrame(() =>
+              duplicatesBtnRef.current?.focus({ preventScroll: true })
             );
           }}
         />

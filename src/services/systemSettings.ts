@@ -319,6 +319,7 @@ export interface NativeSharpnessResult {
   blurRatio?: number | null;
   width?: number;
   height?: number;
+  isDarkScene?: boolean;
 }
 
 export interface SystemSettingsLaunchResult {

@@ -37,9 +37,11 @@ import {
   LauncherSettings,
   SlideshowPoolKey,
   WallpaperItem,
+  WallpaperSourceId,
   WeatherState,
   WeatherTag,
 } from '../types/launcher';
+import { WALLPAPER_SOURCES } from '../utils/wallpaperSource';
 import {
   addNativeUpdateProgressListener,
   ApkUpdateProgressEvent,
@@ -135,6 +137,8 @@ interface FullSettingsModalProps {
   onToggleSlideshowPool: (poolKey: SlideshowPoolKey) => void;
   onToggleCustomAlbumPool: (albumKey: string) => void;
   onSetAllSlideshowPools: (enabled: boolean, albumKeys: string[]) => void;
+  onToggleExcludedSource: (sourceId: WallpaperSourceId) => void;
+  onClearExcludedSources: () => void;
   onChangeSlideshowInterval: (sec: number) => void;
   onOpenAppsEditMode: () => void;
   onRestoreDefaultApps: () => void;
@@ -420,6 +424,8 @@ export const FullSettingsModal = forwardRef<
       onToggleSlideshowPool,
       onToggleCustomAlbumPool,
       onSetAllSlideshowPools,
+      onToggleExcludedSource,
+      onClearExcludedSources,
       onChangeSlideshowInterval,
       onOpenAppsEditMode,
       onRestoreDefaultApps,
@@ -516,7 +522,7 @@ export const FullSettingsModal = forwardRef<
       return () => window.removeEventListener('resize', onResize);
     }, []);
 
-    const { namedAlbums, poolCounts } = useMemo(
+    const { namedAlbums, poolCounts, sourceCounts } = useMemo(
       () =>
         computeSlideshowPoolSummary(
           curatedWallpapers,
@@ -525,6 +531,14 @@ export const FullSettingsModal = forwardRef<
         ),
       [curatedWallpapers, localWallpapers, customUrlWallpapers]
     );
+
+    const excludedSources = settings.excludedSources ?? [];
+    const visibleSourceIds = useMemo<WallpaperSourceId[]>(() => {
+      const excludedSet = new Set<WallpaperSourceId>(excludedSources);
+      return WALLPAPER_SOURCES.filter(
+        (s) => (sourceCounts[s.id] ?? 0) > 0 || excludedSet.has(s.id)
+      ).map((s) => s.id);
+    }, [sourceCounts, excludedSources]);
 
     const refreshDiagnosticsStatus = useCallback(async () => {
       const snap = await getDiagnosticsStatusSnapshot();
@@ -892,7 +906,14 @@ export const FullSettingsModal = forwardRef<
       rows.push(['fs-albums-manage']);
       rows.push(['fs-albums-sync']);
     } else if (tab === 'slideshow') {
-      rows.push(...getSlideshowTabNavigationRows(namedAlbums, slideshowGridCols));
+      rows.push(
+        ...getSlideshowTabNavigationRows(
+          namedAlbums,
+          slideshowGridCols,
+          visibleSourceIds,
+          excludedSources.length > 0
+        )
+      );
     } else if (tab === 'apps') {
       const appsRow = ['fs-apps-drawer'];
       if (isNativeAndroid) {
@@ -961,6 +982,8 @@ export const FullSettingsModal = forwardRef<
     apps,
     namedAlbums,
     slideshowGridCols,
+    visibleSourceIds,
+    excludedSources.length,
     onRefreshNativeApps,
     homeInterceptStatus?.supported,
     homeInterceptStatus?.wakeCoverEnabled,
@@ -1776,6 +1799,8 @@ export const FullSettingsModal = forwardRef<
               usedWeatherFallback={usedWeatherFallback}
               namedAlbums={namedAlbums}
               poolCounts={poolCounts}
+              sourceCounts={sourceCounts}
+              visibleSourceIds={visibleSourceIds}
               focusedId={focusedId}
               setFocus={setFocus}
               setControlRef={setControlRef}
@@ -1787,6 +1812,8 @@ export const FullSettingsModal = forwardRef<
               onToggleSlideshowPool={onToggleSlideshowPool}
               onToggleCustomAlbumPool={onToggleCustomAlbumPool}
               onSetAllSlideshowPools={onSetAllSlideshowPools}
+              onToggleExcludedSource={onToggleExcludedSource}
+              onClearExcludedSources={onClearExcludedSources}
             />
           )}
 

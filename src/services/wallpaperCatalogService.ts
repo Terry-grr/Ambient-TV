@@ -20,7 +20,14 @@ import {
   isValidCoordinates,
   parseGpsCoordinate,
 } from '../utils/photoMetadata';
-import { filterOutBlurryNewWallpapers } from '../utils/imageSharpness';
+import {
+  filterOutBlurryNewWallpapers,
+  SharpnessLevel,
+} from '../utils/imageSharpness';
+import {
+  ArchivePullSourceId,
+  getDuplicateMatchKeys,
+} from '../utils/wallpaperSource';
 
 const REMOTE_CACHE_KEY = 'ambient_tv_remote_catalog_v2';
 const PURGED_LINKS_KEY = 'ambient_tv_purged_links_v1';
@@ -682,15 +689,21 @@ export interface CatalogRefreshResult {
   items: WallpaperItem[];
   addedCount: number;
   skippedBlurryCount: number;
+  skippedDuplicateCount: number;
   uncheckedCount: number;
 }
 
 export async function refreshOpenArchiveCatalogWithStats(
   targetCategory?: CuratedCategory,
-  stepDelayMs = 650
+  stepDelayMs = 650,
+  options?: {
+    targetSource?: ArchivePullSourceId;
+    sharpnessLevel?: SharpnessLevel;
+  }
 ): Promise<CatalogRefreshResult> {
   await ensureSeedCatalogLoaded();
-  const cursorKey = targetCategory ?? 'all';
+  const targetSource = options?.targetSource;
+  const cursorKey = `${targetCategory ?? 'all'}:${targetSource ?? 'all'}`;
   const prevStep = categoryPullCursor[cursorKey] ?? 0;
   const step = prevStep;
   categoryPullCursor[cursorKey] = (prevStep + 1) % 6;
@@ -700,56 +713,66 @@ export async function refreshOpenArchiveCatalogWithStats(
 
   const shouldFetch = (cat: CuratedCategory) =>
     !targetCategory || targetCategory === cat;
+  const shouldFetchSource = (src: ArchivePullSourceId) =>
+    !targetSource || targetSource === src;
 
   const fastBatches: Promise<WallpaperItem[]>[] = [];
-  if (shouldFetch('space')) fastBatches.push(fetchNasaCategory('nebula', 'space', page));
-  if (shouldFetch('satellite')) {
-    fastBatches.push(fetchNasaCategory('earth from space', 'satellite', page));
+  if (shouldFetchSource('nasa')) {
+    if (shouldFetch('space')) fastBatches.push(fetchNasaCategory('nebula', 'space', page));
+    if (shouldFetch('satellite')) {
+      fastBatches.push(fetchNasaCategory('earth from space', 'satellite', page));
+    }
   }
-  if (shouldFetch('classical-art')) {
-    fastBatches.push(fetchCmaCategory('landscape', 'classical-art', offset, 'Painting'));
+  if (shouldFetchSource('cleveland')) {
+    if (shouldFetch('classical-art')) {
+      fastBatches.push(fetchCmaCategory('landscape', 'classical-art', offset, 'Painting'));
+    }
+    if (shouldFetch('abstract-art')) {
+      fastBatches.push(fetchCmaCategory('abstract', 'abstract-art', offset));
+    }
+    if (shouldFetch('ink-art')) {
+      fastBatches.push(fetchCmaCategory('ink landscape', 'ink-art', offset));
+    }
+    if (shouldFetch('geometric')) {
+      fastBatches.push(fetchCmaCategory('geometric', 'geometric', offset));
+    }
   }
-  if (shouldFetch('abstract-art')) {
-    fastBatches.push(fetchCmaCategory('abstract', 'abstract-art', offset));
-  }
-  if (shouldFetch('ink-art')) {
-    fastBatches.push(fetchCmaCategory('ink landscape', 'ink-art', offset));
-  }
-  if (shouldFetch('geometric')) {
-    fastBatches.push(fetchCmaCategory('geometric', 'geometric', offset));
-  }
-  const polyHavenCats: CuratedCategory[] = [
-    'nature',
-    'landscape',
-    'seascapes',
-    'space',
-    'architecture',
-  ];
-  for (const phCat of polyHavenCats) {
-    if (shouldFetch(phCat)) {
-      fastBatches.push(fetchPolyHavenCatalogItems(phCat, step));
+  if (shouldFetchSource('polyhaven')) {
+    const polyHavenCats: CuratedCategory[] = [
+      'nature',
+      'landscape',
+      'seascapes',
+      'space',
+      'architecture',
+    ];
+    for (const phCat of polyHavenCats) {
+      if (shouldFetch(phCat)) {
+        fastBatches.push(fetchPolyHavenCatalogItems(phCat, step));
+      }
     }
   }
 
   const fastResults = await Promise.all(fastBatches);
 
-  const wmTargets: Array<[string, CuratedCategory]> = [
-    ['filetype:bitmap forest waterfall', 'nature'],
-    ['filetype:bitmap alpine mountain valley', 'landscape'],
-    ['filetype:bitmap ocean sunset waves', 'seascapes'],
-    ['filetype:bitmap wildlife national park', 'animals'],
-    ['filetype:bitmap minimalist architecture', 'architecture'],
-    ['filetype:bitmap geometric abstract pattern', 'geometric'],
-  ];
-
-  const selectedWmTargets = wmTargets.filter(([, cat]) => shouldFetch(cat));
   const wmItems: WallpaperItem[] = [];
-  for (let i = 0; i < selectedWmTargets.length; i++) {
-    const [q, cat] = selectedWmTargets[i];
-    const batch = await fetchWmSearch(q, cat, offset);
-    wmItems.push(...batch);
-    if (i < selectedWmTargets.length - 1) {
-      await wait(stepDelayMs);
+  if (shouldFetchSource('wikimedia')) {
+    const wmTargets: Array<[string, CuratedCategory]> = [
+      ['filetype:bitmap forest waterfall', 'nature'],
+      ['filetype:bitmap alpine mountain valley', 'landscape'],
+      ['filetype:bitmap ocean sunset waves', 'seascapes'],
+      ['filetype:bitmap wildlife national park', 'animals'],
+      ['filetype:bitmap minimalist architecture', 'architecture'],
+      ['filetype:bitmap geometric abstract pattern', 'geometric'],
+    ];
+
+    const selectedWmTargets = wmTargets.filter(([, cat]) => shouldFetch(cat));
+    for (let i = 0; i < selectedWmTargets.length; i++) {
+      const [q, cat] = selectedWmTargets[i];
+      const batch = await fetchWmSearch(q, cat, offset);
+      wmItems.push(...batch);
+      if (i < selectedWmTargets.length - 1) {
+        await wait(stepDelayMs);
+      }
     }
   }
 
@@ -763,12 +786,20 @@ export async function refreshOpenArchiveCatalogWithStats(
       })
   );
 
-  // Deduplicate against existing catalog before analyzing sharpness so we only check newcomers
+  // Deduplicate by ID and similar numbered filename against existing catalog + built-ins
   const existing = readRemoteCacheItems();
   const existingIds = new Set<string>(existing.map((i) => i.id).filter(Boolean));
+  const seenNameKeys = new Set<string>();
+  for (const item of loadMergedCuratedCatalog()) {
+    for (const key of getDuplicateMatchKeys(item)) {
+      seenNameKeys.add(key);
+    }
+  }
+
   const seenBatchIds = new Set<string>();
   const brandNewCandidates: WallpaperItem[] = [];
   const alreadyCachedUpdates: WallpaperItem[] = [];
+  let skippedDuplicateCount = 0;
 
   for (const item of safeCandidates) {
     if (!item?.id || BUILTIN_CURATED_IDS.has(item.id)) continue;
@@ -778,6 +809,13 @@ export async function refreshOpenArchiveCatalogWithStats(
     }
     if (seenBatchIds.has(item.id)) continue;
     seenBatchIds.add(item.id);
+
+    const dupKeys = getDuplicateMatchKeys(item);
+    if (dupKeys.some((k) => seenNameKeys.has(k))) {
+      skippedDuplicateCount++;
+      continue;
+    }
+    for (const k of dupKeys) seenNameKeys.add(k);
     brandNewCandidates.push(item);
   }
 
@@ -786,7 +824,9 @@ export async function refreshOpenArchiveCatalogWithStats(
   let uncheckedCount = 0;
 
   if (brandNewCandidates.length > 0) {
-    const sharpnessResult = await filterOutBlurryNewWallpapers(brandNewCandidates);
+    const sharpnessResult = await filterOutBlurryNewWallpapers(brandNewCandidates, {
+      level: options?.sharpnessLevel,
+    });
     keptNew = sharpnessResult.kept;
     skippedBlurryCount = sharpnessResult.skippedBlurry.length;
     uncheckedCount = sharpnessResult.uncheckedCount;
@@ -840,6 +880,7 @@ export async function refreshOpenArchiveCatalogWithStats(
     items: loadMergedCuratedCatalog(),
     addedCount,
     skippedBlurryCount,
+    skippedDuplicateCount,
     uncheckedCount,
   };
 }

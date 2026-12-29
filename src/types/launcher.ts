@@ -23,6 +23,16 @@ export type CuratedCategory =
 export type WallpaperSourceMode = 'curated' | 'local-album' | 'custom-urls';
 export type SlideshowPoolKey = CuratedCategory | 'local-album' | 'custom-urls';
 export type AlbumBrowseFilter = 'all' | 'deleted' | SlideshowPoolKey | `album:${string}`;
+export type WallpaperSourceId =
+  | 'wikimedia'
+  | 'nasa'
+  | 'cleveland'
+  | 'artic'
+  | 'openverse'
+  | 'polyhaven'
+  | 'local'
+  | 'custom-url'
+  | 'other';
 export type WeatherTag =
   | 'none'
   | 'clear'
@@ -218,6 +228,7 @@ export interface LauncherSettings {
   ambientUiHideSec: number;
   slideshowPools: Record<SlideshowPoolKey, boolean>;
   customAlbumPools: Record<string, boolean>;
+  excludedSources?: WallpaperSourceId[];
   syncBackgroundToWeather: boolean;
   wallpaperWeatherTags: Record<string, WeatherTag[]>;
   hiddenWallpaperIds: string[];

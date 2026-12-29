@@ -8,12 +8,14 @@ import {
   LauncherSettings,
   SlideshowPoolKey,
   WallpaperItem,
+  WallpaperSourceId,
   WeatherTag,
 } from '../types/launcher';
 import {
   getAlbumPoolKey,
   normalizeAlbumName,
 } from '../utils/albumStorage';
+import { getWallpaperSourceId, WALLPAPER_SOURCES } from '../utils/wallpaperSource';
 import { armTextInputBorderOnly, isActivelyEditingTextElement } from '../utils/tvTextInput';
 
 export interface NamedAlbumPoolSummary {
@@ -25,6 +27,7 @@ export interface NamedAlbumPoolSummary {
 export interface SlideshowPoolSummary {
   namedAlbums: NamedAlbumPoolSummary[];
   poolCounts: Record<SlideshowPoolKey, number>;
+  sourceCounts: Record<WallpaperSourceId, number>;
 }
 
 export function computeSlideshowPoolSummary(
@@ -95,12 +98,35 @@ export function computeSlideshowPoolSummary(
     if (item.category) poolCounts[item.category] += 1;
   }
 
-  return { namedAlbums, poolCounts };
+  const sourceCounts: Record<WallpaperSourceId, number> = {
+    wikimedia: 0,
+    nasa: 0,
+    cleveland: 0,
+    artic: 0,
+    openverse: 0,
+    polyhaven: 0,
+    local: 0,
+    'custom-url': 0,
+    other: 0,
+  };
+  for (const item of curatedWallpapers) {
+    sourceCounts[getWallpaperSourceId(item)] += 1;
+  }
+  for (const item of localWallpapers) {
+    sourceCounts[getWallpaperSourceId(item)] += 1;
+  }
+  for (const item of customUrlWallpapers) {
+    sourceCounts[getWallpaperSourceId(item)] += 1;
+  }
+
+  return { namedAlbums, poolCounts, sourceCounts };
 }
 
 export function getSlideshowTabNavigationRows(
   namedAlbums: NamedAlbumPoolSummary[],
-  cols: number
+  cols: number,
+  visibleSourceIds: WallpaperSourceId[] = [],
+  hasExcludedSources = false
 ): string[][] {
   const safeCols = Math.max(1, cols);
   const rows: string[][] = [
@@ -162,6 +188,16 @@ export function getSlideshowTabNavigationRows(
   for (let i = 0; i < namedAlbums.length; i += safeCols) {
     rows.push(namedAlbums.slice(i, i + safeCols).map((a) => `fs-slide-custom-album-${a.key}`));
   }
+  if (visibleSourceIds.length > 0) {
+    if (hasExcludedSources) {
+      rows.push(['fs-slide-sources-include-all']);
+    }
+    for (let i = 0; i < visibleSourceIds.length; i += safeCols) {
+      rows.push(
+        visibleSourceIds.slice(i, i + safeCols).map((id) => `fs-slide-source-${id}`)
+      );
+    }
+  }
 
   return rows;
 }
@@ -196,6 +232,8 @@ interface SlideshowSettingsTabProps {
   usedWeatherFallback: boolean;
   namedAlbums: NamedAlbumPoolSummary[];
   poolCounts: Record<SlideshowPoolKey, number>;
+  sourceCounts: Record<WallpaperSourceId, number>;
+  visibleSourceIds: WallpaperSourceId[];
   focusedId: string;
   setFocus: (id: string) => void;
   setControlRef: (id: string) => (el: HTMLElement | null) => void;
@@ -207,6 +245,8 @@ interface SlideshowSettingsTabProps {
   onToggleSlideshowPool: (poolKey: SlideshowPoolKey) => void;
   onToggleCustomAlbumPool: (albumKey: string) => void;
   onSetAllSlideshowPools: (enabled: boolean, albumKeys: string[]) => void;
+  onToggleExcludedSource: (sourceId: WallpaperSourceId) => void;
+  onClearExcludedSources: () => void;
 }
 
 export const SlideshowSettingsTab: React.FC<SlideshowSettingsTabProps> = ({
@@ -216,6 +256,8 @@ export const SlideshowSettingsTab: React.FC<SlideshowSettingsTabProps> = ({
   usedWeatherFallback,
   namedAlbums,
   poolCounts,
+  sourceCounts,
+  visibleSourceIds,
   focusedId,
   setFocus,
   setControlRef,
@@ -227,6 +269,8 @@ export const SlideshowSettingsTab: React.FC<SlideshowSettingsTabProps> = ({
   onToggleSlideshowPool,
   onToggleCustomAlbumPool,
   onSetAllSlideshowPools,
+  onToggleExcludedSource,
+  onClearExcludedSources,
 }) => {
   const {
     slideshowIntervalSec,
@@ -237,8 +281,16 @@ export const SlideshowSettingsTab: React.FC<SlideshowSettingsTabProps> = ({
     ambientUiHideSec,
     slideshowPools,
     customAlbumPools,
+    excludedSources = [],
     syncBackgroundToWeather,
   } = settings;
+  const excludedSourceSet = new Set<WallpaperSourceId>(excludedSources);
+  const visibleSources = visibleSourceIds
+    .map((id) => WALLPAPER_SOURCES.find((s) => s.id === id))
+    .filter((s): s is (typeof WALLPAPER_SOURCES)[number] => Boolean(s));
+  const activeSourcesCount = visibleSources.filter(
+    (s) => !excludedSourceSet.has(s.id)
+  ).length;
 
   const [inactivityDraftValue, setInactivityDraftValue] = useState<string>(
     () => splitDurationDraft(ambientInactivitySec, true).value
@@ -942,6 +994,88 @@ export const SlideshowSettingsTab: React.FC<SlideshowSettingsTabProps> = ({
           </div>
         )}
       </div>
+
+      {/* Include by Source */}
+      {visibleSources.length > 0 && (
+        <div className="rounded-xl border border-white/12 bg-white/[0.04] p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-white sm:text-sm">
+                Include by Source
+              </div>
+              <p className="mt-0.5 text-xs text-white/55">
+                Uncheck a source to keep all of its images out of the slideshow without deleting them
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="tabular-nums text-[11px] text-white/55">
+                {activeSourcesCount} of {visibleSources.length} active
+              </span>
+              {excludedSources.length > 0 && (
+                <button
+                  ref={setControlRef('fs-slide-sources-include-all')}
+                  type="button"
+                  data-tv-focus={
+                    focusedId === 'fs-slide-sources-include-all' ? 'true' : undefined
+                  }
+                  onFocus={() => setFocus('fs-slide-sources-include-all')}
+                  onClick={() => {
+                    setFocus('fs-slide-sources-include-all');
+                    onClearExcludedSources();
+                  }}
+                  className="inline-flex min-h-[34px] shrink-0 items-center justify-center whitespace-nowrap rounded-xl border border-white/20 bg-white/8 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/15"
+                >
+                  Include All
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+            {visibleSources.map((src) => {
+              const checked = !excludedSourceSet.has(src.id);
+              const controlId = `fs-slide-source-${src.id}`;
+              return (
+                <button
+                  ref={setControlRef(controlId)}
+                  key={src.id}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  data-tv-focus={focusedId === controlId ? 'true' : undefined}
+                  onFocus={() => setFocus(controlId)}
+                  onClick={() => {
+                    setFocus(controlId);
+                    onToggleExcludedSource(src.id);
+                  }}
+                  className={`flex min-h-[36px] items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                    checked
+                      ? 'border-white/35 bg-white/12 text-white'
+                      : 'border-white/10 bg-black/25 text-white/55 hover:bg-white/5'
+                  }`}
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        checked
+                          ? 'border-white bg-white text-[#07080A]'
+                          : 'border-white/35 bg-transparent'
+                      }`}
+                    >
+                      {checked && <Check size={12} strokeWidth={3} />}
+                    </span>
+                    <span className="truncate font-medium">{src.shortLabel}</span>
+                  </span>
+                  <span className="shrink-0 text-[11px] text-white/50 tabular-nums">
+                    {sourceCounts[src.id] ?? 0}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
