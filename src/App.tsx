@@ -3631,20 +3631,24 @@ export default function App() {
       dir: 'up' | 'down' | 'left' | 'right',
       options?: { isRepeat?: boolean }
     ) => {
+      const isRepeat = Boolean(options?.isRepeat);
+      const now = performance.now();
+      const elapsed = now - lastDpadDispatchRef.current;
+      const sameDir = dir === lastDpadDirRef.current;
       if (snakeArcadeOpenRef.current) {
-        lastDpadDispatchRef.current = performance.now();
+        if (sameDir && elapsed < (isRepeat ? 115 : 65)) {
+          return;
+        }
+        lastDpadDispatchRef.current = now;
         lastDpadDirRef.current = dir;
         handleDirectionRef.current(dir);
         return;
       }
-      const isRepeat = Boolean(options?.isRepeat);
-      const now = performance.now();
-      const elapsed = now - lastDpadDispatchRef.current;
       if (isRepeat) {
         if (elapsed < 130) {
           return;
         }
-      } else if (elapsed < 25 && dir === lastDpadDirRef.current) {
+      } else if (elapsed < 25 && sameDir) {
         return;
       }
       lastDpadDispatchRef.current = now;

@@ -22,7 +22,7 @@ export type CuratedCategory =
   | 'geometric';
 export type WallpaperSourceMode = 'curated' | 'local-album' | 'custom-urls';
 export type SlideshowPoolKey = CuratedCategory | 'local-album' | 'custom-urls';
-export type AlbumBrowseFilter = 'all' | SlideshowPoolKey | `album:${string}`;
+export type AlbumBrowseFilter = 'all' | 'deleted' | SlideshowPoolKey | `album:${string}`;
 export type WeatherTag =
   | 'none'
   | 'clear'

@@ -178,6 +178,8 @@ interface AlbumPickerModalProps {
 
 type AlbumSectionTab = 'images' | 'sources' | 'search';
 
+type AlbumCardActionKey = 'select' | 'lock' | 'edit' | 'delete' | 'restore' | 'purge';
+
 interface AlbumGridCardProps {
   item: WallpaperItem;
   isFocused: boolean;
@@ -186,19 +188,22 @@ interface AlbumGridCardProps {
   isActionOpen: boolean;
   isLocked: boolean;
   isBroken: boolean;
-  actionFocusKey: 'select' | 'lock' | 'edit' | 'delete';
+  isDeletedView?: boolean;
+  actionFocusKey: AlbumCardActionKey;
   resolvedCardUrl: string;
   tagsText: string;
   setCardRef: (el: HTMLElement | null) => void;
-  setActionRef: (key: 'select' | 'lock' | 'edit' | 'delete', el: HTMLButtonElement | null) => void;
+  setActionRef: (key: AlbumCardActionKey, el: HTMLButtonElement | null) => void;
   onFocusCard: (itemId: string) => void;
   onOpenActions: (itemId: string) => void;
-  onSetActionFocus: (key: 'select' | 'lock' | 'edit' | 'delete') => void;
+  onSetActionFocus: (key: AlbumCardActionKey) => void;
   onSelectWallpaper: (itemId: string) => void;
   onCloseActionsAndFocusCard: (itemId: string) => void;
   onToggleLockWallpaper: (itemId: string) => void;
   onOpenTagEditor: (item: WallpaperItem) => void;
   onDeleteCard: (item: WallpaperItem) => void;
+  onRestoreCard?: (item: WallpaperItem) => void;
+  onPurgeCard?: (item: WallpaperItem) => void;
   onBrokenCard: (itemId: string) => void;
 }
 
@@ -211,6 +216,7 @@ const AlbumGridCard = React.memo<AlbumGridCardProps>(
     isActionOpen,
     isLocked,
     isBroken,
+    isDeletedView = false,
     actionFocusKey,
     resolvedCardUrl,
     tagsText,
@@ -224,6 +230,8 @@ const AlbumGridCard = React.memo<AlbumGridCardProps>(
     onToggleLockWallpaper,
     onOpenTagEditor,
     onDeleteCard,
+    onRestoreCard,
+    onPurgeCard,
     onBrokenCard,
   }) => {
     const categoryText =
@@ -315,76 +323,106 @@ const AlbumGridCard = React.memo<AlbumGridCardProps>(
             data-react-focus-managed="true"
             className="absolute inset-0 z-10 flex flex-col justify-center gap-1 overflow-hidden rounded-2xl bg-[#090C13]/94 p-2"
           >
-            <button
-              ref={(el) => setActionRef('select', el)}
-              type="button"
-              data-autofocus="true"
-              data-tv-focus={actionFocusKey === 'select' ? 'true' : undefined}
-              onFocus={() => onSetActionFocus('select')}
-              onClick={() => {
-                onSelectWallpaper(item.id);
-                onCloseActionsAndFocusCard(item.id);
-              }}
-              className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${
-                isSelected
-                  ? 'bg-white text-[#07080A]'
-                  : 'border border-white/20 bg-white/12 text-white hover:bg-white/20'
-              }`}
-            >
-              <Check size={13} />
-              <span>{isSelected ? 'Active' : 'Set Background'}</span>
-            </button>
+            {isDeletedView ? (
+              <>
+                <button
+                  ref={(el) => setActionRef('restore', el)}
+                  type="button"
+                  data-autofocus="true"
+                  data-tv-focus={actionFocusKey === 'restore' ? 'true' : undefined}
+                  onFocus={() => onSetActionFocus('restore')}
+                  onClick={() => onRestoreCard?.(item)}
+                  className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/20 px-2.5 text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/30"
+                >
+                  <RotateCcw size={13} />
+                  <span>Restore</span>
+                </button>
+                <button
+                  ref={(el) => setActionRef('purge', el)}
+                  type="button"
+                  data-tv-focus={actionFocusKey === 'purge' ? 'true' : undefined}
+                  onFocus={() => onSetActionFocus('purge')}
+                  onClick={() => onPurgeCard?.(item)}
+                  className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/35 bg-red-500/20 px-2.5 text-xs font-semibold text-red-100 transition-colors hover:bg-red-500/35"
+                >
+                  <Trash2 size={13} />
+                  <span>Purge</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  ref={(el) => setActionRef('select', el)}
+                  type="button"
+                  data-autofocus="true"
+                  data-tv-focus={actionFocusKey === 'select' ? 'true' : undefined}
+                  onFocus={() => onSetActionFocus('select')}
+                  onClick={() => {
+                    onSelectWallpaper(item.id);
+                    onCloseActionsAndFocusCard(item.id);
+                  }}
+                  className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${
+                    isSelected
+                      ? 'bg-white text-[#07080A]'
+                      : 'border border-white/20 bg-white/12 text-white hover:bg-white/20'
+                  }`}
+                >
+                  <Check size={13} />
+                  <span>{isSelected ? 'Active' : 'Set Background'}</span>
+                </button>
 
-            {item.sourceType === 'curated' && (
-              <button
-                ref={(el) => setActionRef('lock', el)}
-                type="button"
-                data-tv-focus={actionFocusKey === 'lock' ? 'true' : undefined}
-                onFocus={() => onSetActionFocus('lock')}
-                onClick={() => onToggleLockWallpaper(item.id)}
-                className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
-                  isLocked
-                    ? 'border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                    : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
-                }`}
-              >
-                {isLocked ? (
-                  <>
-                    <Lock size={13} className="text-amber-300" />
-                    <span>Locked / Kept</span>
-                  </>
-                ) : (
-                  <>
-                    <Unlock size={13} />
-                    <span>Lock / Keep</span>
-                  </>
+                {item.sourceType === 'curated' && (
+                  <button
+                    ref={(el) => setActionRef('lock', el)}
+                    type="button"
+                    data-tv-focus={actionFocusKey === 'lock' ? 'true' : undefined}
+                    onFocus={() => onSetActionFocus('lock')}
+                    onClick={() => onToggleLockWallpaper(item.id)}
+                    className={`flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors ${
+                      isLocked
+                        ? 'border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                        : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                    }`}
+                  >
+                    {isLocked ? (
+                      <>
+                        <Lock size={13} className="text-amber-300" />
+                        <span>Locked / Kept</span>
+                      </>
+                    ) : (
+                      <>
+                        <Unlock size={13} />
+                        <span>Lock / Keep</span>
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
+
+                <button
+                  ref={(el) => setActionRef('edit', el)}
+                  type="button"
+                  data-tv-focus={actionFocusKey === 'edit' ? 'true' : undefined}
+                  onFocus={() => onSetActionFocus('edit')}
+                  onClick={() => onOpenTagEditor(item)}
+                  className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
+                >
+                  <Tag size={13} />
+                  <span>Edit Tags</span>
+                </button>
+
+                <button
+                  ref={(el) => setActionRef('delete', el)}
+                  type="button"
+                  data-tv-focus={actionFocusKey === 'delete' ? 'true' : undefined}
+                  onFocus={() => onSetActionFocus('delete')}
+                  onClick={() => onDeleteCard(item)}
+                  className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/20 px-2.5 text-xs font-medium text-red-100 hover:bg-red-500/35"
+                >
+                  <Trash2 size={13} />
+                  <span>Delete</span>
+                </button>
+              </>
             )}
-
-            <button
-              ref={(el) => setActionRef('edit', el)}
-              type="button"
-              data-tv-focus={actionFocusKey === 'edit' ? 'true' : undefined}
-              onFocus={() => onSetActionFocus('edit')}
-              onClick={() => onOpenTagEditor(item)}
-              className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20"
-            >
-              <Tag size={13} />
-              <span>Edit Tags</span>
-            </button>
-
-            <button
-              ref={(el) => setActionRef('delete', el)}
-              type="button"
-              data-tv-focus={actionFocusKey === 'delete' ? 'true' : undefined}
-              onFocus={() => onSetActionFocus('delete')}
-              onClick={() => onDeleteCard(item)}
-              className="flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/30 bg-red-500/20 px-2.5 text-xs font-medium text-red-100 hover:bg-red-500/35"
-            >
-              <Trash2 size={13} />
-              <span>Delete</span>
-            </button>
           </div>
         )}
       </div>
@@ -490,7 +528,6 @@ export const AlbumPickerModal = forwardRef<
       weatherTagsMap,
       activePoolCount,
       refreshingCatalog,
-      removedCuratedCount,
       restorableWallpapers,
       lockedWallpaperIds,
       isNativeAndroid = false,
@@ -582,9 +619,9 @@ export const AlbumPickerModal = forwardRef<
       []
     );
     const [actionCardId, setActionCardId] = useState<string | null>(null);
-    const [actionFocusKey, setActionFocusKey] = useState<'select' | 'lock' | 'edit' | 'delete'>('select');
-    const actionFocusKeyRef = useRef<'select' | 'lock' | 'edit' | 'delete'>('select');
-    const setActionFocus = useCallback((next: 'select' | 'lock' | 'edit' | 'delete') => {
+    const [actionFocusKey, setActionFocusKey] = useState<AlbumCardActionKey>('select');
+    const actionFocusKeyRef = useRef<AlbumCardActionKey>('select');
+    const setActionFocus = useCallback((next: AlbumCardActionKey) => {
       actionFocusKeyRef.current = next;
       setActionFocusKey(next);
     }, []);
@@ -645,25 +682,8 @@ export const AlbumPickerModal = forwardRef<
     const [showPhotoQrModal, setShowPhotoQrModal] = useState(false);
     const [showSearchQrModal, setShowSearchQrModal] = useState(false);
     const [showManageQrModal, setShowManageQrModal] = useState(false);
-    const [showRestoreModal, setShowRestoreModal] = useState(false);
-    const [selectedRestoreIds, setSelectedRestoreIds] = useState<Record<string, boolean>>({});
-    const [brokenRestoreIds, setBrokenRestoreIds] = useState<Record<string, boolean>>({});
-    const [restoreFocusedId, setRestoreFocusedId] = useState<string>('restore-select-all');
-    const restoreFocusedIdRef = useRef<string>('restore-select-all');
-    restoreFocusedIdRef.current = restoreFocusedId;
-    const setRestoreFocus = useCallback((nextId: string) => {
-      restoreFocusedIdRef.current = nextId;
-      setRestoreFocusedId(nextId);
-    }, []);
-    const restoreControlRefs = useRef<Record<string, HTMLElement | null>>({});
-    const setRestoreControlRef = useCallback(
-      (id: string) => (el: HTMLElement | null) => {
-        restoreControlRefs.current[id] = el;
-      },
-      []
-    );
-    const restoreBodyRef = useRef<HTMLDivElement | null>(null);
-    const restorePreserveScrollRef = useRef<number | null>(null);
+    const [confirmingPurgeAll, setConfirmingPurgeAll] = useState(false);
+    const purgeAllCancelRef = useRef<HTMLButtonElement | null>(null);
     const [photoQrNotice, setPhotoQrNotice] = useState<string | null>(null);
     const [uploading, setUploading] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -1470,35 +1490,11 @@ export const AlbumPickerModal = forwardRef<
   );
   selectedSearchCountRef.current = selectedSearchItems.length;
 
-  const tickedRestoreIds = useMemo(
-    () =>
-      restorableWallpapers
-        .filter((item) => Boolean(selectedRestoreIds[item.id]))
-        .map((item) => item.id),
-    [restorableWallpapers, selectedRestoreIds]
-  );
-
-  const untickedRestoreIds = useMemo(
-    () =>
-      restorableWallpapers
-        .filter((item) => !selectedRestoreIds[item.id])
-        .map((item) => item.id),
-    [restorableWallpapers, selectedRestoreIds]
-  );
-
-  const openRestoreDeletedDialog = useCallback(() => {
-    setSelectedRestoreIds({});
-    setBrokenRestoreIds({});
-    setRestoreFocus('restore-select-all');
-    setShowRestoreModal(true);
-  }, [setRestoreFocus]);
-
   useEffect(() => {
-    if (showRestoreModal && restorableWallpapers.length === 0) {
-      setShowRestoreModal(false);
-      setFocus('ap-purge-oldest');
+    if (confirmingPurgeAll && (browseFilter !== 'deleted' || restorableWallpapers.length === 0)) {
+      setConfirmingPurgeAll(false);
     }
-  }, [showRestoreModal, restorableWallpapers.length, setFocus]);
+  }, [confirmingPurgeAll, browseFilter, restorableWallpapers.length]);
 
   useEffect(() => {
     const onSubBack = (e: Event) => {
@@ -1510,11 +1506,11 @@ export const AlbumPickerModal = forwardRef<
         confirmQueue.length > 0
       )
         return;
-      if (showRestoreModal) {
+      if (confirmingPurgeAll) {
         e.preventDefault();
-        setShowRestoreModal(false);
+        setConfirmingPurgeAll(false);
         setFocus(
-          restorableWallpapers.length > 0 ? 'ap-restore-deleted' : 'ap-purge-oldest'
+          restorableWallpapers.length > 0 ? 'ap-purge-all-deleted' : 'ap-filter-category'
         );
         return;
       }
@@ -1562,7 +1558,7 @@ export const AlbumPickerModal = forwardRef<
     showSearchQrModal,
     showManageQrModal,
     confirmQueue.length,
-    showRestoreModal,
+    confirmingPurgeAll,
     restorableWallpapers.length,
     editingTagsId,
     openFilterMenu,
@@ -1625,19 +1621,24 @@ export const AlbumPickerModal = forwardRef<
     ? browseFilter.slice('album:'.length)
     : null;
 
+  const isDeletedFilter = browseFilter === 'deleted';
+
   const visibleWallpapers = useMemo(() => {
-    return allCombined.filter((item) => {
-      if (activeAlbumFilterKey !== null) {
-        if (getAlbumPoolKey(item.album) !== activeAlbumFilterKey) return false;
-      } else if (browseFilter === 'local-album') {
-        if (item.sourceType !== 'local-album') return false;
-      } else if (browseFilter === 'custom-urls') {
-        if (item.sourceType !== 'custom-urls') return false;
-      } else if (
-        browseFilter !== 'all' &&
-        !(item.sourceType === 'curated' && item.category === browseFilter)
-      ) {
-        return false;
+    const source = isDeletedFilter ? restorableWallpapers : allCombined;
+    return source.filter((item) => {
+      if (!isDeletedFilter) {
+        if (activeAlbumFilterKey !== null) {
+          if (getAlbumPoolKey(item.album) !== activeAlbumFilterKey) return false;
+        } else if (browseFilter === 'local-album') {
+          if (item.sourceType !== 'local-album') return false;
+        } else if (browseFilter === 'custom-urls') {
+          if (item.sourceType !== 'custom-urls') return false;
+        } else if (
+          browseFilter !== 'all' &&
+          !(item.sourceType === 'curated' && item.category === browseFilter)
+        ) {
+          return false;
+        }
       }
 
       if (weatherFilter === 'all') return true;
@@ -1649,6 +1650,8 @@ export const AlbumPickerModal = forwardRef<
       return tags.includes(weatherFilter);
     });
   }, [
+    isDeletedFilter,
+    restorableWallpapers,
     allCombined,
     browseFilter,
     activeAlbumFilterKey,
@@ -1789,7 +1792,8 @@ export const AlbumPickerModal = forwardRef<
   const isPersonalAlbumOrCustomFilter =
     activeAlbumFilterKey !== null ||
     browseFilter === 'local-album' ||
-    browseFilter === 'custom-urls';
+    browseFilter === 'custom-urls' ||
+    isDeletedFilter;
 
   const refreshCategory: CuratedCategory | undefined =
     !isPersonalAlbumOrCustomFilter && browseFilter !== 'all'
@@ -1804,12 +1808,13 @@ export const AlbumPickerModal = forwardRef<
     [actionCardId, visibleWallpapers]
   );
 
-  const actionOptionKeys = useMemo<Array<'select' | 'lock' | 'edit' | 'delete'>>(() => {
+  const actionOptionKeys = useMemo<AlbumCardActionKey[]>(() => {
     if (!openActionItem) return [];
+    if (isDeletedFilter) return ['restore', 'purge'];
     return openActionItem.sourceType === 'curated'
       ? ['select', 'lock', 'edit', 'delete']
       : ['select', 'edit', 'delete'];
-  }, [openActionItem]);
+  }, [openActionItem, isDeletedFilter]);
 
   const selectedAlbumMeta =
     activeAlbumFilterKey !== null
@@ -1823,6 +1828,8 @@ export const AlbumPickerModal = forwardRef<
         : 'Album (0)'
       : browseFilter === 'all'
       ? `All Categories (${allCombined.length})`
+      : browseFilter === 'deleted'
+      ? `Deleted (${restorableWallpapers.length})`
       : browseFilter === 'local-album'
       ? `Local Photos (${localWallpapers.length})`
       : browseFilter === 'custom-urls'
@@ -1854,6 +1861,7 @@ export const AlbumPickerModal = forwardRef<
       label: `Album: ${album.label}`,
       count: album.count,
     })),
+    { value: 'deleted', label: 'Deleted', count: restorableWallpapers.length },
   ];
 
   const weatherOptions: Array<{
@@ -1895,30 +1903,6 @@ export const AlbumPickerModal = forwardRef<
     return [['fm-close'], ...opts.map((_, idx) => [`fm-opt-${idx}`])];
   }, [openFilterMenu, categoryOptions, weatherOptions]);
 
-  const restoreModalRows = useMemo<string[][]>(() => {
-    if (!showRestoreModal) return [];
-    const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2;
-    const actionRow = ['restore-select-all'];
-    if (untickedRestoreIds.length > 0) {
-      actionRow.push('restore-clear-unticked');
-    }
-    if (tickedRestoreIds.length > 0) {
-      actionRow.push('restore-confirm');
-    }
-    const rows: string[][] = [['restore-close'], actionRow];
-    for (let i = 0; i < restorableWallpapers.length; i += cols) {
-      rows.push(
-        restorableWallpapers.slice(i, i + cols).map((w) => `restore-card-${w.id}`)
-      );
-    }
-    return rows.filter((r) => r.length > 0);
-  }, [
-    showRestoreModal,
-    restorableWallpapers,
-    tickedRestoreIds.length,
-    untickedRestoreIds.length,
-  ]);
-
   const hasOtherSubDialog = Boolean(
     confirmQueue.length > 0 ||
       editingTagsId ||
@@ -1928,7 +1912,7 @@ export const AlbumPickerModal = forwardRef<
       showManageQrModal
   );
   const hasSubDialog = Boolean(
-    openFilterMenu || showRestoreModal || actionCardId || hasOtherSubDialog
+    openFilterMenu || actionCardId || hasOtherSubDialog
   );
 
   const navigationRows = useMemo<string[][]>(() => {
@@ -1940,13 +1924,17 @@ export const AlbumPickerModal = forwardRef<
 
     if (sectionTab === 'images') {
       const filterRow = ['ap-filter-category', 'ap-filter-weather', 'ap-manage-phone-qr'];
-      if (!isPersonalAlbumOrCustomFilter) {
+      if (isDeletedFilter) {
+        if (restorableWallpapers.length > 0) {
+          filterRow.push('ap-purge-all-deleted');
+        }
+      } else if (!isPersonalAlbumOrCustomFilter) {
         filterRow.push('ap-pull-more', 'ap-purge-oldest');
       }
-      if (removedCuratedCount > 0) {
-        filterRow.push('ap-restore-deleted');
-      }
       rows.push(filterRow);
+      if (isDeletedFilter && confirmingPurgeAll && restorableWallpapers.length > 0) {
+        rows.push(['ap-purge-all-cancel', 'ap-purge-all-confirm']);
+      }
       for (let i = 0; i < visibleWallpapers.length; i += cols) {
         rows.push(
           visibleWallpapers.slice(i, i + cols).map((w) => `ap-card-${w.id}`)
@@ -2030,9 +2018,11 @@ export const AlbumPickerModal = forwardRef<
   }, [
     gridCols,
     sectionTab,
+    isDeletedFilter,
+    confirmingPurgeAll,
     isPersonalAlbumOrCustomFilter,
     visibleWallpapers,
-    removedCuratedCount,
+    restorableWallpapers.length,
     namedAlbums,
     localWallpapers.length,
     searchingMore,
@@ -2159,51 +2149,7 @@ export const AlbumPickerModal = forwardRef<
   ]);
 
   useEffect(() => {
-    if (!showRestoreModal || hasOtherSubDialog) return;
-    const allIds = restoreModalRows.flat();
-    if (allIds.length === 0) return;
-
-    const targetId = allIds.includes(restoreFocusedId)
-      ? restoreFocusedId
-      : restoreModalRows[1]?.[0] ?? allIds[0];
-
-    if (targetId !== restoreFocusedId) {
-      restoreFocusedIdRef.current = targetId;
-      setRestoreFocusedId(targetId);
-      return;
-    }
-
-    const raf = window.requestAnimationFrame(() => {
-      const el = restoreControlRefs.current[targetId];
-      if (!el) return;
-      if (document.activeElement !== el) {
-        el.focus({ preventScroll: true });
-      }
-      if (restorePreserveScrollRef.current !== null) {
-        const savedTop = restorePreserveScrollRef.current;
-        restorePreserveScrollRef.current = null;
-        if (restoreBodyRef.current) {
-          restoreBodyRef.current.scrollTop = savedTop;
-        }
-        return;
-      }
-      el.scrollIntoView({
-        block: 'nearest',
-        inline: 'nearest',
-        behavior: isNativeAndroid ? 'auto' : 'smooth',
-      });
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [
-    showRestoreModal,
-    hasOtherSubDialog,
-    restoreModalRows,
-    restoreFocusedId,
-    isNativeAndroid,
-  ]);
-
-  useEffect(() => {
-    if (!actionCardId || hasOtherSubDialog || openFilterMenu || showRestoreModal) return;
+    if (!actionCardId || hasOtherSubDialog || openFilterMenu) return;
     if (actionOptionKeys.length === 0) return;
 
     const targetKey = actionOptionKeys.includes(actionFocusKey)
@@ -2229,7 +2175,6 @@ export const AlbumPickerModal = forwardRef<
     actionOptionKeys,
     hasOtherSubDialog,
     openFilterMenu,
-    showRestoreModal,
   ]);
 
   useImperativeHandle(
@@ -2240,45 +2185,6 @@ export const AlbumPickerModal = forwardRef<
           return confirmPhotoModalRef.current?.moveFocus(dir) ?? true;
         }
         if (hasOtherSubDialog) return false;
-        if (showRestoreModal) {
-          const rows = restoreModalRows;
-          if (rows.length === 0) return true;
-          const curId = restoreFocusedIdRef.current;
-          let r = -1;
-          let c = -1;
-          for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
-            const colIdx = rows[rowIdx].indexOf(curId);
-            if (colIdx !== -1) {
-              r = rowIdx;
-              c = colIdx;
-              break;
-            }
-          }
-          if (r === -1) {
-            setRestoreFocus(rows[1]?.[0] ?? rows[0][0]);
-            return true;
-          }
-          let nextId: string | null = null;
-          if (dir === 'left') {
-            if (c > 0) nextId = rows[r][c - 1];
-          } else if (dir === 'right') {
-            if (c < rows[r].length - 1) nextId = rows[r][c + 1];
-          } else if (dir === 'down') {
-            if (r < rows.length - 1) {
-              const nextRow = rows[r + 1];
-              nextId = nextRow[Math.min(c, nextRow.length - 1)] ?? null;
-            }
-          } else if (dir === 'up') {
-            if (r > 0) {
-              const prevRow = rows[r - 1];
-              nextId = prevRow[Math.min(c, prevRow.length - 1)] ?? null;
-            }
-          }
-          if (nextId && nextId !== curId) {
-            setRestoreFocus(nextId);
-          }
-          return true;
-        }
         if (openFilterMenu) {
           const rows = filterMenuRows;
           if (rows.length === 0) return true;
@@ -2397,13 +2303,6 @@ export const AlbumPickerModal = forwardRef<
           return confirmPhotoModalRef.current?.activateFocused() ?? true;
         }
         if (hasOtherSubDialog) return false;
-        if (showRestoreModal) {
-          const curId = restoreFocusedIdRef.current;
-          const el = curId ? restoreControlRefs.current[curId] : null;
-          if (!el) return false;
-          el.click();
-          return true;
-        }
         if (openFilterMenu) {
           const curId = filterMenuFocusedIdRef.current;
           const el = curId ? filterMenuControlRefs.current[curId] : null;
@@ -2430,9 +2329,6 @@ export const AlbumPickerModal = forwardRef<
     [
       confirmQueue.length,
       hasOtherSubDialog,
-      showRestoreModal,
-      restoreModalRows,
-      setRestoreFocus,
       openFilterMenu,
       filterMenuRows,
       setFilterMenuFocus,
@@ -2513,12 +2409,66 @@ export const AlbumPickerModal = forwardRef<
     ]
   );
 
+  const handleRestoreDeletedCard = useCallback(
+    (item: WallpaperItem) => {
+      const curIdx = visibleIndexMap.get(item.id) ?? -1;
+      const nextNeighbor =
+        curIdx >= 0
+          ? visibleWallpapers[curIdx + 1]?.id ?? visibleWallpapers[curIdx - 1]?.id ?? null
+          : null;
+      setActionCardId(null);
+      onRestoreSelectedWallpapers([item.id]);
+      if (nextNeighbor) {
+        focusCardById(nextNeighbor);
+      } else {
+        setFocus('ap-filter-category');
+        requestAnimationFrame(() =>
+          categoryBtnRef.current?.focus({ preventScroll: true })
+        );
+      }
+    },
+    [
+      visibleIndexMap,
+      visibleWallpapers,
+      onRestoreSelectedWallpapers,
+      focusCardById,
+      setFocus,
+    ]
+  );
+
+  const handlePurgeDeletedCard = useCallback(
+    (item: WallpaperItem) => {
+      const curIdx = visibleIndexMap.get(item.id) ?? -1;
+      const nextNeighbor =
+        curIdx >= 0
+          ? visibleWallpapers[curIdx + 1]?.id ?? visibleWallpapers[curIdx - 1]?.id ?? null
+          : null;
+      setActionCardId(null);
+      onClearUntickedRestorable([item.id]);
+      if (nextNeighbor) {
+        focusCardById(nextNeighbor);
+      } else {
+        setFocus('ap-filter-category');
+        requestAnimationFrame(() =>
+          categoryBtnRef.current?.focus({ preventScroll: true })
+        );
+      }
+    },
+    [
+      visibleIndexMap,
+      visibleWallpapers,
+      onClearUntickedRestorable,
+      focusCardById,
+      setFocus,
+    ]
+  );
+
   const handleBrokenAlbumCard = useCallback((itemId: string) => {
     setBrokenIds((prev) => (prev[itemId] ? prev : { ...prev, [itemId]: true }));
   }, []);
 
   const setActionControlRef = useCallback(
-    (key: 'select' | 'lock' | 'edit' | 'delete', el: HTMLButtonElement | null) => {
+    (key: AlbumCardActionKey, el: HTMLButtonElement | null) => {
       actionControlRefs.current[key] = el;
     },
     []
@@ -2731,93 +2681,151 @@ export const AlbumPickerModal = forwardRef<
                   )}
                 </button>
 
-                <button
-                  ref={setControlRef('ap-pull-more')}
-                  type="button"
-                  disabled={refreshingCatalog || isPersonalAlbumOrCustomFilter}
-                  aria-disabled={refreshingCatalog || isPersonalAlbumOrCustomFilter}
-                  data-tv-focus={focusedId === 'ap-pull-more' ? 'true' : undefined}
-                  onFocus={() => setFocus('ap-pull-more')}
-                  onClick={() => {
-                    if (refreshingCatalog || isPersonalAlbumOrCustomFilter) return;
-                    setFocus('ap-pull-more');
-                    setActionCardId(null);
-                    void onRefreshCatalog(refreshCategory);
-                  }}
-                  className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-                    isPersonalAlbumOrCustomFilter
-                      ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
-                      : 'border-white/15 bg-white/8 text-white/90 hover:bg-white/15 disabled:opacity-50'
-                  }`}
-                >
-                  <RefreshCw
-                    size={14}
-                    className={refreshingCatalog ? 'animate-spin' : ''}
-                  />
-                  <span>
-                    {refreshingCatalog
-                      ? 'Pulling…'
-                      : refreshCategory
-                      ? `Pull More ${CURATED_CATEGORY_LABELS[refreshCategory]} Images`
-                      : 'Pull More Images'}
-                  </span>
-                </button>
+                {isDeletedFilter ? (
+                  restorableWallpapers.length > 0 && (
+                    <button
+                      ref={setControlRef('ap-purge-all-deleted')}
+                      type="button"
+                      data-tv-focus={focusedId === 'ap-purge-all-deleted' ? 'true' : undefined}
+                      onFocus={() => setFocus('ap-purge-all-deleted')}
+                      onClick={() => {
+                        setActionCardId(null);
+                        setConfirmingPurgeAll(true);
+                        setFocus('ap-purge-all-cancel');
+                        requestAnimationFrame(() =>
+                          purgeAllCancelRef.current?.focus({ preventScroll: true })
+                        );
+                      }}
+                      className="inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border border-red-400/35 bg-red-500/12 px-3 text-xs font-semibold whitespace-nowrap text-red-100 transition-colors hover:bg-red-500/22 sm:text-sm"
+                    >
+                      <Trash2 size={14} className="text-red-300" />
+                      <span className="tabular-nums">
+                        Purge All ({restorableWallpapers.length})
+                      </span>
+                    </button>
+                  )
+                ) : (
+                  <>
+                    <button
+                      ref={setControlRef('ap-pull-more')}
+                      type="button"
+                      disabled={refreshingCatalog || isPersonalAlbumOrCustomFilter}
+                      aria-disabled={refreshingCatalog || isPersonalAlbumOrCustomFilter}
+                      data-tv-focus={focusedId === 'ap-pull-more' ? 'true' : undefined}
+                      onFocus={() => setFocus('ap-pull-more')}
+                      onClick={() => {
+                        if (refreshingCatalog || isPersonalAlbumOrCustomFilter) return;
+                        setFocus('ap-pull-more');
+                        setActionCardId(null);
+                        void onRefreshCatalog(refreshCategory);
+                      }}
+                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                        isPersonalAlbumOrCustomFilter
+                          ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
+                          : 'border-white/15 bg-white/8 text-white/90 hover:bg-white/15 disabled:opacity-50'
+                      }`}
+                    >
+                      <RefreshCw
+                        size={14}
+                        className={refreshingCatalog ? 'animate-spin' : ''}
+                      />
+                      <span>
+                        {refreshingCatalog
+                          ? 'Pulling…'
+                          : refreshCategory
+                          ? `Pull More ${CURATED_CATEGORY_LABELS[refreshCategory]} Images`
+                          : 'Pull More Images'}
+                      </span>
+                    </button>
 
-                <button
-                  ref={setControlRef('ap-purge-oldest')}
-                  type="button"
-                  disabled={isPersonalAlbumOrCustomFilter}
-                  aria-disabled={isPersonalAlbumOrCustomFilter}
-                  data-tv-focus={focusedId === 'ap-purge-oldest' ? 'true' : undefined}
-                  onFocus={() => setFocus('ap-purge-oldest')}
-                  onClick={() => {
-                    if (isPersonalAlbumOrCustomFilter) return;
-                    setFocus('ap-purge-oldest');
-                    setActionCardId(null);
-                    onPurgeOldestWallpapers(refreshCategory);
-                  }}
-                  className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
-                    isPersonalAlbumOrCustomFilter
-                      ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
-                      : 'border-red-400/30 bg-red-500/10 text-red-100 hover:bg-red-500/20'
-                  }`}
-                >
-                  <Trash2
-                    size={14}
-                    className={isPersonalAlbumOrCustomFilter ? 'text-white/30' : 'text-red-400'}
-                  />
-                  <span>
-                    {refreshCategory
-                      ? `Purge Oldest (${CURATED_CATEGORY_LABELS[refreshCategory]})`
-                      : 'Purge Oldest (All)'}
-                  </span>
-                </button>
-
-                {removedCuratedCount > 0 && (
-                  <button
-                    ref={setControlRef('ap-restore-deleted')}
-                    type="button"
-                    data-tv-focus={focusedId === 'ap-restore-deleted' ? 'true' : undefined}
-                    onFocus={() => setFocus('ap-restore-deleted')}
-                    onClick={() => {
-                      setFocus('ap-restore-deleted');
-                      setActionCardId(null);
-                      openRestoreDeletedDialog();
-                    }}
-                    className="inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border border-white/15 bg-white/8 px-3 text-xs font-medium whitespace-nowrap text-white/90 hover:bg-white/15 sm:text-sm"
-                  >
-                    <RotateCcw size={14} />
-                    <span className="tabular-nums">
-                      Restore Deleted ({removedCuratedCount})
-                    </span>
-                  </button>
+                    <button
+                      ref={setControlRef('ap-purge-oldest')}
+                      type="button"
+                      disabled={isPersonalAlbumOrCustomFilter}
+                      aria-disabled={isPersonalAlbumOrCustomFilter}
+                      data-tv-focus={focusedId === 'ap-purge-oldest' ? 'true' : undefined}
+                      onFocus={() => setFocus('ap-purge-oldest')}
+                      onClick={() => {
+                        if (isPersonalAlbumOrCustomFilter) return;
+                        setFocus('ap-purge-oldest');
+                        setActionCardId(null);
+                        onPurgeOldestWallpapers(refreshCategory);
+                      }}
+                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-2 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition-colors sm:text-sm ${
+                        isPersonalAlbumOrCustomFilter
+                          ? 'cursor-not-allowed border-white/10 bg-white/[0.03] text-white/35'
+                          : 'border-red-400/30 bg-red-500/10 text-red-100 hover:bg-red-500/20'
+                      }`}
+                    >
+                      <Trash2
+                        size={14}
+                        className={isPersonalAlbumOrCustomFilter ? 'text-white/30' : 'text-red-400'}
+                      />
+                      <span>
+                        {refreshCategory
+                          ? `Purge Oldest (${CURATED_CATEGORY_LABELS[refreshCategory]})`
+                          : 'Purge Oldest (All)'}
+                      </span>
+                    </button>
+                  </>
                 )}
               </div>
+
+              {isDeletedFilter && confirmingPurgeAll && restorableWallpapers.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-400/35 bg-red-950/30 px-3.5 py-2.5">
+                  <p className="text-xs font-medium text-red-100 sm:text-sm">
+                    Permanently purge all {restorableWallpapers.length} deleted{' '}
+                    {restorableWallpapers.length === 1 ? 'image' : 'images'}?
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      ref={(el) => {
+                        purgeAllCancelRef.current = el;
+                        controlRefs.current['ap-purge-all-cancel'] = el;
+                      }}
+                      type="button"
+                      data-tv-focus={focusedId === 'ap-purge-all-cancel' ? 'true' : undefined}
+                      onFocus={() => setFocus('ap-purge-all-cancel')}
+                      onClick={() => {
+                        setConfirmingPurgeAll(false);
+                        setFocus('ap-purge-all-deleted');
+                      }}
+                      className="min-h-[34px] rounded-xl border border-white/20 bg-white/10 px-3.5 text-xs font-semibold text-white hover:bg-white/15"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      ref={setControlRef('ap-purge-all-confirm')}
+                      type="button"
+                      data-tv-focus={focusedId === 'ap-purge-all-confirm' ? 'true' : undefined}
+                      onFocus={() => setFocus('ap-purge-all-confirm')}
+                      onClick={() => {
+                        const allIds = restorableWallpapers.map((w) => w.id);
+                        setConfirmingPurgeAll(false);
+                        setActionCardId(null);
+                        onClearUntickedRestorable(allIds);
+                        setFocus('ap-filter-category');
+                        requestAnimationFrame(() =>
+                          categoryBtnRef.current?.focus({ preventScroll: true })
+                        );
+                      }}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 text-xs font-semibold text-white hover:bg-rose-400"
+                    >
+                      <Trash2 size={13} />
+                      <span>Purge All</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Wallpaper 16:9 Windowed Grid */}
               {visibleWallpapers.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-white/15 px-4 py-8 text-center text-xs text-white/60 sm:text-sm">
-                  No images match these filters. Try switching category or weather filter above.
+                  {isDeletedFilter
+                    ? restorableWallpapers.length === 0
+                      ? 'No deleted images to restore or purge.'
+                      : 'No deleted images match this weather filter.'
+                    : 'No images match these filters. Try switching category or weather filter above.'}
                 </div>
               ) : (
                 <div ref={imagesGridTopRef} className="space-y-2.5">
@@ -2845,13 +2853,18 @@ export const AlbumPickerModal = forwardRef<
                               key={item.id}
                               item={item}
                               isFocused={focusedId === `ap-card-${item.id}`}
-                              isSelected={item.id === activeWallpaperId}
-                              isEditing={item.id === editingTagsId}
+                              isSelected={!isDeletedFilter && item.id === activeWallpaperId}
+                              isEditing={!isDeletedFilter && item.id === editingTagsId}
                               isActionOpen={item.id === actionCardId}
-                              isLocked={lockedSet.has(item.id)}
+                              isLocked={!isDeletedFilter && lockedSet.has(item.id)}
                               isBroken={Boolean(brokenIds[item.id])}
+                              isDeletedView={isDeletedFilter}
                               actionFocusKey={
-                                item.id === actionCardId ? actionFocusKey : 'select'
+                                item.id === actionCardId
+                                  ? actionFocusKey
+                                  : isDeletedFilter
+                                  ? 'restore'
+                                  : 'select'
                               }
                               resolvedCardUrl={resolveWallpaperThumbnailUrl(item.imageUrl)}
                               tagsText={weatherTagsTextById.get(item.id) ?? 'None'}
@@ -2865,6 +2878,8 @@ export const AlbumPickerModal = forwardRef<
                               onToggleLockWallpaper={onToggleLockWallpaper}
                               onOpenTagEditor={openTagEditor}
                               onDeleteCard={handleDeleteAlbumCard}
+                              onRestoreCard={handleRestoreDeletedCard}
+                              onPurgeCard={handlePurgeDeletedCard}
                               onBrokenCard={handleBrokenAlbumCard}
                             />
                           ))}
@@ -4749,7 +4764,7 @@ export const AlbumPickerModal = forwardRef<
       {showManageQrModal && (
         <QrManageLibraryModal
           controller={qrManageSession}
-          initialCategoryFilter={browseFilter}
+          initialCategoryFilter={browseFilter === 'deleted' ? 'all' : browseFilter}
           initialWeatherFilter={weatherFilter}
           onClose={() => {
             setShowManageQrModal(false);
@@ -4764,239 +4779,6 @@ export const AlbumPickerModal = forwardRef<
             });
           }}
         />
-      )}
-
-      {showRestoreModal && (
-        <div
-          onClick={() => {
-            setShowRestoreModal(false);
-            setFocus(
-              restorableWallpapers.length > 0 ? 'ap-restore-deleted' : 'ap-purge-oldest'
-            );
-          }}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Restore Deleted Images"
-          data-react-focus-managed="true"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="tv-surface flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/20 bg-[#10141E]/96 shadow-2xl backdrop-blur-2xl sm:rounded-3xl"
-          >
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 sm:px-5">
-              <div className="min-w-0 flex-1">
-                <h3 className="font-display truncate text-base font-semibold text-white">
-                  Restore Deleted Images
-                </h3>
-                <p className="mt-0.5 truncate text-xs text-white/60 tabular-nums">
-                  {restorableWallpapers.length} deleted available · {tickedRestoreIds.length} ticked to restore
-                </p>
-              </div>
-              <button
-                ref={setRestoreControlRef('restore-close')}
-                type="button"
-                data-tv-focus={restoreFocusedId === 'restore-close' ? 'true' : undefined}
-                onFocus={() => setRestoreFocus('restore-close')}
-                onClick={() => {
-                  setShowRestoreModal(false);
-                  setFocus(
-                    restorableWallpapers.length > 0 ? 'ap-restore-deleted' : 'ap-purge-oldest'
-                  );
-                }}
-                aria-label="Close Restore Deleted"
-                className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl text-white/75 hover:bg-white/10 hover:text-white"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2 sm:px-5">
-              <div className="flex flex-wrap items-center gap-2">
-                {(() => {
-                  const allTicked =
-                    restorableWallpapers.length > 0 &&
-                    tickedRestoreIds.length === restorableWallpapers.length;
-                  return (
-                    <button
-                      ref={setRestoreControlRef('restore-select-all')}
-                      type="button"
-                      data-tv-focus={
-                        restoreFocusedId === 'restore-select-all' ? 'true' : undefined
-                      }
-                      onFocus={() => setRestoreFocus('restore-select-all')}
-                      onClick={() => {
-                        setRestoreFocus('restore-select-all');
-                        if (allTicked) {
-                          setSelectedRestoreIds({});
-                        } else {
-                          const next: Record<string, boolean> = {};
-                          for (const item of restorableWallpapers) {
-                            next[item.id] = true;
-                          }
-                          setSelectedRestoreIds(next);
-                        }
-                      }}
-                      className={`inline-flex min-h-[36px] shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-3 text-xs font-semibold transition-colors ${
-                        allTicked
-                          ? 'bg-white text-[#07080A] hover:bg-white/90'
-                          : 'border border-white/20 bg-white/8 text-white hover:bg-white/15'
-                      }`}
-                    >
-                      {allTicked ? 'Clear Ticks' : 'Select All'}
-                    </button>
-                  );
-                })()}
-
-                <button
-                  ref={setRestoreControlRef('restore-clear-unticked')}
-                  type="button"
-                  disabled={untickedRestoreIds.length === 0}
-                  data-tv-focus={
-                    restoreFocusedId === 'restore-clear-unticked' ? 'true' : undefined
-                  }
-                  onFocus={() => setRestoreFocus('restore-clear-unticked')}
-                  onClick={() => {
-                    if (untickedRestoreIds.length === 0) return;
-                    const clearCount = untickedRestoreIds.length;
-                    const remainingTickedCount = tickedRestoreIds.length;
-                    onClearUntickedRestorable(untickedRestoreIds);
-                    if (remainingTickedCount === 0 || clearCount >= restorableWallpapers.length) {
-                      setShowRestoreModal(false);
-                      setFocus('ap-purge-oldest');
-                    } else {
-                      setRestoreFocus('restore-confirm');
-                    }
-                  }}
-                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-red-400/30 bg-red-500/12 px-3 text-xs font-medium text-red-100 hover:bg-red-500/22 disabled:opacity-40"
-                >
-                  <Trash2 size={13} className="text-red-400" />
-                  <span className="tabular-nums">
-                    Clear Unticked ({untickedRestoreIds.length})
-                  </span>
-                </button>
-
-                <button
-                  ref={setRestoreControlRef('restore-confirm')}
-                  type="button"
-                  disabled={tickedRestoreIds.length === 0}
-                  data-tv-focus={
-                    restoreFocusedId === 'restore-confirm' ? 'true' : undefined
-                  }
-                  onFocus={() => setRestoreFocus('restore-confirm')}
-                  onClick={() => {
-                    if (tickedRestoreIds.length === 0) return;
-                    const remainingCount = restorableWallpapers.length - tickedRestoreIds.length;
-                    onRestoreSelectedWallpapers(tickedRestoreIds);
-                    setSelectedRestoreIds({});
-                    setShowRestoreModal(false);
-                    setFocus(remainingCount > 0 ? 'ap-restore-deleted' : 'ap-purge-oldest');
-                  }}
-                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-white px-3.5 text-xs font-semibold text-[#07080A] hover:bg-white/90 disabled:opacity-40"
-                >
-                  <RotateCcw size={13} />
-                  <span className="tabular-nums">
-                    Restore Selected ({tickedRestoreIds.length})
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            <div
-              ref={restoreBodyRef}
-              className="min-h-0 flex-1 overflow-y-auto p-3 pb-4 sm:p-3.5 sm:pb-4"
-            >
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                {restorableWallpapers.map((item) => {
-                  const checked = Boolean(selectedRestoreIds[item.id]);
-                  const isBroken = Boolean(brokenRestoreIds[item.id]);
-                  const cardControlId = `restore-card-${item.id}`;
-                  const catLabel = item.category
-                    ? CURATED_CATEGORY_LABELS[item.category]
-                    : 'Archive';
-                  return (
-                    <button
-                      key={item.id}
-                      ref={setRestoreControlRef(cardControlId)}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={checked}
-                      data-tv-focus={
-                        restoreFocusedId === cardControlId ? 'true' : undefined
-                      }
-                      onFocus={() => setRestoreFocus(cardControlId)}
-                      onClick={() => {
-                        restorePreserveScrollRef.current =
-                          restoreBodyRef.current?.scrollTop ?? null;
-                        setRestoreFocus(cardControlId);
-                        setSelectedRestoreIds((prev) => ({
-                          ...prev,
-                          [item.id]: !prev[item.id],
-                        }));
-                      }}
-                      className={`group overflow-hidden rounded-2xl border text-left transition-all ${
-                        checked
-                          ? 'border-white ring-2 ring-white/60'
-                          : 'border-white/15 hover:border-white/35'
-                      }`}
-                    >
-                      <div className="relative aspect-video w-full overflow-hidden bg-black/50">
-                        {(() => {
-                          const resolvedRestoreUrl = resolveWallpaperThumbnailUrl(item.imageUrl);
-                          return !isBroken && resolvedRestoreUrl ? (
-                            <img
-                              src={resolvedRestoreUrl}
-                              alt={item.title}
-                              loading="lazy"
-                              decoding="async"
-                              referrerPolicy="no-referrer"
-                              onError={() =>
-                                setBrokenRestoreIds((prev) => ({
-                                  ...prev,
-                                  [item.id]: true,
-                                }))
-                              }
-                              style={
-                                item.cropScale
-                                  ? { transform: `scale(${item.cropScale})` }
-                                  : undefined
-                              }
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-gradient-to-br from-[#161c28] to-[#0a0d13] p-3 text-center text-white/55">
-                              <ImageIcon size={20} />
-                              <span className="line-clamp-1 text-[11px]">{item.title}</span>
-                            </div>
-                          );
-                        })()}
-
-                        <span
-                          aria-hidden="true"
-                          className={`absolute top-2 right-2 flex h-6 w-6 items-center justify-center rounded-lg border shadow ${
-                            checked
-                              ? 'border-white bg-white text-[#07080A]'
-                              : 'border-white/45 bg-black/60 text-transparent'
-                          }`}
-                        >
-                          <Check size={14} strokeWidth={3} />
-                        </span>
-                      </div>
-                      <div className="bg-black/65 px-3 py-2">
-                        <p className="truncate text-xs font-medium text-white sm:text-sm">
-                          {item.title}
-                        </p>
-                        <p className="truncate text-[11px] text-white/60">
-                          {catLabel} · {item.creator}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

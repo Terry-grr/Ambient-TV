@@ -74,6 +74,8 @@ public class MainActivity extends BridgeActivity {
     private static final long OK_LONG_PRESS_MS = 420L;
     private static final long DPAD_INITIAL_REPEAT_MS = 260L;
     private static final long DPAD_REPEAT_INTERVAL_MS = 135L;
+    private static final long DPAD_BOUNCE_SUPPRESS_MS = 55L;
+    private static final long DPAD_HAT_AFTER_KEY_COOLDOWN_MS = 90L;
     private static final float JOYSTICK_PRESS_THRESHOLD = 0.55f;
     private static final float JOYSTICK_RELEASE_THRESHOLD = 0.35f;
     private static final float JOYSTICK_AXIS_SWITCH_HYSTERESIS = 0.15f;
@@ -157,6 +159,9 @@ public class MainActivity extends BridgeActivity {
     private volatile long nativeDpadSeq = 0L;
     private volatile long jsAckedDpadSeq = 0L;
     private long lastDpadHoldDispatchMs = 0L;
+    private long lastDpadKeyDownMs = 0L;
+    private long lastDpadKeyUpMs = 0L;
+    private String lastDpadKeyDownDir = null;
     private String nativeDpadKeyHeldDir = null;
     private String activeMotionDir = null;
     private final Runnable motionDpadRepeatRunnable = new Runnable() {
@@ -843,8 +848,9 @@ public class MainActivity extends BridgeActivity {
 
     private String resolveMotionDirection(MotionEvent event) {
         // 1. Check D-pad hat switch (used by DualShock 4 on many Android TV kernels)
-        //    only when no hardware KEYCODE_DPAD_* key is actively held.
-        if (nativeDpadKeyHeldDir == null) {
+        //    only when no hardware KEYCODE_DPAD_* key is actively held or just released.
+        long nowUptime = SystemClock.uptimeMillis();
+        if (nativeDpadKeyHeldDir == null && nowUptime - lastDpadKeyUpMs >= DPAD_HAT_AFTER_KEY_COOLDOWN_MS) {
             float hx = event.getAxisValue(MotionEvent.AXIS_HAT_X);
             float hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
             float absHx = Math.abs(hx);
@@ -2207,10 +2213,25 @@ public class MainActivity extends BridgeActivity {
         if (dpadDir != null && reactReady && !jsFallbackActive && !jsTextInputPassthrough && wv != null) {
             int action = event.getAction();
             if (action == KeyEvent.ACTION_DOWN) {
-                nativeDpadKeyHeldDir = dpadDir;
                 boolean isRepeat = event.getRepeatCount() > 0;
                 long nowMs = SystemClock.uptimeMillis();
                 if (!isRepeat) {
+                    if (dpadDir.equals(lastDpadKeyDownDir) && nowMs - lastDpadKeyDownMs < DPAD_BOUNCE_SUPPRESS_MS) {
+                        nativeDpadKeyHeldDir = dpadDir;
+                        return true;
+                    }
+                    // Cancel any overlapping AXIS_HAT motion repeat started moments before this key event
+                    if (dpadDir.equals(activeMotionDir)) {
+                        clearActiveMotionDpad(false);
+                        lastDpadKeyDownMs = nowMs;
+                        lastDpadKeyDownDir = dpadDir;
+                        lastDpadHoldDispatchMs = nowMs;
+                        nativeDpadKeyHeldDir = dpadDir;
+                        return true;
+                    }
+                    clearActiveMotionDpad(false);
+                    lastDpadKeyDownMs = nowMs;
+                    lastDpadKeyDownDir = dpadDir;
                     lastDpadHoldDispatchMs = nowMs;
                     triggerForegroundFreezeProbe("dpad_" + dpadDir);
                 } else if (nowMs - lastDpadHoldDispatchMs < DPAD_REPEAT_INTERVAL_MS) {
@@ -2218,6 +2239,7 @@ public class MainActivity extends BridgeActivity {
                 } else {
                     lastDpadHoldDispatchMs = nowMs;
                 }
+                nativeDpadKeyHeldDir = dpadDir;
                 final long seq = ++nativeDpadSeq;
                 final String js = "window.dispatchEvent(new CustomEvent('tv-hardware-dpad',{detail:{dir:'"
                     + dpadDir
@@ -2233,6 +2255,7 @@ public class MainActivity extends BridgeActivity {
                 if (dpadDir.equals(nativeDpadKeyHeldDir)) {
                     nativeDpadKeyHeldDir = null;
                 }
+                lastDpadKeyUpMs = SystemClock.uptimeMillis();
                 lastDpadHoldDispatchMs = 0L;
                 final String upJs = "window.dispatchEvent(new CustomEvent('tv-hardware-dpad-up',{detail:{dir:'"
                     + dpadDir

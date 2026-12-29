@@ -126,22 +126,14 @@ export const QrDetailModal: React.FC<QrDetailModalProps> = ({
     ? 'Delete Photo'
     : isCustomUrl
     ? 'Remove URL'
-    : 'Hide Image';
+    : 'Delete';
   const confirmPrompt = isLocal
     ? 'Delete this photo from your library?'
     : isCustomUrl
     ? 'Remove this custom URL from your library?'
-    : 'Hide this image from your library?';
-  const confirmActionLabel = isLocal
-    ? 'Delete'
-    : isCustomUrl
-    ? 'Remove'
-    : 'Hide';
-  const deletingLabel = isLocal
-    ? 'Deleting…'
-    : isCustomUrl
-    ? 'Removing…'
-    : 'Hiding…';
+    : 'Delete this image from your library?';
+  const confirmActionLabel = isCustomUrl ? 'Remove' : 'Delete';
+  const deletingLabel = isCustomUrl ? 'Removing…' : 'Deleting…';
 
   // Reset confirmation and place safe initial focus on Close whenever the displayed artwork changes
   useEffect(() => {
